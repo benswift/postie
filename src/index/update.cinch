@@ -13,6 +13,7 @@ import data/option as option
 import data/string (concat-all)
 import data/string as string
 import effect/clock as clock
+import function/combinators (fst, snd, on)
 import text/scan as scan
 
 import cursor as cursor
@@ -22,7 +23,6 @@ import index/content as content
 import index/entry as entry
 import index/entry (Entry)
 import index/scan as folders
-import index/scan (File)
 import index/sqlite
 import index/sqlite as sqlite
 import index/store as store
@@ -71,8 +71,8 @@ data Progress
 largest: I64
 largest = 1000000000
 
--- | A folder that has changed, by its number and its path.
-data Changed = { folder: I64, path: String, stamp: String, fresh: List File, lost: List I64 }
+-- | A folder that has changed.
+data Changed = { folder: I64, stamp: String, fresh: List Place, lost: List I64 }
 
 -- | Take in what changed. It's an error if the maildir can't be read, or if there's nothing
 -- in it although the index has messages. Then it's likely on a disk that isn't there, and
@@ -87,11 +87,11 @@ update database session report = do
   found <- folders/folders session.root
   now <- clock/wall-ns
   latest <- folders/fetched session.root found.folders
-  let gone = list/filter (\path -> not (list/elem path found.folders)) (map (\(path, _) -> path) known)
+  let gone = list/filter (\path -> not (list/elem path found.folders)) (map fst known)
   looked <-? each-ok (\path -> look database session (list/lookup path known) path) (found.folders <> (if list/is-empty found.problems then gone else []))
   let changed = list/filter-map (\one -> one.changed) looked
   renamed <-? rename database changed
-  waiting <- in-order session (list/concat-map (\one -> list/filter-map (\file -> if renamed.is-new file.id then None else Some (one, file)) one.fresh) changed)
+  waiting <- in-order session (list/filter (\place -> not (renamed.is-new place.id)) (list/concat-map (\one -> one.fresh) changed))
   whole <-? store/setting database "complete"
   let
     total = count waiting
@@ -126,10 +126,7 @@ rename database changed = do
   _ <-? (if list/is-empty pairs then Ok () else store/transaction database (\_ -> do
     _ <-? each-ok (\(id, place) -> store/move database id place) pairs
     Ok ()))
-  Ok (Renamed { count = count pairs, is-old = among/held (map (\(id, _) -> id) pairs), is-new = among/held (map (\(_, place) -> place.id) pairs) })
-
-count: forall a. List a -> I64
-count items = list/foldl (\total _ -> wrapping-add-i64 total 1) 0 items
+  Ok (Renamed { count = count pairs, is-old = among/held (map fst pairs), is-new = among/held (map (\(_, place) -> place.id) pairs) })
 
 readable: String -> Bool -> [IO] Result Error Unit
 readable root full = do
@@ -160,9 +157,11 @@ look database session last path = do
         Ok listing -> do
           folder <-? store/folder-number database path
           known <-? sqlite/rows database "SELECT id FROM place WHERE folder = ?" [Integer folder] (\row -> integer row 0)
-          let difference = folders/differences folder known listing
+          let
+            difference = folders/differences folder known listing
+            fresh = map (\file -> Place { id = file.id, name = file.name, folder, path }) difference.fresh
           Ok (Looked
-            { changed = Some (Changed { folder, path, stamp = listing.stamp, fresh = difference.fresh, lost = difference.lost })
+            { changed = Some (Changed { folder, stamp = listing.stamp, fresh, lost = difference.lost })
             , problems = if difference.unnamed == 0 then [] else
                 [concat-all [directory, ": ", string/from-nat difference.unnamed, " files whose names aren't UTF-8"]]
             })
@@ -179,20 +178,20 @@ renames database one =
   if list/is-empty one.lost || list/is-empty one.fresh then Ok [] else do
     names <-? sqlite/each-first database "SELECT name FROM place WHERE id = ?" (map (\id -> [Integer id]) one.lost) (\row -> text row 0)
     let stems = list/foldl (\so-far (id, name) -> hash-map/insert (maildir/stem (option/from "" name)) id so-far) hash-map/empty (list/zip one.lost names)
-    Ok (list/filter-map (\file -> map (\id -> (id, Place { id = file.id, folder = one.folder, name = file.name, written = 0 })) (hash-map/lookup (maildir/stem file.name) stems)) one.fresh)
+    Ok (list/filter-map (\place -> map (\id -> (id, place)) (hash-map/lookup (maildir/stem place.name) stems)) one.fresh)
 
--- | New files with their folders, by the date of their messages. A message then comes after
--- those that it quotes, or nearly always, and needn't be read again on their account.
-in-order: Session -> List (Changed, File) -> [IO] List (Changed, File)
+-- | New files by the date of their messages. A message then comes after those that it
+-- quotes, or nearly always, and needn't be read again on their account.
+in-order: Session -> List Place -> [IO] List Place
 in-order session found = do
-  dated <- each (\(one, file) -> do
-    start <- files/head 16384 (path-of session one file.name)
-    (date-in start, (one, file))) found
-  let sorted = list/sort-by (\(one, _) (other, _) -> order one other) dated
-  map (\(_, each) -> each) sorted
+  dated <- each (\place -> do
+    start <- files/head 16384 (path-of session place)
+    (date-in start, place)) found
+  let sorted = list/sort-by (on order fst) dated
+  map snd sorted
 
-path-of: Session -> Changed -> String -> String
-path-of session one name = concat-all [folders/below session.root one.path, "/", name]
+path-of: Session -> Place -> String
+path-of session place = concat-all [folders/below session.root place.path, "/", place.name]
 
 -- | The date in the first bytes of a message. One without a date goes last.
 date-in: Bytes -> I64
@@ -207,39 +206,36 @@ date-in start =
 -- Reading
 
 -- | Read files, a group of them in each transaction. The result says what went wrong.
-read-all: Ref Database -> Session -> (Progress -> [IO] Unit) -> I64 -> I64 -> List (List (Changed, File)) -> [IO] Result Error (List String)
+read-all: Ref Database -> Session -> (Progress -> [IO] Unit) -> I64 -> I64 -> List (List Place) -> [IO] Result Error (List String)
 read-all database session report total done groups = case groups of
   [] -> Ok []
   group : rest -> do
     report (Reading done total)
     here <-? store/transaction database (\_ -> each-ok (read-one database session) group)
     others <-? read-all database session report total (wrapping-add-i64 done (count group)) rest
-    Ok (list/filter-map (\one -> one) here <> others)
+    Ok (option/cat-options here <> others)
 
 -- | Read a file and put it in the index. One that isn't there any more has moved, and the
 -- next update finds it.
-read-one: Ref Database -> Session -> (Changed, File) -> [IO] Result Error (Option String)
-read-one database session (one, file) = do
-  let
-    path = path-of session one file.name
-    place written = Place { id = file.id, folder = one.folder, name = file.name, written }
+read-one: Ref Database -> Session -> Place -> [IO] Result Error (Option String)
+read-one database session place = do
+  let path = path-of session place
   found <- entry-of session path
   case found of
     Err Missing -> Ok None
     Err (Unreadable why) -> Ok (Some (concat-all [path, ": ", why]))
     Err (Useless why) -> do
-      _ <-? store/pass-over database (place 0)
+      _ <-? store/pass-over database place
       Ok (Some (concat-all [path, ": ", why]))
     Ok (entry, written) -> do
-      _ <-? store/put database session.mine (place written) entry
+      _ <-? store/put database session.mine place written entry
       Ok None
 
 -- | Take files out and read them afresh.
-read-again: Ref Database -> Session -> List ((I64, String), (I64, String)) -> [IO] Result Error Unit
-read-again database session copies = store/transaction database (\_ -> do
-  _ <-? store/forget database (map (\((id, _), _) -> id) copies)
-  _ <-? each-ok (\((id, name), (folder, path)) ->
-    read-one database session (Changed { folder, path, stamp = "", fresh = [], lost = [] }, File { id, name })) copies
+read-again: Ref Database -> Session -> List Place -> [IO] Result Error Unit
+read-again database session places = store/transaction database (\_ -> do
+  _ <-? store/forget database (map (\one -> one.id) places)
+  _ <-? each-ok (read-one database session) places
   Ok ())
 
 -- | Why there's no message in a file. Only a useless one never will be.

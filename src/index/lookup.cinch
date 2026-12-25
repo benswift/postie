@@ -3,11 +3,13 @@ import algebra/semigroup
 import data/list as list
 import data/option as option
 import data/string as string
+import function/combinators (fst, snd)
 import text/scan as scan
 
 import index/ident as ident
 import index/sqlite
 import index/sqlite as sqlite
+import index/store as store
 import lists
 import mail/flag as flag
 import mail/flag (Flags, Replied, Draft, Hidden, Response)
@@ -48,7 +50,7 @@ data Summary =
 summaries: Ref Database -> List I64 -> [IO] Result Error (List Summary)
 summaries database rows = do
   found <-? each-ok (summary database) rows
-  Ok (list/filter-map (\one -> one) found)
+  Ok (option/cat-options found)
 
 -- | Whether the owner has answered `message m`, from any account.
 --
@@ -89,7 +91,7 @@ summary database row = do
   case found of
     None -> Ok None
     Some (people, known) -> do
-      roles <-? each-ok (persons database) (strings/split ";" people)
+      roles <-? each-ok (persons database) (store/roles people)
       copies <-? sqlite/rows database "SELECT f.path, p.name, f.kind FROM place p JOIN folder f ON f.id = p.folder WHERE p.message = ? ORDER BY f.kind, f.path, p.name" [Integer row] (\each -> do
         folder <- text each 0
         name <- text each 1
@@ -98,14 +100,14 @@ summary database row = do
       let role at = option/from [] (list/nth at roles)
       Ok (Some ({ ..known, from = role 0, to = role 1, cc = role 2, bcc = role 3, copies }))
 
-persons: Ref Database -> String -> [IO] Result Error (List Person)
+persons: Ref Database -> List I64 -> [IO] Result Error (List Person)
 persons database numbers = do
-  found <-? sqlite/each-first database "SELECT address, name, mine FROM person WHERE id = ?" (map (\one -> [Integer one]) (list/filter-map strings/number (scan/string-split-on "," numbers))) (\row -> do
+  found <-? sqlite/each-first database "SELECT address, name, mine FROM person WHERE id = ?" (map (\one -> [Integer one]) numbers) (\row -> do
     address <- text row 0
     name <- text row 1
     mine <- integer row 2
     Person { address, name, mine = mine == 1 })
-  Ok (list/filter-map (\one -> one) found)
+  Ok (option/cat-options found)
 
 -- IDs
 
@@ -146,8 +148,8 @@ identify database written = do
       hash <- integer row 1
       (id, hash))
     None -> Ok [])
-  case unique (map (\(_, hash) -> hash) short) of
-    [_] -> Ok (Known (map (\(id, _) -> id) short))
+  case unique (map snd short) of
+    [_] -> Ok (Known (map fst short))
     [] -> do
       rows <-? sqlite/rows database "SELECT id FROM message WHERE hash = ? ORDER BY date DESC" [Integer (ident/hash (string/to-bytes written))] (\row -> integer row 0)
       Ok (if list/is-empty rows then Unknown else Known rows)

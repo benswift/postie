@@ -9,6 +9,7 @@ import data/machine
 import data/option as option
 import data/result (map-err)
 import data/string as string
+import function/combinators (snd)
 import text/scan as scan
 
 import files as files
@@ -32,7 +33,7 @@ import mail/maildir as maildir
 import strings
 
 export Problem (..), create, open-index, transaction, setting, set, complete
-export Place (..), folder-number, put, pass-over, move, forget, mixed-with
+export Place (..), folder-number, put, pass-over, move, forget, mixed-with, roles
 export Member (..), members, others-say, reword
 
 -- | Why an index can't be used.
@@ -149,27 +150,27 @@ numbers database sql values = sqlite/rows database sql values (\row -> integer r
 -- table writes out the words that it has gathered in memory, and an update takes half as
 -- long again.
 
--- | A file of a folder, by the hash and the name that `index/scan` gives it.
-data Place = { id: I64, folder: I64, name: String, written: I64 }
+-- | A file in a folder. The hash and the name are from `index/scan`.
+data Place = { id: I64, name: String, folder: I64, path: String }
 
 -- | Put a file in the index, and its message if that isn't there yet. `mine` has the owner's
--- addresses in lower case.
-put: Ref Database -> (mine: List String) -> Place -> Entry -> [IO] Result Error Unit
-put database mine place entry = do
+-- addresses in lower case, and `written` says when the file last changed.
+put: Ref Database -> (mine: List String) -> Place -> (written: I64) -> Entry -> [IO] Result Error Unit
+put database mine place written entry = do
   known <-? number database "SELECT m.id FROM message m JOIN detail d ON d.message = m.id WHERE m.hash = ? AND d.digest = ?"
     [Integer entry.hash, Integer entry.digest]
   message <-? (if known /= 0 then do
-      _ <-? mix database known place entry
+      _ <-? mix database known written entry
       Ok known
-    else add database mine (option/from place.written entry.date) entry)
+    else add database mine (option/from written entry.date) entry)
   _ <-? sqlite/run database "INSERT OR IGNORE INTO place (id, folder, message, name) VALUES (?, ?, ?, ?)"
     [Integer place.id, Integer place.folder, Integer message, Text place.name]
   refresh database message
 
 -- | Take in what another copy of a message says differently. Mail servers change some
 -- headers, so copies can name other messages. All of those count, whichever came first.
-mix: Ref Database -> I64 -> Place -> Entry -> [IO] Result Error Unit
-mix database id place entry = do
+mix: Ref Database -> I64 -> (written: I64) -> Entry -> [IO] Result Error Unit
+mix database id written entry = do
   found <-? sqlite/first-row database "SELECT d.names, m.position, m.conversation, m.date, m.flags FROM message m JOIN detail d ON d.message = m.id WHERE m.id = ?" [Integer id] (\row -> do
     names <- blob row 0
     position <- optional-integer row 1
@@ -184,7 +185,7 @@ mix database id place entry = do
       if option/is-some entry.date && names == entry.names && position == entry.position && parents == entry.parents then Ok () else do
         let
           all-names = list/sort (unique (names <> entry.names))
-          earlier = if option/is-none entry.date && place.written < date then place.written else date
+          earlier = if option/is-none entry.date && written < date then written else date
           first = case (position, entry.position) of
             (Some one, Some other) -> Some (if one < other then one else other)
             (one, other) -> option/or-else one other
@@ -233,7 +234,7 @@ merged copies = case copies of
 add: Ref Database -> (mine: List String) -> I64 -> Entry -> [IO] Result Error I64
 add database mine date new = do
   known <-? sqlite/each-first database "SELECT conversation FROM name WHERE hash = ?" (map (\one -> [Integer one]) new.names) (\row -> integer row 0)
-  conversation <-? (case list/sort (unique (list/filter-map (\one -> one) known)) of
+  conversation <-? (case list/sort (unique (option/cat-options known)) of
     [] -> number database "SELECT coalesce(max(conversation), 0) + 1 FROM message" []
     first : others -> do
       _ <-? each-ok (merge database first) others
@@ -349,7 +350,7 @@ names-in database conversation =
 merge: Ref Database -> I64 -> I64 -> [IO] Result Error Unit
 merge database into other = do
   linked <-? names-in database other
-  _ <-? link database into (list/concat-map (\(_, names) -> names) linked)
+  _ <-? link database into (list/concat-map snd linked)
   _ <-? sqlite/run database "UPDATE message SET conversation = ? WHERE conversation = ?" [Integer into, Integer other]
   entire <-? number database "SELECT max(entirely) FROM dirty WHERE conversation = ?" [Integer other]
   _ <-? sqlite/run database "DELETE FROM dirty WHERE conversation = ?" [Integer other]
@@ -373,33 +374,31 @@ move database from place = do
     [Integer place.id, Integer place.folder, Integer message, Text place.name]
   refresh database message
 
--- | Take files out of the index, and the messages that have no other. The result says how
--- many messages went.
-forget: Ref Database -> List I64 -> [IO] Result Error I64
+-- | Take files out of the index, and the messages that have no other.
+forget: Ref Database -> List I64 -> [IO] Result Error Unit
 forget database places = do
   found <-? sqlite/each-first database "SELECT message FROM place WHERE id = ?" (map (\one -> [Integer one]) places) (\row -> integer row 0)
   _ <-? sqlite/run-each database "DELETE FROM place WHERE id = ?" (map (\one -> [Integer one]) places)
-  gone <-? each-ok (drop-or-refresh database) (unique (list/filter-map (\one -> one) found))
-  let dropped = list/filter-map (\one -> one) gone
-  _ <-? each-ok (regroup database) (unique dropped)
-  Ok (list/foldl (\total _ -> wrapping-add-i64 total 1) 0 dropped)
+  left <-? each-ok (drop-or-refresh database) (unique (option/cat-options found))
+  _ <-? each-ok (regroup database) (unique (option/cat-options left))
+  Ok ()
 
 -- | The other files of messages whose files differ, when some of them go. What's in the
 -- index of such a message has to be worked out again.
-mixed-with: Ref Database -> List I64 -> [IO] Result Error (List ((I64, String), (I64, String)))
+mixed-with: Ref Database -> List I64 -> [IO] Result Error (List Place)
 mixed-with database places = do
   messages <-? sqlite/each-first database "SELECT p.message FROM place p JOIN message m ON m.id = p.message WHERE p.id = ? AND m.flags & ? <> 0"
     (map (\one -> [Integer one, Integer (flag/to-bits (flag/from-list [Mixed]))]) places) (\row -> integer row 0)
   copies <-? each-ok (\id -> sqlite/rows database "SELECT p.id, p.name, f.id, f.path FROM place p JOIN folder f ON f.id = p.folder WHERE p.message = ?" [Integer id] (\row -> do
-    place <- integer row 0
+    id <- integer row 0
     name <- text row 1
     folder <- integer row 2
     path <- text row 3
-    ((place, name), (folder, path)))) (unique (list/filter-map (\one -> one) messages))
+    Place { id, name, folder, path })) (unique (option/cat-options messages))
   let is-lost = among/held places
-  Ok (list/filter (\((place, _), _) -> not (is-lost place)) (list/concat copies))
+  Ok (list/filter (\one -> not (is-lost one.id)) (list/concat copies))
 
--- | Remove a message without files, and give the number of its conversation.
+-- | Remove a message without files, and give the number of the conversation that it leaves.
 drop-or-refresh: Ref Database -> I64 -> [IO] Result Error (Option I64)
 drop-or-refresh database id = do
   left <-? number database "SELECT count(*) FROM place WHERE message = ?" [Integer id]
@@ -407,23 +406,25 @@ drop-or-refresh database id = do
       _ <-? refresh database id
       Ok None
     else do
-      conversation <-? number database "SELECT conversation FROM message WHERE id = ?" [Integer id]
-      names <-? sqlite/first-row database "SELECT names FROM detail WHERE message = ?" [Integer id] (\row -> blob row 0)
-      people <-? sqlite/first-row database "SELECT people FROM detail WHERE message = ?" [Integer id] (\row -> text row 0)
-      _ <-? sqlite/run-each database "DELETE FROM name WHERE hash = ?" (map (\one -> [Integer one]) (option/maybe [] ident/unpacked names))
-      _ <-? sqlite/run-each database "DELETE FROM party WHERE person = ? AND role = ? AND message = ?" (parties id (roles (option/from "" people)) 1)
-      _ <-? sqlite/run database "DELETE FROM answer WHERE message = ?" [Integer id]
-      _ <-? sqlite/run database "DELETE FROM word WHERE rowid = ?" [Integer id]
-      _ <-? sqlite/run database "DELETE FROM detail WHERE message = ?" [Integer id]
-      _ <-? sqlite/run database "DELETE FROM message WHERE id = ?" [Integer id]
-      Ok (Some conversation)
+      found <-? sqlite/first-row database "SELECT m.conversation, d.names, d.people FROM message m JOIN detail d ON d.message = m.id WHERE m.id = ?" [Integer id] (\row -> do
+        conversation <- integer row 0
+        names <- blob row 1
+        people <- text row 2
+        (conversation, (ident/unpacked names, roles people)))
+      case found of
+        None -> Ok None
+        Some (conversation, (names, people)) -> do
+          _ <-? sqlite/run-each database "DELETE FROM name WHERE hash = ?" (map (\one -> [Integer one]) names)
+          _ <-? sqlite/run-each database "DELETE FROM party WHERE person = ? AND role = ? AND message = ?" (parties id people 1)
+          _ <-? each-ok (\statement -> sqlite/run database statement [Integer id])
+            [ "DELETE FROM answer WHERE message = ?", "DELETE FROM word WHERE rowid = ?"
+            , "DELETE FROM detail WHERE message = ?", "DELETE FROM message WHERE id = ?" ]
+          Ok (Some conversation)
 
--- | The numbers of people in each role, as `detail` has them.
+-- | The numbers of people in each role, as `detail` has them. Roles at the end that nobody
+-- has can be missing.
 roles: String -> List (List I64)
-roles written = map (\role -> list/filter-map strings/number (scan/string-split-on "," role)) (split-roles written)
-
-split-roles: String -> List String
-split-roles written = list/take 4 (scan/string-split-on ";" written <> ["", "", "", ""])
+roles written = map (\role -> list/filter-map strings/number (scan/string-split-on "," role)) (scan/string-split-on ";" written)
 
 -- | Name and divide a conversation again after messages have left it.
 regroup: Ref Database -> I64 -> [IO] Result Error Unit
