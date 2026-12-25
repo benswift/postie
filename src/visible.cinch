@@ -2,21 +2,29 @@
 -- words around, or say something to a program that reads the output and not to its owner.
 import data/char as char
 import data/list as list
+import data/nat (from-i64)
 import data/string as string
 
 export line
 
 -- | One line of text without what can't be seen. New lines and tabs become spaces.
 line: String -> String
-line text = if is-plain text (string/byte-length-i64 text) 0 then text else string/pack (list/filter-map shown (string/unpack text))
+line text = if is-visible text (string/byte-length-i64 text) 0 then text else string/pack (list/filter-map shown (string/unpack text))
 
--- | Whether there's nothing in a text but ASCII characters that can be seen.
-is-plain: String -> (size: I64) -> (at: I64) -> Bool
-is-plain text size at =
+-- | Whether everything in a text can be seen, as it nearly always can.
+is-visible: String -> (size: I64) -> (at: I64) -> Bool
+is-visible text size at =
   if 0 <= at && at < size then
       let byte = string/get-u8-at text at
-      in byte >= 32 && byte < 127 && is-plain text size (wrapping-add-i64 at 1)
+      in (if byte < 192 then byte >= 32 && byte /= 127 else is-seen text (from-i64 at)) && is-visible text size (wrapping-add-i64 at 1)
     else True
+
+-- | Whether the character that starts at an offset can be seen.
+#[inline(never)]
+is-seen: String -> Nat -> Bool
+is-seen text at = case string/char-at-width text at of
+  Some (letter, _) -> not (is-unseen (char/code letter))
+  None -> False
 
 shown: Char -> Option Char
 shown letter =
