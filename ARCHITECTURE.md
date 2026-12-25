@@ -126,6 +126,9 @@ Alice's answer to a question about lanterns that way. The output marks such a
 message, because it doesn't have the words itself. The rule holds for words that
 can be anywhere, at the top level of a query.
 
+A message can have copies in several folders. The places in a query are about one
+of them, so `account:work in:inbox` finds what's in the inbox of that account.
+
 Trash and spam are left out unless the query names them, and counted. A message
 that also has a copy elsewhere isn't hidden.
 

@@ -25,7 +25,8 @@ What to search for, as in Gmail:
   has:attachment  is:unread  is:read  is:flagged  is:answered
   in:inbox  in:sent  in:archive  in:drafts  in:trash  in:spam  in:anywhere
                         or a folder's name. Trash and spam only count if named
-  account:work          a mail account, going by the maildir's folders
+  account:work          a mail account, going by the maildir's folders. Its inbox is
+                        account:work in:inbox
   after:2026-10-01  before:2026-11-01        from a day on, or up to the day before
   newer_than:7d  older_than:1y               h, d, w, m or y
   id:  thread:          an ID or a Message-ID

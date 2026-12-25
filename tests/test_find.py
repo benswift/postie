@@ -11,6 +11,7 @@ from world import ZONE, World, letter
 ALICE = "Alice Baker <alice@example.org>"
 JOSE = "José Núñez-O'Hara <jose@lists.example.org>"
 HOME = "Alex Example <me@example.com>"
+WORK = "Alex Example <me@work.example.edu>"
 
 
 @pytest.fixture
@@ -93,6 +94,30 @@ def test_a_message_in_two_folders_is_one_result(mail: World) -> None:
     assert [place["folder"] for place in one["places"]] == ["home/INBOX", "work/INBOX"]
     assert all((mail.maildir / place["path"]).is_file() for place in one["places"])
     assert (total["total"], total["shown"], total["hidden"]) == (1, 1, 0)
+
+
+def test_places_are_those_of_one_copy(mail: World) -> None:
+    # It came to both addresses, was archived at work, and is still in the other inbox
+    both = letter(ALICE, f"{HOME}, {WORK}", "Picnic", "On Sunday?", name="picnic")
+    mail.put(both, "home/INBOX")
+    mail.put(both, "work/Archive")
+
+    def is_in(places: str) -> bool:
+        return mail.names("subject:picnic", places) == ["picnic"]
+
+    assert is_in("account:home in:inbox") and is_in("account:work in:archive")
+    assert not is_in("account:work in:inbox") and not is_in("account:home in:archive")
+    assert is_in("in:inbox (account:work OR account:home)")
+    assert not is_in("((account:work in:inbox) OR (account:home in:archive))")
+    # A place that's left out is taken from the others
+    assert is_in("in:inbox -account:work") and is_in("account:work -in:inbox")
+    assert not is_in("in:inbox -account:home") and not is_in("account:home -in:inbox")
+    # If there's nothing to take it from, no copy may be there
+    assert not is_in("-in:inbox") and not is_in("in:archive -in:inbox")
+    assert (
+        "\nNo folder is both in:inbox and in:archive. Write OR between them to look in each\n"
+        in (mail.says("find", "in:inbox in:archive"))
+    )
 
 
 def test_json_has_every_field(mail: World) -> None:

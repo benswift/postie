@@ -7,6 +7,8 @@
 -- a conversation where no message meets a query by itself can still give one: the first that
 -- meets all of it except for words that were said earlier. `from:alice lantern` then finds
 -- the answer to a question about lanterns, although only the question has the word.
+--
+-- A message can have copies in several folders. The places in a query are about one copy.
 import algebra/semigroup
 import data/list as list
 import data/nat as nat
@@ -28,7 +30,7 @@ import query/tree
 import spelling as spelling
 import strings
 
-export Found (..), Hit (..), Trouble (..), Order (..), run, alone, nearest
+export Found (..), Hit (..), Trouble (..), Order (..), run, alone, apart, nearest
 
 data Found =
   { total: I64
@@ -62,6 +64,10 @@ data Condition
   | Matching String
   -- ^ the same for words in a certain place
   | Lacking String
+  | Placed (List I64)
+  -- ^ has a copy in one of these folders
+  | Unplaced (List I64)
+  -- ^ has none there
   | Where String (List Value)
 
 -- | Find the newest messages, or conversations, that a query asks for: up to so many of
@@ -74,7 +80,7 @@ run database folding order limit search = do
     _ -> [search])
   let
     hidden = if reaches-hidden places search then "0" else string/concat-all ["(m.flags & ", bits [Hidden], ") <> 0"]
-    (hits, values) = matches hidden conditions
+    (hits, values) = matches hidden (of-one-copy conditions)
     listed = case order of
       Messages -> "SELECT coalesce(sum(hidden = 0), 0), coalesce(sum(hidden), 0), 0 FROM hit UNION ALL SELECT * FROM (SELECT whole, 0, id FROM hit WHERE hidden = 0 ORDER BY date DESC, id DESC LIMIT ?)"
       -- The conversation whose last message is the newest comes first
@@ -146,6 +152,21 @@ alone database folding search = case search of
     Ok (tree/written part, found.total)) parts
   _ -> Ok []
 
+-- | The places that a query names, if no folder is in all of them.
+apart: Ref Database -> Folding -> Search -> [IO] Result Trouble (List String)
+apart database folding search = case search of
+  All parts -> do
+    places <-? failing (lookup/folders database)
+    conditions <-? resolved-all database folding places parts
+    let
+      named = list/filter-map (\(part, condition) -> case condition of
+        Placed folders -> Some (tree/written part, folders)
+        _ -> None) (list/zip parts conditions)
+    Ok (case named of
+      (_, first) : rest | list/is-empty (list/foldl (\left (_, folders) -> shared left folders) first rest) -> map (\(part, _) -> part) named
+      _ -> [])
+  _ -> Ok []
+
 -- | Whether a query names a place where a search doesn't look otherwise.
 reaches-hidden: List Mailbox -> Search -> Bool
 reaches-hidden places search = case search of
@@ -171,10 +192,15 @@ where-clause condition = case condition of
   Avoiding expression -> (string/concat "m.id NOT " matching, [Text expression])
   Matching expression -> (string/concat "m.id " matching, [Text expression])
   Lacking expression -> (string/concat "m.id NOT " matching, [Text expression])
+  Placed folders -> (string/concat "m.id " (in-folders folders), [])
+  Unplaced folders -> (string/concat "m.id NOT " (in-folders folders), [])
   Where sql values -> (sql, values)
 
 matching: String
 matching = "IN (SELECT rowid FROM word WHERE word MATCH ?)"
+
+in-folders: List I64 -> String
+in-folders folders = string/concat-all ["IN (SELECT message FROM place WHERE folder IN (", numbers folders, "))"]
 
 resolved: Ref Database -> Folding -> List Mailbox -> Search -> [IO] Result Trouble Condition
 resolved database folding places search = case search of
@@ -191,6 +217,8 @@ resolved database folding places search = case search of
       Avoiding expression -> Saying expression
       Matching expression -> Lacking expression
       Lacking expression -> Matching expression
+      Placed folders -> Unplaced folders
+      Unplaced folders -> Placed folders
       Where sql values -> Where (string/concat-all ["NOT (", sql, ")"]) values)
   Has term -> of-term database folding places term
 
@@ -202,25 +230,58 @@ resolved-all database folding places parts = case parts of
     others <-? resolved-all database folding places rest
     Ok (here : others)
 
--- | All of some conditions. Those on words are joined to one.
-together: List Condition -> Condition
-together conditions =
+-- | What the places in a query come to. They're about one copy, so `account:work in:inbox`
+-- is that account's inbox, whatever other accounts do with their copies. A place that's left
+-- out is taken from those that are named. If that takes nothing away, as in
+-- `in:archive -in:inbox`, no copy may be there.
+of-one-copy: List Condition -> List Condition
+of-one-copy conditions =
   let
+    named = list/filter-map (\one -> case one of
+      Placed folders -> Some folders
+      _ -> None) conditions
+    left-out = list/filter-map (\one -> case one of
+      Unplaced folders -> Some folders
+      _ -> None) conditions
+    others = list/filter (\one -> case one of
+      Placed _ -> False
+      Unplaced _ -> False
+      _ -> True) conditions
+  in case named of
+    [] -> conditions
+    first : rest ->
+      let
+        inside = list/foldl shared first rest
+        takes-away folders = not (list/is-empty (shared folders inside))
+        taken = list/concat (list/filter takes-away left-out)
+        outside = list/filter (\folders -> not (takes-away folders)) left-out
+      in Placed (list/filter (\one -> not (list/elem one taken)) inside) : map Unplaced outside <> others
+
+shared: List I64 -> List I64 -> List I64
+shared some others = list/filter (\one -> list/elem one others) some
+
+-- | All of some conditions. Those on words are joined to one, and so are places.
+together: List Condition -> Condition
+together all =
+  let
+    conditions = of-one-copy all
     wanted = list/filter-map wanted-of conditions
     unwanted = list/filter-map (\one -> case one of
       Avoiding expression -> Some expression
       Lacking expression -> Some expression
       _ -> None) conditions
-    others = list/filter-map (\one -> case one of
-      Where sql values -> Some (sql, values)
-      _ -> None) conditions
+    others = list/filter (\one -> case one of
+      Placed _ -> True
+      Unplaced _ -> True
+      Where _ _ -> True
+      _ -> False) conditions
     on-words =
       if list/is-empty wanted then (if list/is-empty unwanted then [] else [Lacking (joined-by " OR " unwanted)])
       else [Matching (string/concat (joined-by " AND " wanted) (string/concat-all (map (\one -> string/concat " NOT " one) unwanted)))]
-  in case (on-words, others) of
-    ([], []) -> Where "1" []
-    ([only], []) -> only
-    _ -> where-all " AND " (map where-clause on-words <> others)
+  in case on-words <> others of
+    [] -> Where "1" []
+    [only] -> only
+    several -> where-all " AND " (map where-clause several)
 
 wanted-of: Condition -> Option String
 wanted-of condition = case condition of
@@ -235,8 +296,12 @@ either-of conditions =
     is-said condition = case condition of
       Saying _ -> True
       _ -> False
+    folders = list/filter-map (\one -> case one of
+      Placed some -> Some some
+      _ -> None) conditions
   in if list/all is-said conditions then Saying (joined-by " OR " expressions)
     else if list/length-nat expressions == list/length-nat conditions then Matching (joined-by " OR " expressions)
+    else if list/length-nat folders == list/length-nat conditions then Placed (unique (list/concat folders))
     else where-all " OR " (map where-clause conditions)
 
 joined-by: String -> List String -> String
@@ -263,8 +328,8 @@ of-term database folding places term = case term of
   Is quality -> Ok (Where (quality-sql quality) [])
   In place -> case place of
     Everywhere -> Ok (Where "1" [])
-    Folder name -> in-folders (string/concat-all ["there's no folder called \"", name, "\". There are: ", string/join (map (\one -> lookup/folder-name one.path) places) ", "]) (folders-called places name)
-  Account name -> in-folders (string/concat-all ["there's no account called \"", name, "\". There are: ", string/join (unique (list/concat-map (\one -> list/take 1 (above one.path)) places)) ", "])
+    Folder name -> placed (string/concat-all ["there's no folder called \"", name, "\". There are: ", string/join (map (\one -> lookup/folder-name one.path) places) ", "]) (folders-called places name)
+  Account name -> placed (string/concat-all ["there's no account called \"", name, "\". There are: ", string/join (unique (list/concat-map (\one -> list/take 1 (above one.path)) places)) ", "])
     (list/filter (\one -> list/elem (strings/lowered name) (map strings/lowered (above one.path <> [string/join (list/reverse (above one.path)) "/"]))) places)
   Since time _ -> Ok (Where "m.date >= ?" [Integer time])
   Until time _ -> Ok (Where "m.date < ?" [Integer time])
@@ -333,10 +398,9 @@ quality-sql quality = case quality of
 
 -- Folders
 
-in-folders: String -> List Mailbox -> [IO] Result Trouble Condition
-in-folders problem found =
-  if list/is-empty found then Err (Mistaken problem)
-  else Ok (Where (string/concat-all ["m.id IN (SELECT message FROM place WHERE folder IN (", numbers (map (\one -> one.number) found), "))"]) [])
+placed: String -> List Mailbox -> [IO] Result Trouble Condition
+placed problem found =
+  if list/is-empty found then Err (Mistaken problem) else Ok (Placed (map (\one -> one.number) found))
 
 -- | The folders of a kind such as `sent`, or with a name or the end of a path.
 folders-called: List Mailbox -> String -> List Mailbox
