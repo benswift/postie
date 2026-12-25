@@ -2,7 +2,6 @@
 -- signatures, and those that the message quotes, each cut into pieces.
 import algebra/semigroup
 import data/bytes as bytes
-import data/bytes-builder as builder
 import data/list as list
 import data/option as option
 import data/string as string
@@ -50,13 +49,13 @@ data Rest =
 -- | Find that, given what other messages say.
 rest: List Bytes -> Content -> Rest
 rest others content =
-  if list/is-empty content.quoted then Rest { words = builder/finish (piece/push-all content.signed (builder/new ())), loose = [] } else
+  if list/is-empty content.quoted then Rest { words = piece/joined content.signed, loose = [] } else
     let
       quoted = hashes (list/concat-map (\one -> one.text) content.quoted)
       is-elsewhere = among/among quoted others
       is-own = among/held (pieces content)
     in Rest
-      { words = builder/finish (piece/push-all (content.signed <> list/concat-map (left is-elsewhere is-own) content.quoted) (builder/new ()))
+      { words = piece/joined (content.signed <> list/concat-map (left is-elsewhere is-own) content.quoted)
       , loose = list/filter (\one -> not (is-elsewhere one)) quoted
       }
 
@@ -129,8 +128,7 @@ stretch lines =
   in if bytes/len found == 0 then None else Some (piece/whole found)
 
 words-of: List Line -> Bytes
-words-of lines =
-  builder/finish (words/push-words (string/to-bytes (string/join (map (\one -> one.text) lines) "\n")) (builder/new ()))
+words-of lines = words/listed (string/join (map (\one -> one.text) lines) "\n")
 
 quotations: Passage -> List Quotation
 quotations passage = case passage of

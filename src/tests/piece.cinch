@@ -1,6 +1,5 @@
 -- Cutting texts into pieces and telling which are known.
 import algebra/semigroup
-import data/bytes-builder as builder
 import data/list as list
 import data/option as option
 import data/string as string
@@ -29,7 +28,7 @@ stretch: String -> Stretch
 stretch text = piece/whole (string/to-bytes text)
 
 written: Stretch -> String
-written some = option/from "?" (string/from-bytes (builder/finish (piece/push some (builder/new ()))))
+written some = option/from "?" (string/from-bytes (piece/joined [some]))
 
 words-in: Stretch -> I64
 words-in some = list/foldl (\total one -> wrapping-add-i64 total one.size) 0 some.pieces

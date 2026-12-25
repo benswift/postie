@@ -2,7 +2,6 @@
 -- and counted.
 import algebra/semigroup
 import data/bytes as bytes
-import data/bytes-builder as builder
 import data/list as list
 import data/nat as nat
 import data/string as string
@@ -137,7 +136,7 @@ without-end size lines = list/reverse (without-gaps (list/drop size (list/revers
 
 -- | The words of a text, with a space before and after each.
 spaced: String -> Bytes
-spaced text = builder/finish (words/push-words (string/to-bytes text) (builder/push-u8 (builder/new ()) 32))
+spaced text = cursor/joined [string/to-bytes " ", words/listed text]
 
 -- | What to look for among such words: some that stand together. If there's `more`, the last
 -- may go on.

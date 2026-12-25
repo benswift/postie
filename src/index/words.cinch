@@ -17,7 +17,7 @@ import text/scan as scan
 
 import index/unicode as unicode
 
-export fold, words, push-words, separator
+export fold, words, listed, separator
 
 -- | A word that no text contains. It stands between the parts of a column of the
 -- full-text table, so that a phrase isn't found half in one and half in the next.
@@ -30,11 +30,13 @@ fold text = from-valid (folded (string/to-bytes text))
 
 -- | The words of a text, folded and in order.
 words: String -> List String
-words text = scan/string-words (from-valid (builder/finish (push-words (string/to-bytes text) (builder/new ()))))
+words text = scan/string-words (from-valid (listed text))
 
--- | Append the words of a text, each with a space after it.
-push-words: Bytes -> BytesBuilder %1 -> BytesBuilder
-push-words text out = split (folded text) 0 (-1) out
+-- | The same, each with a space after it.
+listed: String -> Bytes
+listed text =
+  let plain = folded (string/to-bytes text)
+  in builder/finish (split plain 0 (-1) (builder/with-capacity (wrapping-add-i64 (bytes/len-i64 plain) 1)))
 
 from-valid: Bytes -> String
 from-valid raw = option/from "" (string/from-bytes raw)

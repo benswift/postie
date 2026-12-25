@@ -1,8 +1,6 @@
 -- What the index stores about a message, worked out from the message alone.
 import algebra/semigroup
 import data/bytes as bytes
-import data/bytes-builder as builder
-import data/bytes-builder (BytesBuilder)
 import data/list as list
 import data/nat as nat
 import data/option as option
@@ -119,10 +117,10 @@ texts: Entry -> Bytes -> List Bytes
 texts entry rest =
   [ words-of [entry.subject]
   , words-of (list/concat-map (\one -> [option/from "" one.name, one.email]) (entry.from <> entry.to <> entry.cc <> entry.bcc))
-  , builder/finish (piece/push-all entry.content.written (builder/new ()))
+  , piece/joined entry.content.written
   , rest
   , words-of entry.files
   ]
 
 words-of: List String -> Bytes
-words-of parts = builder/finish (words/push-words (string/to-bytes (string/join parts "\n")) (builder/new ()))
+words-of parts = words/listed (string/join parts "\n")

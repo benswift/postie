@@ -14,7 +14,7 @@ import data/string as string
 
 import index/words as words
 
-export Piece (..), Stretch (..), cut, whole, unseen, push, push-all
+export Piece (..), Stretch (..), cut, whole, unseen, joined
 
 data Piece =
   { from: I64
@@ -107,9 +107,14 @@ kept is-known pieces run size edge found = case pieces of
 accident: I64
 accident = 12
 
--- | Append the words of a stretch, with a mark at its end and wherever some are left out.
-push: Stretch -> BytesBuilder %1 -> BytesBuilder
-push stretch out = push-from stretch.words stretch.pieces (-1) out
+-- | The words of some stretches, with a mark after each and wherever some are left out.
+joined: List Stretch -> Bytes
+joined stretches = builder/finish (push-all stretches (builder/new ()))
+
+push-all: List Stretch -> BytesBuilder %1 -> BytesBuilder
+push-all stretches out = case stretches of
+  [] -> out
+  one : rest -> push-all rest (push-from one.words one.pieces (-1) out)
 
 push-from: Bytes -> List Piece -> I64 -> BytesBuilder %1 -> BytesBuilder
 push-from words pieces at out = case pieces of
@@ -120,8 +125,3 @@ push-from words pieces at out = case pieces of
 
 marked: BytesBuilder %1 -> BytesBuilder
 marked out = builder/push-bytes out (string/to-bytes (string/concat words/separator " "))
-
-push-all: List Stretch -> BytesBuilder %1 -> BytesBuilder
-push-all stretches out = case stretches of
-  [] -> out
-  one : rest -> push-all rest (push one out)
