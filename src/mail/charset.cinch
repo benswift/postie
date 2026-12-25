@@ -66,7 +66,7 @@ canonical: String -> String
 canonical name =
   let
     lowered = scan/string-downcase-ascii (scan/string-strip name)
-    unquoted = string/pack (list/filter (\letter -> not (letter == '"')) (string/unpack lowered))
+    unquoted = string/pack (list/filter (\letter -> letter /= '"') (string/unpack lowered))
   in case scan/string-index-of "*" unquoted of
     None -> unquoted
     Some at -> scan/string-take at unquoted
@@ -107,7 +107,7 @@ plain name =
   in cursor/run is-plain raw 0 == bytes/len raw
 
 is-plain: I64 -> Bool
-is-plain byte = byte > 32 && byte < 127 && not (byte == 47)
+is-plain byte = byte > 32 && byte < 127 && byte /= 47
 
 -- | A string of well formed UTF-8, without NULs or a leading byte order mark. Control
 -- characters from U+0080 to U+009F come from text in windows-1252 that somebody took for
@@ -334,7 +334,7 @@ pump address source state chunk steps out =
         fewer = steps - 1
         full = room < 64
         idle = left == before && room == bytes/len-i64 chunk
-      if not (status == -1) || left <= 0 then do
+      if status /= -1 || left <= 0 then do
           -- Some decoders hold a character back until they are told that the input has ended.
           let
             _ = store state 16 (bytes-data chunk)

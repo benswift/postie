@@ -249,7 +249,7 @@ add database mine date new = do
     is-elsewhere = among/among said (map (\one -> one.loose) before)
     is-mine = any (\one -> list/elem (scan/string-downcase-ascii one.email) mine) new.from
   _ <-? (if any is-elsewhere said then soil database False conversation else Ok ())
-  people <-? each-ok (people-numbers database mine) [new.from, new.to, new.cc, new.bcc]
+  people <-? each-ok (each-ok (person-number database mine)) [new.from, new.to, new.cc, new.bcc]
   _ <-? sqlite/run database "INSERT INTO message (id, hash, conversation, date, flags, position) VALUES (?, ?, ?, ?, ?, ?)"
     [ Integer id, Integer new.hash, Integer conversation, Integer date, Integer (flag/to-bits (if is-mine then flag/add Mine new.flags else new.flags))
     , option/maybe Null Integer new.position ]
@@ -278,9 +278,6 @@ parties: I64 -> List (List I64) -> I64 -> List (List Value)
 parties message people role = case people of
   [] -> []
   here : rest -> map (\person -> [Integer person, Integer role, Integer message]) here <> parties message rest (wrapping-add-i64 role 1)
-
-people-numbers: Ref Database -> (mine: List String) -> List Address -> [IO] Result Error (List I64)
-people-numbers database mine addresses = each-ok (person-number database mine) addresses
 
 person-number: Ref Database -> (mine: List String) -> Address -> [IO] Result Error I64
 person-number database mine one = do

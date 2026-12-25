@@ -29,7 +29,7 @@ data Span = { from: I64, to: I64 }
 begins: Bytes -> Bool
 begins source =
   let
-    name = cursor/run (\byte -> byte > 32 && not (byte == 58)) source 0
+    name = cursor/run (\byte -> byte > 32 && byte /= 58) source 0
     after = cursor/run byte/is-blank source name
     next = cursor/byte-at source after
     first = option/from "" (string/from-bytes-range source 0 name)
@@ -82,7 +82,7 @@ opening source at stop =
   in if after <= at then None
     else
       let colon = blank-end source after stop
-      in if colon >= stop || not (cursor/byte-at-i64 source colon == 58) then None
+      in if colon >= stop || cursor/byte-at-i64 source colon /= 58 then None
         else do
           name <-? string/from-bytes (slice source at after)
           Some (name, [Span { from = wrapping-add-i64 colon 1, to = stop }])
@@ -97,7 +97,7 @@ name-end source at stop =
       let
         byte = cursor/byte-at-i64 source at
         next = wrapping-add-i64 at 1
-      in if byte > 32 && byte < 127 && not (byte == 58) then name-end source next stop else at
+      in if byte > 32 && byte < 127 && byte /= 58 then name-end source next stop else at
     else at
 
 blank-end: Bytes -> I64 -> I64 -> I64

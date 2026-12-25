@@ -235,7 +235,7 @@ is-mark-token wanted token = case token.kind of
 
 angled: Bytes -> List Token -> List Token -> [IO] List Address
 angled source phrase inside = do
-  email <- address-text source (without-route inside inside)
+  email <- joined source (without-route inside inside)
   if not (usable email) then [] else do
     name <- phrase-text source (without-comments (list/reverse (without-comments (list/reverse phrase))))
     [Address { name, email }]
@@ -254,11 +254,11 @@ without-route rest kept = case rest of
 
 usable: String -> Bool
 usable email =
-  not (email == "") && not (scan/string-starts-with "@" email) && not (scan/string-ends-with "@" email)
+  email /= "" && not (scan/string-starts-with "@" email) && not (scan/string-ends-with "@" email)
 
 -- | The tokens of an address, joined without spaces.
-address-text: Bytes -> List Token -> [IO] String
-address-text source all = case all of
+joined: Bytes -> List Token -> [IO] String
+joined source all = case all of
   first : rest | adjacent first.to rest ->
     -- Most addresses are written without spaces or comments, so one copy does.
     charset/guess (cursor/slice source first.from (end-of first rest))
@@ -335,7 +335,7 @@ bare source segment =
       [only] -> case only of
         token : _ -> case token.kind of
           Atom -> do
-            email <- address-text source only
+            email <- joined source only
             if scan/string-starts-with "=?" email then [] else do
               name <- comment-name source (after token.from (list/filter is-comment segment))
               [Address { name, email }]
@@ -382,7 +382,7 @@ addressed source comments words before = case words of
         next = case rest of
           following : _ -> Some (start-of following)
           [] -> None
-      email <- address-text source word
+      email <- joined source word
       here <- (if not (usable email) then [] else do
         phrase <- phrase-text source (list/concat (list/reverse before))
         name <- (case phrase of

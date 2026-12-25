@@ -131,12 +131,9 @@ is-identifier byte = byte > 32 && byte /= 34 && byte /= 39 && byte /= 41 && byte
 
 -- | The texts of some parts, but for those that turn out to be something else.
 texts: Bytes -> List Part -> [IO] List String
-texts source parts = case parts of
-  [] -> []
-  part : rest -> do
-    here <- mime/text source part
-    others <- texts source rest
-    if is-binary here then others else here : others
+texts source parts = do
+  found <- each (mime/text source) parts
+  list/filter (\one -> not (is-binary one)) found
 
 -- | Whether what should be text is another kind of file, such as a PDF called
 -- `text/plain`. Those are full of control characters, and text has hardly any.

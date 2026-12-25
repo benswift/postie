@@ -89,7 +89,7 @@ run-together found raw =
     day-end = digits-end raw 0
     month-end = cursor/run byte/is-letter raw day-end
     month = month-named (cursor/text raw day-end month-end)
-  in if option/is-none month || not (digits-end raw month-end == size) then found
+  in if option/is-none month || digits-end raw month-end /= size then found
     else
       let
         dated = count { ..found, month } (value-of raw 0 0) day-end
@@ -216,7 +216,7 @@ iso found year month rest =
 
 -- | What comes before a time's zone.
 is-before-zone: I64 -> Bool
-is-before-zone byte = not (byte == 43 || byte == 45 || byte == 90)
+is-before-zone byte = byte /= 43 && byte /= 45 && byte /= 90
 
 -- | A month, a zone's name, or `AM` or `PM`. Anything else, such as a weekday, is
 -- passed over.
@@ -268,7 +268,7 @@ zone-named name = case name of
 military: Bytes -> Option I64
 military name =
   let letter = cursor/byte-at name 0
-  in if not (bytes/len name == 1) then None
+  in if bytes/len name /= 1 then None
     else if letter >= 97 && letter <= 105 then Some (wrapping-sub-i64 letter 96)
     else if letter >= 107 && letter <= 109 then Some (wrapping-sub-i64 letter 97)
     else if letter >= 110 && letter <= 121 then Some (wrapping-sub-i64 109 letter)

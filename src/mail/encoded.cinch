@@ -74,8 +74,8 @@ word-at source at =
         letter = cursor/byte-at source (mark + 1)
         b = letter == 66 || letter == 98
         q = letter == 81 || letter == 113
-      in if not (cursor/byte-at source mark == 63) || mark > start + 80 || not (b || q)
-          || not (cursor/byte-at source (mark + 2) == 63)
+      in if cursor/byte-at source mark /= 63 || mark > start + 80 || not (b || q)
+          || cursor/byte-at source (mark + 2) /= 63
         then None
         else
           let
@@ -88,7 +88,7 @@ word-at source at =
 
 -- | A byte of a charset's name.
 is-charset: I64 -> Bool
-is-charset byte = byte > 32 && byte < 127 && not (byte == 63)
+is-charset byte = byte > 32 && byte < 127 && byte /= 63
 
 -- | The `?=` that ends a word's text, or the end of the bytes if there is none. Another
 -- word can't start inside one.
@@ -101,12 +101,12 @@ text-end source at =
         next = cursor/byte-at source (stop + 1)
         onwards = cursor/later (at + 1) (stop + 1)
       in if byte == 63 && next == 61 then stop
-        else if byte == 61 && next == 63 && not (cursor/byte-at source (stop + 2) == 61) then bytes/len source
+        else if byte == 61 && next == 63 && cursor/byte-at source (stop + 2) /= 61 then bytes/len source
         else text-end source onwards
     else bytes/len source
 
 is-word-text: I64 -> Bool
-is-word-text byte = not (byte == 63 || byte == 61)
+is-word-text byte = byte /= 63 && byte /= 61
 
 without-language: String -> String
 without-language name =
@@ -293,7 +293,7 @@ scan-parameters source at room found =
           let
             stop = cursor/run is-name source at
             equals = cursor/later next stop
-          in if not (cursor/byte-at source stop == 61) then scan-parameters source equals room found
+          in if cursor/byte-at source stop /= 61 then scan-parameters source equals room found
             else
               let
                 name = lowercase-name source at (space-start source at stop)
@@ -321,7 +321,7 @@ scan-parameters source at room found =
 
 -- | What a parameter's name can hold.
 is-name: I64 -> Bool
-is-name byte = not (byte == 61 || byte == 59)
+is-name byte = byte /= 61 && byte /= 59
 
 space-start: Bytes -> Nat -> Nat -> Nat
 space-start source from at =

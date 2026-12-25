@@ -304,7 +304,7 @@ settle-from database session entirely gone before after = case after of
       has-changed = flag/has Quoting one.flags && (entirely || any is-elsewhere loose || any is-own gone)
     current <-? (if has-changed then compared database session one others else Ok one)
     let is-left = among/held (among/unpacked current.loose)
-    settle-from database session entirely (gone <> list/filter (\each -> not (is-left each)) loose) (current : before) rest
+    settle-from database session entirely (list/filter (\each -> not (is-left each)) loose <> gone) (current : before) rest
 
 -- | Read a message again, and index those of its quotes that no other message has.
 compared: Ref Database -> Session -> Member -> List Bytes -> [IO] Result Error Member

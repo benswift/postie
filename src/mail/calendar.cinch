@@ -179,7 +179,7 @@ clock written = do
     second <-? strings/number (string/slice written 13 15)
     Some (Clock { day = days, second = wrapping-add-i64 (wrapping-mul-i64 (wrapping-add-i64 (wrapping-mul-i64 hour 60) minute) 60) second }, True)
 
-when: List Zone-rule -> String -> List Property -> [IO] Option When
+when: List ZoneRule -> String -> List Property -> [IO] Option When
 when zones name properties = case list/find (\one -> one.name == name) properties of
   None -> None
   Some found -> case clock (scan/string-strip found.value) of
@@ -227,14 +227,14 @@ counted (seconds, digits) letter =
 
 -- | When a zone's clocks change to an offset: at a time of day on a weekday of a month
 -- each year, or once.
-data Zone-rule = { zone: String, offset: I64, start: Clock, month: I64, week: I64, weekday: Option Weekday }
+data ZoneRule = { zone: String, offset: I64, start: Clock, month: I64, week: I64, weekday: Option Weekday }
 
-described: List Property -> List Zone-rule
+described: List Property -> List ZoneRule
 described properties =
   let name = option/from "" (value "TZID" properties)
   in list/filter-map (rule name) (every-between "STANDARD" properties <> every-between "DAYLIGHT" properties)
 
-rule: String -> List Property -> Option Zone-rule
+rule: String -> List Property -> Option ZoneRule
 rule zone properties = do
   offset <-? option/maybe None seconds-ahead (value "TZOFFSETTO" properties)
   (start, _) <-? option/maybe None clock (value "DTSTART" properties)
@@ -242,7 +242,7 @@ rule zone properties = do
     fields = parts (option/from "" (value "RRULE" properties))
     month = option/from 0 (option/maybe None strings/number (list/lookup "BYMONTH" fields))
     (week, day) = option/maybe (0, None) weekday-in (list/lookup "BYDAY" fields)
-  Some (Zone-rule { zone, offset, start, month, week, weekday = day })
+  Some (ZoneRule { zone, offset, start, month, week, weekday = day })
 
 -- | The fields of `FREQ=YEARLY;BYDAY=1SU;BYMONTH=10`.
 parts: String -> List (String, String)
@@ -271,7 +271,7 @@ seconds-ahead written = do
 
 -- | The offset by a zone's clocks: that of the last change in the same year, or else of the
 -- last one in the year before.
-offset-in: List Zone-rule -> Clock -> I64
+offset-in: List ZoneRule -> Clock -> I64
 offset-in rules at =
   let
     year = option/maybe 1970 date/year (date/from-epoch-days at.day)
@@ -281,7 +281,7 @@ offset-in rules at =
     None -> option/maybe 0 snd (list/last changes)
 
 -- | When a rule takes effect in a year.
-change: Zone-rule -> I64 -> I64
+change: ZoneRule -> I64 -> I64
 change one year = option/from (total one.start) (do
   first <-? date/date year one.month 1
   day <-? one.weekday

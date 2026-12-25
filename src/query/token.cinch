@@ -150,7 +150,7 @@ together argument =
 shown: List Token -> String
 shown tokens = case tokens of
   [] -> ""
-  [last] -> token-shown last
+  [last] -> written last
   one : rest ->
     let gap = case (one, rest) of
           (Open, _) -> ""
@@ -158,10 +158,10 @@ shown tokens = case tokens of
           (Field _, _) -> ""
           (_, Close : _) -> ""
           _ -> " "
-    in string/concat-all [token-shown one, gap, shown rest]
+    in string/concat-all [written one, gap, shown rest]
 
-token-shown: Token -> String
-token-shown token = case token of
+written: Token -> String
+written token = case token of
   Open -> "("
   Close -> ")"
   Or -> "OR"

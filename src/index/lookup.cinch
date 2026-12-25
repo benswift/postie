@@ -153,7 +153,7 @@ identify database written = do
     [] -> do
       rows <-? sqlite/rows database "SELECT id FROM message WHERE hash = ? ORDER BY date DESC" [Integer (ident/hash (string/to-bytes written))] (\row -> integer row 0)
       Ok (if list/is-empty rows then Unknown else Known rows)
-    several -> Ok (Several (list/foldl (\total _ -> wrapping-add-i64 total 1) 0 several))
+    several -> Ok (Several (count several))
 
 -- Conversations
 

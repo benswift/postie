@@ -41,14 +41,14 @@ data Place =
   , divisions: Nat
   , blocks: Nat
   -- ^ how many of those are divisions, and how many are quotes
-  , lists: List List-kind
+  , lists: List ListKind
   , depth: Nat
   -- ^ how many lists are open, which may be more than `lists` remembers
   , pre: Nat
   , link: Option Link
   }
 
-data List-kind
+data ListKind
   | Bulleted
   | Numbered Nat
 
@@ -664,7 +664,7 @@ leaving division place opened = case opened of
 
 -- Lists
 
-open-list: List-kind -> I64 -> Place -> BytesBuilder %1 -> (I64, Place, BytesBuilder)
+open-list: ListKind -> I64 -> Place -> BytesBuilder %1 -> (I64, Place, BytesBuilder)
 open-list kind owed place out =
   ( breaking (if place.depth == 0 then empty else break) owed
   , { ..place, lists = if place.depth < 16 then kind : place.lists else place.lists, depth = place.depth + 1 }
