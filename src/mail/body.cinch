@@ -163,27 +163,34 @@ has-controls wanted text end at =
 -- other.
 preferred: Section -> List Line
 preferred section =
+  if list/is-empty section.page then section.plain
+  else if list/is-empty section.plain || stands-in section.plain section.page then section.page
+  else section.plain
+
+stands-in: List Line -> List Line -> Bool
+stands-in plain page =
   let
-    plain = weight section.plain
-    page = weight section.page
-    apologises = any (\one -> scan/string-contains "html" (scan/string-downcase-ascii one.text)) (list/take 5 section.plain)
-  in if plain == 0 || plain * 4 < page || (plain < page && plain < 400 && apologises) then section.page else section.plain
+    here = weight plain
+    there = weight page
+    apologises = any (\one -> scan/string-contains "html" (scan/string-downcase-ascii one.text)) (list/take 5 plain)
+  in here == 0 || wrapping-mul-i64 here 4 < there || (here < there && here < 400 && apologises)
 
 -- | How much there is to read in some lines, without the links.
-weight: List Line -> Nat
-weight lines = list/foldl (\total one -> total + visible (string/to-bytes one.text) 0 0) 0 lines
+weight: List Line -> I64
+weight lines = list/foldl (\total one -> readable one.text (string/byte-length-i64 one.text) 0 False total) 0 lines
 
-visible: Bytes -> Nat -> Nat -> Nat
-visible raw at total =
-  if at < bytes/len raw then
+-- | Count the bytes from an offset on that aren't spaces or part of a link in `<` and `>`.
+readable: String -> (size: I64) -> (at: I64) -> (in-link: Bool) -> I64 -> I64
+readable text size at in-link total =
+  if 0 <= at && at < size then
       let
-        byte = cursor/byte-at raw at
-        next = at + 1
-      in if byte == 60 && cursor/text raw next (next + 4) == "http" then
-          let close = cursor/find 62 raw next
-          in visible raw close total
-        else visible raw next (if byte > 32 then total + 1 else total)
+        byte = string/get-u8-at text at
+        still = if in-link then byte /= 62 else byte == 60 && opens-link text (nat/from-i64 at)
+      in readable text size (wrapping-add-i64 at 1) still (if still || byte <= 32 then total else wrapping-add-i64 total 1)
     else total
+
+opens-link: String -> Nat -> Bool
+opens-link text at = string/slice-bytes text at (at + 5) == "<http"
 
 -- The parts
 
