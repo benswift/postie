@@ -122,6 +122,7 @@ transfers: List (String, String, String)
 transfers =
   [ ("base64", "aGVsbG8gd29ybGQ=\n", "hello world")
   , ("BASE64 ", "aGVs!bG8g\r\n d29y bGQ=\nQUJD", "hello worldABC")
+  , ("base64", "aGVs\r\nbG8gd2\r\n\r\n9ybGQ=\r\n", "hello world")
   , ("base64", "aGVsbG8gd29ybGQgdHJ1bmNhdGVkIGhlc", "hello world truncated he")
   , ("base64", "====", "")
   , ("quoted-printable", "a=3Db =zz c= \nd =\ne=E9 =4", "a=b =zz cd eé =4")

@@ -58,10 +58,11 @@ decode encoding source from to =
     out = builder/with-capacity (option/from 64 (nat/checked-to-i64 (nat/saturating-sub stop start)))
   in case encoding of
     Identity -> cursor/slice source start stop
-    -- The library's decoder is much quicker, and takes all but broken input.
-    Base64 -> case base64-encoding/decode-bytes base64-encoding/standard-encoding (cursor/slice source start stop) of
+    -- The library's decoder is much quicker, and takes all but broken input. It would take
+    -- line breaks too, but slows down at each.
+    Base64 -> case base64-encoding/decode-bytes base64-encoding/standard-encoding (builder/finish (one-line source start stop out)) of
       Ok plain -> plain
-      Err _ -> builder/finish (base64 source start stop 0 0 out)
+      Err _ -> builder/finish (base64 source start stop 0 0 (builder/new ()))
     QuotedPrintable ->
       let
         first = option/from 0 (nat/checked-to-i64 start)
@@ -69,6 +70,22 @@ decode encoding source from to =
       -- Every step takes a byte or more, so this many are enough.
       in builder/finish (quoted source first last (nat/saturating-sub stop start + 1) out)
     Uuencode -> builder/finish (uuencoded source (begin-line source start stop) stop out)
+
+-- | The lines between two offsets, without their ends.
+#[decreases(bytes/len source - at)]
+one-line: Bytes -> Nat -> Nat -> BytesBuilder %1 -> BytesBuilder
+one-line source at end out =
+  if at < bytes/len source then
+      if at >= end then out else
+        let
+          found = cursor/find 10 source at
+          next = found + 1
+          last = if found < end then found else end
+          before = nat/saturating-sub last 1
+          stop = if cursor/byte-at source before == 13 then before else last
+        in one-line source next end (cursor/push source at stop out)
+    else out
+
 -- | Decode base64. `bits` holds the `count` characters of a group that isn't complete.
 base64: Bytes -> Nat -> Nat -> I64 -> I64 -> BytesBuilder %1 -> BytesBuilder
 base64 source at end bits count out =
