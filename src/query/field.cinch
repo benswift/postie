@@ -88,8 +88,7 @@ spoken column word =
     more = string/has-suffix "*" word.text
     text = if more then option/from "" (strings/before "*" word.text) else word.text
     write written = Some [Plain ({ ..word, text = written })]
-  in if string/has-prefix "/" text && string/has-suffix "/" text && string/byte-length text > 2 then
-      Wrong "there are no patterns between slashes. Write the words" (Some (pattern word))
+  in if is-pattern text then Wrong "there are no patterns between slashes. Write the words" (Some (pattern word))
     else if scan/string-contains "*" text then
       Wrong "a * can only stand at the end of a word, for any ending" (write (option/from (after-stars word.text) (map (\(start, _) -> string/concat start "*") (strings/cut "*" (after-stars word.text)))))
     else if list/is-empty (words/words text) then
@@ -100,6 +99,9 @@ after-stars: String -> String
 after-stars text = case scan/string-split-on "*" text of
   "" : _ -> option/from "" (strings/after "*" (strings/replace "*." "*" text))
   _ -> text
+
+is-pattern: String -> Bool
+is-pattern text = string/has-prefix "/" text && string/has-suffix "/" text && string/byte-length text > 2
 
 -- | The words of a pattern, for the same field. Those on either side of a `|` are choices.
 pattern: Word -> List Token
@@ -128,7 +130,7 @@ person header word =
       None -> word.text
     text = scan/string-strip bracketed
     has who = Means (Has (Person header who))
-  in if string/has-prefix "/" text && string/has-suffix "/" text && string/byte-length text > 2 then
+  in if is-pattern text then
       Wrong "there are no patterns between slashes. Write part of a name or an address" (Some (pattern word))
     else if scan/string-contains "*" text then
       Wrong "part of a name or an address is enough, without a *" (Some [Plain ({ ..word, text = strings/replace "*" "" text })])
@@ -276,8 +278,7 @@ other context word =
   let
     unknown = string/concat word.field ": isn't a search word"
     renamed field text = Wrong unknown (Some [plain field text])
-    is-pattern = string/has-prefix "/" word.text && string/has-suffix "/" word.text
-    same field = Wrong unknown (Some (if is-pattern then pattern ({ ..word, field }) else [Plain ({ ..word, field })]))
+    same field = Wrong unknown (Some (if is-pattern word.text then pattern ({ ..word, field }) else [Plain ({ ..word, field })]))
     range = case dated context (strings/lowered word.text) of
       Some instead -> Wrong unknown (Some instead)
       None -> Wrong (string/concat unknown ". Write after:2026-10-01, before:2026-10-31, newer_than:7d or older_than:1y") None

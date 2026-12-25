@@ -287,9 +287,7 @@ resolved-all database places parts = case parts of
 of-one-copy: List Condition -> List Condition
 of-one-copy conditions =
   let
-    named = list/filter-map (\one -> case one of
-      Placed folders -> Some folders
-      _ -> None) conditions
+    named = list/filter-map places-of conditions
     left-out = list/filter-map (\one -> case one of
       Unplaced folders -> Some folders
       _ -> None) conditions
@@ -306,6 +304,11 @@ of-one-copy conditions =
         taken = list/concat (list/filter takes-away left-out)
         outside = list/filter (\folders -> not (takes-away folders)) left-out
       in Placed (list/filter (\one -> not (list/elem one taken)) inside) : map Unplaced outside <> others
+
+places-of: Condition -> Option (List I64)
+places-of condition = case condition of
+  Placed folders -> Some folders
+  _ -> None
 
 shared: List I64 -> List I64 -> List I64
 shared some others = list/filter (\one -> list/elem one others) some
@@ -350,9 +353,7 @@ either-of conditions =
     is-said condition = case condition of
       Saying _ -> True
       _ -> False
-    folders = list/filter-map (\one -> case one of
-      Placed some -> Some some
-      _ -> None) conditions
+    folders = list/filter-map places-of conditions
   in if list/all is-said conditions then Saying (joined-by " OR " expressions)
     else if list/length-nat expressions == list/length-nat conditions then Matching (joined-by " OR " expressions)
     else if list/length-nat folders == list/length-nat conditions then Placed (unique (list/concat folders))
@@ -388,21 +389,17 @@ of-term database places term = case term of
     (list/filter (\one -> list/elem (strings/lowered name) (map strings/lowered (above one.path <> [string/join (list/reverse (above one.path)) "/"]))) places)
   Since time _ -> Ok (Where "m.date >= ?" [Integer time])
   Until time _ -> Ok (Where "m.date < ?" [Integer time])
-  Message name -> do
-    found <-? failing (lookup/identify database name)
-    case found of
-      Unknown -> Ok (Where "0" [])
-      Known rows -> Ok (Where (string/concat-all ["m.id IN (", numbers rows, ")"]) [])
-      Several count -> Err (Mistaken (several name count))
-  Conversation name -> do
-    found <-? failing (lookup/identify database name)
-    case found of
-      Unknown -> Ok (Where "0" [])
-      Known rows -> Ok (Where (string/concat-all ["m.conversation IN (SELECT conversation FROM message WHERE id IN (", numbers rows, "))"]) [])
-      Several count -> Err (Mistaken (several name count))
+  Message name -> identified database name (\rows -> string/concat-all ["m.id IN (", rows, ")"])
+  Conversation name -> identified database name (\rows -> string/concat-all ["m.conversation IN (SELECT conversation FROM message WHERE id IN (", rows, "))"])
 
-several: String -> I64 -> String
-several name count = string/concat-all [name, " could be any of ", string/from-i64 count, " messages: write more of the ID"]
+-- | A condition on the messages that an ID stands for, made from a list of their rows.
+identified: Ref Database -> String -> (String -> String) -> [IO] Result Trouble Condition
+identified database name condition = do
+  found <-? failing (lookup/identify database name)
+  case found of
+    Unknown -> Ok (Where "0" [])
+    Known rows -> Ok (Where (condition (numbers rows)) [])
+    Several count -> Err (Mistaken (string/concat-all [name, " could be any of ", string/from-i64 count, " messages: write more of the ID"]))
 
 numbers: List I64 -> String
 numbers found = string/join (map string/from-i64 found) ","
