@@ -14,6 +14,7 @@ import data/list as list
 import data/nat as nat
 import data/option as option
 import data/string as string
+import function/combinators (fst, snd, on)
 import text/scan as scan
 
 import index/lookup as lookup
@@ -23,7 +24,7 @@ import index/sqlite as sqlite
 import index/words as words
 import lists
 import mail/flag as flag
-import mail/flag (Flag, Seen, Hidden, Attached)
+import mail/flag (Flag, Seen, Mine, Hidden, Attached)
 import mail/mailbox as mailbox
 import query/tree
 import spelling as spelling
@@ -74,12 +75,16 @@ data Condition
 run: Ref Database -> Order -> I64 -> Search -> [IO] Result Trouble Found
 run database order limit search = do
   places <-? failing (lookup/folders database)
-  conditions <-? resolved-all database places (case search of
+  every <-? resolved-all database places (case search of
     All parts -> parts
     _ -> [search])
+  let conditions = of-one-copy every
+  said <-? failing (rarest-first database (list/filter-map (\one -> case one of
+    Saying expression -> Some expression
+    _ -> None) conditions))
   let
     hidden = if reaches-hidden places search then "0" else string/concat-all ["(m.flags & ", bits [Hidden], ") <> 0"]
-    (hits, values) = matches hidden (of-one-copy conditions)
+    (hits, values) = matches hidden said conditions
     listed = case order of
       Messages -> "SELECT coalesce(sum(hidden = 0), 0), coalesce(sum(hidden), 0), 0 FROM hit UNION ALL SELECT * FROM (SELECT whole, 0, id FROM hit WHERE hidden = 0 ORDER BY date DESC, id DESC LIMIT ?)"
       -- The conversation whose last message is the newest comes first
@@ -93,13 +98,19 @@ run database order limit search = do
     ((total, hidden), _) : found -> Ok (Found { total, hidden, rows = map (\((whole, _), id) -> Hit { message = id, whole = whole == 1 }) found })
     [] -> Ok (Found { total = 0, hidden = 0, rows = [] })
 
--- | The start of a statement: a table `hit` of the messages that meet some conditions.
-matches: (hidden: String) -> List Condition -> (String, List Value)
-matches hidden conditions =
+-- | Full-text expressions by how many messages match them, the fewest first.
+rarest-first: Ref Database -> List String -> [IO] Result Error (List String)
+rarest-first database expressions = if list/length-nat expressions < 2 then Ok expressions else do
+  counted <-? each-ok (\one -> do
+    found <-? sqlite/first-row database "SELECT count(*) FROM (SELECT 1 FROM word WHERE word MATCH ? LIMIT 50000)" [Text one] (\row -> integer row 0)
+    Ok (option/from 0 found, one)) expressions
+  Ok (map snd (list/sort-by (on order fst) counted))
+
+-- | The start of a statement: a table `hit` of the messages that meet some conditions. `said`
+-- has the expressions of those that are `Saying`.
+matches: (hidden: String) -> (said: List String) -> List Condition -> (String, List Value)
+matches hidden said conditions =
   let
-    said = list/filter-map (\one -> case one of
-      Saying expression -> Some expression
-      _ -> None) conditions
     avoided = list/filter-map (\one -> case one of
       Avoiding expression -> Some expression
       _ -> None) conditions
@@ -110,15 +121,10 @@ matches hidden conditions =
       _ -> Some (where-clause one)) conditions
     just-words = list/is-empty avoided && list/is-empty others
     columns = string/concat-all ["m.id AS id, m.date AS date, m.conversation AS conversation, ", hidden, " AS hidden, "]
-  in
-    -- A conversation where the only word was said has a message that says it
-    if list/is-empty said || (just-words && list/length-nat said == 1) then
-      let (sql, values) = where-clause (together conditions)
-      in (string/concat-all ["WITH hit AS MATERIALIZED (SELECT ", columns, "1 AS whole FROM message m WHERE ", sql, ") "], values)
-    else
+  in case said of
+    _ : more | not (just-words && list/is-empty more) ->
       let
         whole = string/concat (joined-by " AND " said) (string/concat-all (map (\one -> string/concat " NOT " one) avoided))
-        tables = map (\(number, _) -> string/concat "told" (string/from-nat number)) (list/indexed said)
         (sql, values) = joined " AND "
           (others
             -- One of the words is what completes them
@@ -127,12 +133,25 @@ matches hidden conditions =
               [(string/concat-all ["m.id ", matching, " OR NOT EXISTS (SELECT 1 FROM message e WHERE e.conversation = m.conversation AND e.date <= m.date AND e.id ", matching, ")"], [Text whole, Text (joined-by " OR " avoided)])]))
       in
         ( string/concat-all
-            [ "WITH ", string/join (map (\table -> string/concat-all [table, " AS MATERIALIZED (SELECT conversation, min(date) AS since FROM message WHERE id ", matching, " GROUP BY conversation)"]) tables) ", "
-            , ", near AS (SELECT ", columns, "m.id ", matching, " AS whole FROM message m "
-            , string/concat-all (map (\table -> string/concat-all ["JOIN ", table, " ON ", table, ".conversation = m.conversation AND ", table, ".since <= m.date "]) tables)
-            , "WHERE ", sql
+            [ "WITH near AS (SELECT ", columns, "m.id ", matching, " AS whole FROM (", list/foldl also-told first-told more, ") t CROSS JOIN message m ON m.conversation = t.conversation AND m.date >= t.since WHERE ", sql
             , "), hit AS MATERIALIZED (SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY conversation, hidden ORDER BY whole DESC, date, id) AS place FROM near) WHERE whole OR place = 1) " ]
-        , map Text said <> [Text whole] <> values )
+        , Text whole : map Text said <> values )
+    -- A conversation where the only word was said has a message that says it
+    _ ->
+      let (source, (sql, values)) = case merged conditions of
+            Matching expression : rest -> ("word CROSS JOIN message m ON m.id = word.rowid", joined " AND " (("word MATCH ?", [Text expression]) : map where-clause rest))
+            _ -> ("message m", where-clause (together conditions))
+      in (string/concat-all ["WITH hit AS MATERIALIZED (SELECT ", columns, "1 AS whole FROM ", source, " WHERE ", sql, ") "], values)
+
+-- | The conversations where an expression matches, and since when. The word lists come first in
+-- these joins, because SQLite can't tell that they're the quickest way to the messages.
+first-told: String
+first-told = "SELECT m.conversation, min(m.date) AS since FROM word CROSS JOIN message m ON m.id = word.rowid WHERE word MATCH ? GROUP BY m.conversation"
+
+-- | Those among some where another expression matches as well, and since when all of them do.
+also-told: String -> String -> String
+also-told before _ = string/concat-all
+  ["SELECT t.conversation, max(t.since, min(m.date)) AS since FROM (", before, ") t CROSS JOIN message m ON m.conversation = t.conversation WHERE m.id ", matching, " GROUP BY t.conversation"]
 
 failing: forall a. ([IO] Result Error a) -> [IO] Result Trouble a
 failing action = do
@@ -259,9 +278,16 @@ of-one-copy conditions =
 shared: List I64 -> List I64 -> List I64
 shared some others = list/filter (\one -> list/elem one others) some
 
--- | All of some conditions. Those on words are joined to one, and so are places.
+-- | All of some conditions.
 together: List Condition -> Condition
-together all =
+together conditions = case merged conditions of
+  [] -> Where "1" []
+  [only] -> only
+  several -> where-all " AND " (map where-clause several)
+
+-- | Conditions with those on words joined to one, which comes first, and so for places.
+merged: List Condition -> List Condition
+merged all =
   let
     conditions = of-one-copy all
     wanted = list/filter-map wanted-of conditions
@@ -277,10 +303,7 @@ together all =
     on-words =
       if list/is-empty wanted then (if list/is-empty unwanted then [] else [Lacking (joined-by " OR " unwanted)])
       else [Matching (string/concat (joined-by " AND " wanted) (string/concat-all (map (\one -> string/concat " NOT " one) unwanted)))]
-  in case on-words <> others of
-    [] -> Where "1" []
-    [only] -> only
-    several -> where-all " AND " (map where-clause several)
+  in on-words <> others
 
 wanted-of: Condition -> Option String
 wanted-of condition = case condition of
@@ -320,6 +343,7 @@ of-term database places term = case term of
     in Ok (case column of
       Anywhere -> Saying found
       _ -> Matching found)
+  Person From Me -> Ok (Where (string/concat-all ["m.flags & ", bits [Mine]]) [])
   Person header who ->
     let (sql, values) = who-is who
     in Ok (Where (string/concat-all ["m.id IN (SELECT y.message FROM person q CROSS JOIN party y ON y.person = q.id WHERE ", sql, " AND y.role IN (", roles header, "))"]) values)
