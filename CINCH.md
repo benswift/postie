@@ -144,8 +144,6 @@ seed. Try a small program before relying on any of this with another revision.
   does.
 - `Bytes` is mutable. A type that depends on its contents copies them on the way
   in and out.
-- A constant without arguments is computed again at each use. Compute a table
-  once and pass it along.
 
 ## Termination
 
@@ -233,8 +231,14 @@ functions. In text that is read one byte at a time, these made the difference:
 
 - A search that a `let` binds runs for each byte, even if one byte in a thousand
   needs its result. Put it in the branch that uses it.
-- A constant that holds a table is made again at each use. Write a short table
-  out as comparisons, and pass a long one along.
+- A constant without arguments is computed again at each use. Write a short
+  table out as comparisons. Lay a long one out as text, because a string literal
+  is static. src/index/words.cinch reads 130 kB in place with
+  `string/get-u8-at`.
+- LLVM inlines a function that has one caller, however long it is. Put
+  `#[inline(never)]` on the rare branch of a loop, or every step pays for it.
+- `option/from` isn't inlined, so its `Option` goes on the heap. Use a `case`
+  where that runs for every word.
 - `find-nibble-set-from` in `data/bytes/search` looks at sixteen bytes at once
   for any of a set of bytes. Its two tables can be written as `U128` literals.
   `beyond-ascii` in src/cursor.cinch is an example.
@@ -266,6 +270,8 @@ functions. In text that is read one byte at a time, these made the difference:
   `KIND_FINALIZED` without finalising it. `CINCH_RC_DEBUG=1` takes the other
   path and hides the fault.
 - `nub` in `data/list` only removes repeats of the first element.
+- `decode-bytes` in `text/base64/encoding` takes line breaks, but leaves its
+  fast loop at each. Take them out first, as src/mail/transfer.cinch does.
 - `string/to-bytes` and `string/from-bytes` copy. Convert a text once and pass
   the bytes along.
 - Convert between number types with `nat/checked-from-i64`, or with
