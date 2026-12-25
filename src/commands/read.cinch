@@ -8,6 +8,7 @@ import data/nat as nat
 import data/option as option
 import data/string (concat-all)
 import data/string as string
+import function/combinators (fst)
 import text/scan as scan
 
 import commands/describe as describe
@@ -52,7 +53,7 @@ run given =
     case picked of
       Rows rows -> if wants.alone then messages database here wants (map (\row -> Hit { message = row, whole = True }) rows) else do
         conversations <-? find/reading (each-ok (lookup/conversation-of database) rows)
-        whole-threads database here wants (unique (list/filter-map (\one -> one) conversations))
+        whole-threads database here wants (unique (option/cat-options conversations))
       Asked -> from-query database here wants given)
 
 -- | How to show messages.
@@ -115,7 +116,7 @@ from-query database here wants given = do
       Err (session/failure (concat-all ["that matches messages in ", string/from-i64 found.total, " conversations. Pick one with postie find --threads, and read its ID with --thread"]))
     else if wants.alone then messages database here wants found.rows else do
       conversations <-? find/reading (each-ok (\hit -> lookup/conversation-of database hit.message) found.rows)
-      whole-threads database here wants (list/filter-map (\one -> one) conversations)
+      whole-threads database here wants (option/cat-options conversations)
 
 -- Messages
 
@@ -249,7 +250,7 @@ as-json database here wants one inside replies last = do
     [ ("attachments", attachments)
     , ("meeting", option/maybe JNull (meeting/fields here replies) found)
     , ("text", JStr (string/join read.lines "\n")), ("quoted_lines_left_out", describe/whole-number (from-nat read.left-out))
-    , ("later", describe/whole-number (option/maybe 0 (\(count, _) -> count) last)) ]
+    , ("later", describe/whole-number (option/maybe 0 fst last)) ]
     <> (if wants.headers then [("headers", JStr (string/join (raw-headers inside.source) "\n"))] else [])))
   Ok ()
 
@@ -274,7 +275,7 @@ thread database here wants conversation = do
   replies <-? find/reading (meeting/responses database here members)
   messages <-? each-ok (\(row, _) -> one-of database here row) spoken
   let
-    shown = list/filter-map (\one -> one) messages
+    shown = option/cat-options messages
     meetings = list/filter-map (\one -> one.meeting) shown
   _ <- (if wants.as-json then () else print (describe/lined (
     [concat-all [describe/plural (count spoken) "message", ", oldest first",

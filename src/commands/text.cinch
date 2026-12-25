@@ -67,7 +67,7 @@ shown quotes passages = case passages of
               size = list/length-nat all
               ending = if answers-follow rest then (if size <= most-context then all else ellipsis : list/drop (nat/saturating-sub size 2) all) else []
             in if quotes then Reading { lines = "" : all <> [""], left-out = 0 }
-              else Reading { lines = "" : ending <> [""], left-out = nat/saturating-sub size (list/length-nat (list/filter (\each -> each /= ellipsis) ending)) }
+              else Reading { lines = "" : ending <> [""], left-out = nat/saturating-sub size (list/count (_ /= ellipsis) ending) }
     in here : shown quotes rest
 
 whole: List Line -> Reading
@@ -122,7 +122,7 @@ single lines = case lines of
 common-end: List String -> List String -> Nat
 common-end one other =
   let same = shared (list/reverse (list/drop 1 one)) (list/reverse other)
-  in if list/length-nat (list/filter (\line -> line /= "") same) < 3 then 0 else list/length-nat same
+  in if list/count (_ /= "") same < 3 then 0 else list/length-nat same
 
 shared: List String -> List String -> List String
 shared one other = case (one, other) of

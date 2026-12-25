@@ -122,9 +122,9 @@ differences folder known listing =
     all = compare-all is-known (seed folder 99) "cur/" listing.current new
     is-there = among/held all.every
   in Difference
-    { fresh = list/filter-map (\one -> one) all.others
+    { fresh = option/cat-options all.others
     , lost = if all.matched == list/length-nat known then [] else list/filter (\one -> not (is-there one)) known
-    , unnamed = list/length-nat (list/filter option/is-none all.others)
+    , unnamed = list/count option/is-none all.others
     }
 
 data Compared = { every: List I64, matched: Nat, others: List (Option File) }

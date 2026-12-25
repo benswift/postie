@@ -7,6 +7,7 @@ import data/option as option
 import data/string as string
 import data/time/date as date
 import data/time/date (Date)
+import function/combinators (fst)
 import text/scan as scan
 
 import index/ident as ident
@@ -110,18 +111,12 @@ pattern word =
     choices = list/filter (\one -> not (list/is-empty one)) (map choice (scan/string-split-on "|" inside))
   in case choices of
     [only] -> only
-    _ -> [Open] <> between [Or] (map (\one -> case one of
+    _ -> [Open] <> list/intercalate [Or] (map (\one -> case one of
       [single] -> [single]
       _ -> [Open] <> one <> [Close]) choices) <> [Close]
 
 is-letter: Char -> Bool
 is-letter letter = not (list/elem letter (string/unpack "^$.*+?()[]{}\\|/<>\"'"))
-
-between: forall a. List a -> List (List a) -> List a
-between gap parts = case parts of
-  [] -> []
-  [last] -> last
-  one : rest -> one <> gap <> between gap rest
 
 -- People
 
@@ -129,7 +124,7 @@ person: Header -> Word -> Meaning
 person header word =
   let
     bracketed = case (strings/cut "<" word.text) of
-      Some (_, rest) -> option/from word.text (map (\(address, _) -> address) (strings/cut ">" rest))
+      Some (_, rest) -> option/from word.text (map fst (strings/cut ">" rest))
       None -> word.text
     text = scan/string-strip bracketed
     has who = Means (Has (Person header who))

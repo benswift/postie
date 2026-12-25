@@ -69,7 +69,7 @@ interpreted context tokens =
   in case problems of
     problem : _ -> Err (Mistake
       { problem
-      , instead = if any option/is-none replacements then None else Some (token/shown (list/concat (list/filter-map (\one -> one) replacements)))
+      , instead = if any option/is-none replacements then None else Some (token/shown (list/concat (option/cat-options replacements)))
       })
     [] -> Ok (list/filter-map (\(one, meaning) -> case meaning of
       Means search -> Some (Part search)

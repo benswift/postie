@@ -2,8 +2,10 @@
 import algebra/semigroup
 import data/list as list
 import data/option as option
+import data/result as result
 import data/string (concat-all)
 import data/string as string
+import function/combinators (fst)
 
 import commands/describe as describe
 import commands/find as find
@@ -64,7 +66,7 @@ the-message database here id = do
   found <-? (case picked of
     Rows (row : _) -> find/reading (lookup/summary database row)
     _ -> Ok None)
-  option/maybe (Err (session/failure (concat-all ["no message has the ID ", id]))) Ok found
+  result/from-option (session/failure (concat-all ["no message has the ID ", id])) found
 
 -- | The attachments with some names, or all of them. Part of a name is enough if only one
 -- has it.
@@ -77,7 +79,7 @@ wanted-of every names =
       lowered = strings/lowered name
       exact = list/filter (\(other, _) -> strings/lowered other == lowered) every
       partly = list/filter (\(other, _) -> string/has-substring lowered (strings/lowered other)) every
-      listed = string/join (map (\(other, _) -> other) every) ", "
+      listed = string/join (map fst every) ", "
     in case (exact, partly) of
       (one : _, _) -> Ok one
       ([], [one]) -> Ok one
@@ -117,4 +119,4 @@ there-of here one = do
     case details of
       Ok (Some _) -> Some name
       _ -> None) one.copies
-  option/maybe (Err (session/failure "the file of that message isn't where it was")) Ok (list/head (list/filter-map (\one -> one) found))
+  result/from-option (session/failure "the file of that message isn't where it was") (list/head (option/cat-options found))

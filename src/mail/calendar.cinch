@@ -12,6 +12,7 @@ import data/time/weekday (Weekday, Monday, Tuesday, Wednesday, Thursday, Friday,
 import data/time/offset as offset
 import data/time/zone as zone
 import effect/time/zone (tzdb-lookup, tzdb-system)
+import function/combinators (fst, snd, on)
 import text/scan as scan
 
 import lists
@@ -274,10 +275,10 @@ offset-in: List Zone-rule -> Clock -> I64
 offset-in rules at =
   let
     year = option/maybe 1970 date/year (date/from-epoch-days at.day)
-    changes = list/sort-by (\(one, _) (other, _) -> order one other) (map (\one -> (change one year, one.offset)) rules)
+    changes = list/sort-by (on order fst) (map (\one -> (change one year, one.offset)) rules)
   in case list/last (list/filter (\(time, _) -> time <= total at) changes) of
     Some (_, offset) -> offset
-    None -> option/maybe 0 (\(_, offset) -> offset) (list/last changes)
+    None -> option/maybe 0 snd (list/last changes)
 
 -- | When a rule takes effect in a year.
 change: Zone-rule -> I64 -> I64

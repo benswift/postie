@@ -14,7 +14,7 @@ import data/list as list
 import data/nat as nat
 import data/option as option
 import data/string as string
-import function/combinators (fst, snd, on)
+import function/combinators (fst, snd, on, flip)
 import text/scan as scan
 
 import index/lookup as lookup
@@ -213,7 +213,7 @@ apart database search = case search of
         Placed folders -> Some (tree/written part, folders)
         _ -> None) (list/zip parts conditions)
     Ok (case named of
-      (_, first) : rest | list/is-empty (list/foldl (\left (_, folders) -> shared left folders) first rest) -> map (\(part, _) -> part) named
+      (_, first) : rest | list/is-empty (list/foldl (\left (_, folders) -> shared left folders) first rest) -> map fst named
       _ -> [])
   _ -> Ok []
 
@@ -366,7 +366,7 @@ where-all operator parts = let (sql, values) = joined operator parts in Where sq
 
 joined: String -> List (String, List Value) -> (String, List Value)
 joined operator parts =
-  (string/join (map (\(sql, _) -> string/concat-all ["(", sql, ")"]) parts) operator, list/concat-map (\(_, values) -> values) parts)
+  (string/join (map (\(sql, _) -> string/concat-all ["(", sql, ")"]) parts) operator, list/concat-map snd parts)
 
 of-term: Ref Database -> List Mailbox -> Term -> [IO] Result Trouble Condition
 of-term database places term = case term of
@@ -435,7 +435,7 @@ who-is who = case who of
   Domain domain -> ("(" <> ends-with <> " OR " <> ends-with <> ")", map Text [string/concat "@" domain, string/concat "@" domain, string/concat "." domain, string/concat "." domain])
   Named name ->
     let parts = map part-of-name (scan/string-words (words/fold name))
-    in (string/join (map (\(sql, _) -> sql) parts) " AND ", list/concat-map (\(_, values) -> values) parts)
+    in (string/join (map fst parts) " AND ", list/concat-map snd parts)
 
 part-of-name: String -> (String, List Value)
 part-of-name word =
@@ -477,7 +477,7 @@ above path = list/drop 1 (list/reverse (scan/string-split-on "/" path))
 nearest: Ref Database -> Search -> [IO] Result Error (List (String, List String))
 nearest database search = do
   found <-? each-ok (like database) (unique (names search))
-  Ok (list/filter-map (\one -> one) found)
+  Ok (option/cat-options found)
 
 names: Search -> List String
 names search = case search of
@@ -509,7 +509,7 @@ like database name = do
     counted <-? each-ok (\(_, (id, shown)) -> do
       total <-? sqlite/first-row database "SELECT count(*) FROM party WHERE person = ?" [Integer id] (\row -> integer row 0)
       Ok (option/from 0 total, shown)) ties
-    Ok (Some (name, list/take 5 (map (\(_, shown) -> shown) (list/sort-by (\(one, _) (two, _) -> order two one) (list/filter (\(total, _) -> total > 0) counted)))))
+    Ok (Some (name, list/take 5 (map snd (list/sort-by (flip (on order fst)) (list/filter (\(total, _) -> total > 0) counted)))))
 
 least-distance: String -> List String -> Nat
 least-distance word others = list/foldl (\least other -> let far = spelling/distance word other in if far < least then far else least) 1000 others
