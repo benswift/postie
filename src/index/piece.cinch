@@ -14,7 +14,7 @@ import data/string as string
 
 import index/words as words
 
-export Piece (..), Stretch (..), cut, whole, unseen, joined
+export Piece (..), Stretch (..), whole, unseen, joined
 
 data Piece =
   { from: I64
