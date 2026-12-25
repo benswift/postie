@@ -190,7 +190,7 @@ mix database id written entry = do
             (Some one, Some other) -> Some (if one < other then one else other)
             (one, other) -> option/or-else one other
         elsewhere <-? sqlite/each-first database "SELECT conversation FROM name WHERE hash = ?" (map (\one -> [Integer one]) entry.names) (\row -> integer row 0)
-        _ <-? each-ok (merge database conversation) (unique (list/filter-map (\one -> if one == Some conversation then None else one) elsewhere))
+        _ <-? each-ok (merge database conversation) (unique (list/filter (\one -> one /= conversation) (option/cat-options elsewhere)))
         _ <-? link database conversation all-names
         _ <-? sqlite/run database "UPDATE detail SET names = ? WHERE message = ?" [Blob (ident/packed all-names), Integer id]
         _ <-? sqlite/run database "UPDATE message SET date = ?, position = ?, flags = ? WHERE id = ?"

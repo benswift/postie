@@ -36,16 +36,9 @@ order one other = if one < other then LT else if one > other then GT else EQ
 below: Nat -> List Nat
 below end = list/iterate end (_ + 1) 0
 
--- | Items in groups of a certain size, in no particular order. One group can be smaller.
-in-groups: forall a. Nat -> List a -> List (List a)
-in-groups size items = grouped size items 0 [] []
-
-grouped: forall a. Nat -> List a -> Nat -> List a -> List (List a) -> List (List a)
-grouped size items filled group groups = case items of
-  [] -> if filled == 0 then groups else group : groups
-  item : rest ->
-    if filled >= size then grouped size rest 1 [item] (group : groups)
-    else grouped size rest (filled + 1) (item : group) groups
+-- | Items in groups of a certain size, all in order. The last group can be smaller.
+in-groups: forall a. (size: { n: Nat | n > 0 }) -> List a -> List (List a)
+in-groups size = list/unfold (\left -> if list/is-empty left then None else Some (list/split-at size left))
 
 -- | The items without repetitions, each where it comes first.
 unique: forall a. (comparable: Ord a) => List a -> List a

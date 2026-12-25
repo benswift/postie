@@ -101,7 +101,7 @@ update database session report = do
     problems = found.problems <> list/concat-map (\one -> one.problems) looked
     tally = Tally { read = if too-many then 0 else total, renamed = renamed.count, lost = if too-many then 0 else count lost, left = if too-many then total else 0, fetched, problems }
   if too-many || (list/is-empty changed && option/is-some whole) then Ok tally else do
-    others <-? read-all database session report total 0 (list/reverse (map list/reverse (in-groups 4000 waiting)))
+    others <-? read-all database session report total 0 (in-groups 4000 waiting)
     again <-? store/mixed-with database lost
     _ <-? each-ok (\some -> store/transaction database (\_ -> store/forget database some)) (in-groups 4000 lost)
     _ <-? (if list/is-empty again then Ok () else read-again database session again)

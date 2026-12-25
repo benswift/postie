@@ -14,6 +14,7 @@ import data/option as option
 import data/string as string
 import text/scan as scan
 
+import cursor
 import mail/message as message
 
 export hash, packed, unpacked, written, range, bare
@@ -91,16 +92,10 @@ ranged wanted left bits number = case wanted of
   [] -> Some (number, bit-or-i64 number (ones bits))
   letter : rest -> case left of
     [] -> None
-    (choices, size) : others -> case position letter choices 0 of
-      None -> None
-      Some place ->
-        let lower = wrapping-sub-i64 bits size
-        in ranged rest others lower (bit-or-i64 number (wrapping-shl-i64 place (wrapping-i64-to-u32 lower)))
-
-position: Char -> List Char -> I64 -> Option I64
-position letter choices at = case choices of
-  [] -> None
-  one : rest -> if one == letter then Some at else position letter rest (wrapping-add-i64 at 1)
+    (choices, size) : others -> do
+      place <-? list/elem-index letter choices
+      let lower = wrapping-sub-i64 bits size
+      ranged rest others lower (bit-or-i64 number (wrapping-shl-i64 (cursor/signed place) (wrapping-i64-to-u32 lower)))
 
 -- | A Message-ID as the index knows it, from one that may be in its brackets.
 bare: String -> String

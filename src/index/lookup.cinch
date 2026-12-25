@@ -119,7 +119,7 @@ short-id database hash = do
   after <-? sqlite/first-row database "SELECT min(hash) FROM message WHERE hash > ?" [Integer hash] (\row -> optional integer row 0)
   let
     whole = ident/written hash
-    neighbours = map ident/written (list/filter-map (\one -> option/from None one) [before, after])
+    neighbours = map ident/written (option/cat-options (option/cat-options [before, after]))
     shared = list/foldl (\most other -> larger most (in-common whole other)) 5 neighbours
   Ok (string/slice whole 0 (shared + 1))
 
