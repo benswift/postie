@@ -7,7 +7,7 @@ import data/string (concat-all)
 import data/string as string
 
 import cursor
-import files (Entry, Folder)
+import files (Folder)
 import files as files
 import index/among as among
 import lists
@@ -35,7 +35,7 @@ search root depth path = do
     Err why -> Found { folders = [], problems = [concat-all [below root path, ": ", why]] }
     Ok entries ->
       let
-        inside = map (\entry -> entry.name) (list/filter is-folder entries)
+        inside = map (\entry -> entry.name) (list/filter (\entry -> entry.details.kind == Folder) entries)
         others = list/sort (list/filter (\name -> not (list/elem name ["cur", "new", "tmp"]) && not (string/has-prefix "." name)) inside)
         here = list/elem "cur" inside || list/elem "new" inside
       in if depth == 0 then Found { folders = [], problems = [concat-all [below root path, ": too many levels of folders"]] }
@@ -46,11 +46,6 @@ search root depth path = do
             { folders = (if here then [path] else []) <> list/concat-map (\inner -> inner.folders) found
             , problems = list/concat-map (\inner -> inner.problems) found
             }
-
-is-folder: Entry -> Bool
-is-folder entry = case entry.details.kind of
-  Folder -> True
-  _ -> False
 
 -- | When mail was last fetched, in nanoseconds since 1970, or 0. mbsync keeps a file of its
 -- own beside `cur` and `new`, and replaces it each time that it has looked for mail, which

@@ -25,6 +25,7 @@ data Kind
   | Other
   | Unnamed
   -- ^ something in a folder whose name isn't text, so it can't be opened
+  deriving (Eq)
 
 data Details =
   { kind: Kind
@@ -63,8 +64,13 @@ details path = do
 
 -- | What the C library's functions mean by the number they return.
 succeeded: I32 -> [IO] Result String Unit
-succeeded code = if code == 0 then Ok () else do
-  why <- reason
+succeeded code = if code == 0 then Ok () else failed
+
+-- | The system's words for what just went wrong.
+failed: forall a. [IO] Result String a
+failed = do
+  address <- reason-raw
+  why <- text-from address
   Err why
 
 -- | The four numbers that C stored.
@@ -81,40 +87,30 @@ details-in slot =
 kind-of: I64 -> Kind
 kind-of code = if code == 1 then Regular else if code == 2 then Folder else Other
 
-reason: [IO] String
-reason = do
-  address <- reason-raw
-  text-from address
+-- | Read an open folder, and close it.
+reading: forall a. String -> (I64 -> [IO] Result String a) -> [IO] Result String a
+reading path act = do
+  let name = c-string path
+  folder <- hold name (open-raw (bytes-data name))
+  if folder == 0 then failed else do
+    found <- act folder
+    _ <- close-raw folder
+    found
 
 -- | What a folder holds, in no particular order, or why it can't be read to its end. A
 -- name that isn't valid UTF-8 is left out.
 entries: String -> [IO] Result String (List Entry)
-entries path = do
-  let name = c-string path
-  folder <- hold name (open-raw (bytes-data name))
-  if folder == 0 then do
-      why <- reason
-      Err why
-    else do
-      found <- read-entries folder (bytes/new 1024) (bytes/new 32) []
-      _ <- close-raw folder
-      found
+entries path = reading path (\folder -> read-entries folder (bytes/new 1024) (bytes/new 32) [])
 
 #[diverges]
 read-entries: I64 -> Bytes -> { slot: Bytes | bytes/len slot == 32 } -> List Entry -> [IO] Result String (List Entry)
 read-entries folder name slot found = do
   size <- hold name (hold slot (next-entry-raw folder (bytes-data name) (bytes-data slot)))
-  if size == 0 then Ok found
-    else if size < 0 then do
-      why <- reason
-      Err why
-    else case string/from-bytes-range name 0 (option/from 0 (nat/checked-from-i64 size)) of
-      None ->
-        let
-          written = cursor/slice name 0 (option/from 0 (nat/checked-from-i64 size))
-          shown = option/from "" (string/from-bytes (utf8/replace-invalid written))
-        in read-entries folder name slot (Entry { name = shown, details = { ..details-in slot, kind = Unnamed } } : found)
-      Some text -> read-entries folder name slot (Entry { name = text, details = details-in slot } : found)
+  if size == 0 then Ok found else if size < 0 then failed else do
+    let written = cursor/slice name 0 (option/from 0 (nat/checked-from-i64 size))
+    read-entries folder name slot ((case string/from-bytes written of
+      Some text -> Entry { name = text, details = details-in slot }
+      None -> Entry { name = option/from "" (string/from-bytes (utf8/replace-invalid written)), details = { ..details-in slot, kind = Unnamed } }) : found)
 
 -- | Up to so many bytes from the start of a file, or none if it can't be read.
 head: Nat -> String -> [IO] Bytes
@@ -128,26 +124,14 @@ head size path = do
 -- | The names of the files in a folder as C has them, with a zero byte after each. Hidden
 -- files are left out. This is much faster than `entries`, which looks at every file.
 names: String -> [IO] Result String (List Bytes)
-names path = do
-  let name = c-string path
-  folder <- hold name (open-raw (bytes-data name))
-  if folder == 0 then do
-      why <- reason
-      Err why
-    else do
-      found <- read-names folder []
-      _ <- close-raw folder
-      found
+names path = reading path (\folder -> read-names folder [])
 
 #[diverges]
 read-names: I64 -> List Bytes -> [IO] Result String (List Bytes)
 read-names folder found = do
   let slot = bytes/new 262144
   size <- hold slot (names-raw folder (bytes-data slot) (bytes/len-i64 slot))
-  if size == 0 then Ok found
-    else if size < 0 then do
-      why <- reason
-      Err why
+  if size == 0 then Ok found else if size < 0 then failed
     else read-names folder (cursor/slice slot 0 (option/from 0 (nat/checked-from-i64 size)) : found)
 
 -- | Do something while no other process does the same, going by the lock on a file. If one
@@ -156,14 +140,10 @@ alone: forall a. (waits: Bool) -> String -> (Unit -> [IO] a) -> [IO] Result Stri
 alone waits path act = do
   let name = c-string path
   held <- hold name (lock-raw (bytes-data name) (if waits then 1 else 0))
-  if held == -2 then Ok None
-    else if held < 0 then do
-      why <- reason
-      Err why
-    else do
-      outcome <- act ()
-      unlock-raw held
-      Ok (Some outcome)
+  if held == -2 then Ok None else if held < 0 then failed else do
+    outcome <- act ()
+    unlock-raw held
+    Ok (Some outcome)
 
 -- | All that a file holds.
 read: String -> [IO] Result String Bytes
@@ -247,9 +227,7 @@ make-through mode path names made = case names of
     there <-? details next
     _ <-? (case there of
       None -> made-here
-      Some found -> case found.kind of
-        Folder -> Ok ()
-        _ -> Err "Not a directory")
+      Some found -> if found.kind == Folder then Ok () else Err "Not a directory")
     make-through mode path rest next
 
 -- | Remove a file or a link.
