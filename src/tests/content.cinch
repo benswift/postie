@@ -28,7 +28,7 @@ plain: String -> Content
 plain text = content/read Reply (line/plain text)
 
 shown: List Stretch -> List String
-shown stretches = map (\one -> string-of one) stretches
+shown stretches = map string-of stretches
 
 string-of: Stretch -> String
 string-of one = tidy (option/from "?" (string/from-bytes (piece/joined [one])))

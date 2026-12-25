@@ -113,12 +113,14 @@ built steps groups = case groups of
           [] -> Err (Mistake { problem = "there's a closing bracket without an opening one", instead = None })
           around : others -> built rest ({ ..extended search around, mixed = around.mixed || has-mixed group } : others)
       Minus -> built rest ({ ..group, negated = not group.negated } : outer)
-      Or -> if list/is-empty group.choices || option/is-some group.waits || group.negated then alone "OR"
-        else built rest ({ ..group, waits = Some "OR", chooses = True } : outer)
-      And -> if list/is-empty group.choices || option/is-some group.waits || group.negated then alone "AND"
-        else built rest ({ ..group, waits = Some "AND" } : outer)
+      Or -> if takes-operator group then built rest ({ ..group, waits = Some "OR", chooses = True } : outer) else alone "OR"
+      And -> if takes-operator group then built rest ({ ..group, waits = Some "AND" } : outer) else alone "AND"
       Field _ -> built rest groups
       Plain _ -> built rest groups
+
+-- | Whether an `OR` or an `AND` can follow what's in a group.
+takes-operator: Group -> Bool
+takes-operator group = not (list/is-empty group.choices) && option/is-none group.waits && not group.negated
 
 alone: String -> Result Mistake Question
 alone operator = Err (Mistake { problem = string/concat operator " has to stand between two things to search for", instead = None })

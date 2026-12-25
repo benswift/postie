@@ -143,7 +143,7 @@ round-trips all = case all of
     assert-eq (address/show-address sample) [trimmed sample] found : others
 
 trimmed: Address -> Address
-trimmed sample = { ..sample, name = map (\name -> scan/string-strip name) sample.name }
+trimmed sample = { ..sample, name = map scan/string-strip sample.name }
 
 shown: List Check
 shown =

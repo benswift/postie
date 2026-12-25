@@ -10,6 +10,7 @@ import data/list as list
 import data/machine
 import data/nat as nat
 import data/string as string
+import function/combinators (fst)
 import text/scan as scan
 
 import cursor as cursor
@@ -217,16 +218,11 @@ decoded source all = case all of
 
 -- | Every segment in order of position, latest first.
 segments: List Token -> List (List Token, Token) -> List (List Token)
-segments segment earlier = segment : map (\pair -> first-of pair) earlier
-
-first-of: (List Token, Token) -> List Token
-first-of pair = case pair of
-  (segment, _) -> segment
+segments segment earlier = segment : map fst earlier
 
 -- | An earlier segment behind the comma that ended it, latest first.
 with-comma: (List Token, Token) -> List Token
-with-comma pair = case pair of
-  (segment, comma) -> comma : segment
+with-comma (segment, comma) = comma : segment
 
 is-mark-token: I64 -> Token -> Bool
 is-mark-token wanted token = case token.kind of
