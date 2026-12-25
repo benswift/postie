@@ -78,7 +78,7 @@ run database order limit search = do
   every <-? resolved-all database places (case search of
     All parts -> parts
     _ -> [search])
-  let conditions = of-one-copy every
+  conditions <-? failing (placing database (of-one-copy every))
   said <-? failing (rarest-first database (list/filter-map (\one -> case one of
     Saying expression -> Some expression
     _ -> None) conditions))
@@ -97,6 +97,38 @@ run database order limit search = do
   case rows of
     ((total, hidden), _) : found -> Ok (Found { total, hidden, rows = map (\((whole, _), id) -> Hit { message = id, whole = whole == 1 }) found })
     [] -> Ok (Found { total = 0, hidden = 0, rows = [] })
+
+-- | Conditions with the quickest way to check places. That's a list of all messages in them,
+-- unless it would be long and the rest of the query leaves few to look up one by one.
+placing: Ref Database -> List Condition -> [IO] Result Error (List Condition)
+placing database conditions =
+  let (places, rest) = list/partition is-place conditions
+  in if list/is-empty places || list/is-empty rest then Ok conditions else do
+    let
+      (sql, values) = where-clause (together rest)
+      statement = string/concat-all
+        [ "SELECT (SELECT count(*) FROM (SELECT 1 FROM place WHERE folder IN (", numbers (list/concat-map folders-of places)
+        , ") LIMIT 20000)) = 20000 AND (SELECT count(*) FROM (SELECT 1 FROM message m WHERE ", sql, " LIMIT 20000)) < 20000" ]
+    quicker <-? sqlite/first-row database statement values (\row -> integer row 0)
+    Ok (if quicker == Some 1 then rest <> map looked-up places else conditions)
+
+is-place: Condition -> Bool
+is-place condition = not (list/is-empty (folders-of condition))
+
+folders-of: Condition -> List I64
+folders-of condition = case condition of
+  Placed folders -> folders
+  Unplaced folders -> folders
+  _ -> []
+
+looked-up: Condition -> Condition
+looked-up condition = case condition of
+  Placed folders -> Where (has-copy folders) []
+  Unplaced folders -> Where (string/concat "NOT " (has-copy folders)) []
+  _ -> condition
+
+has-copy: List I64 -> String
+has-copy folders = string/concat-all ["EXISTS (SELECT 1 FROM place c WHERE c.message = m.id AND c.folder IN (", numbers folders, "))"]
 
 -- | Full-text expressions by how many messages match them, the fewest first.
 rarest-first: Ref Database -> List String -> [IO] Result Error (List String)
