@@ -16,7 +16,7 @@ import strings
 import mail/line (Line, Mark, Unmarked, Introduction, Headers, Signed)
 import mail/line as line
 
-export Passage (..), Nature (..), nature, is-forward, passages
+export Passage (..), Nature (..), nature, passages
 
 data Passage
   | Written (List Line)
@@ -29,12 +29,7 @@ data Nature
   | Reply
   | Forward
   | Other
-
-is-forward: Nature -> Bool
-is-forward found = case found of
-  Forward -> True
-  Reply -> False
-  Other -> False
+  deriving (Eq)
 
 -- | What a message with this subject is, if it names one that it answers or not.
 #[inline(never)]
@@ -85,9 +80,7 @@ is-space byte = byte <= 32
 
 -- | The passages of a text, in order.
 passages: Nature -> List Line -> List Passage
-passages nature lines = case nature of
-  Forward -> [Written lines]
-  _ -> level deepest nature lines
+passages nature lines = if nature == Forward then [Written lines] else level deepest nature lines
 
 -- | Quotes that are nested deeper stay part of the one around them.
 deepest: Nat
@@ -114,7 +107,7 @@ step depth nature lines pending = case lines of
       let before = ended depth pending
       in if depth == 0 then list/reverse (finished ({ ..before, outside = list/reverse lines <> before.outside })).found
         else if begins-forward one then list/reverse (Written lines : (finished before).found)
-        else case (if is-history nature then headers lines else None) of
+        else case (if nature == Reply then headers lines else None) of
           Some (heads, after) ->
             let
               deeper = depth - 1
@@ -129,12 +122,6 @@ step depth nature lines pending = case lines of
 -- | The outermost quote around a line.
 kind-of: Line -> String
 kind-of one = scan/string-take 1 one.quotes
-
-is-history: Nature -> Bool
-is-history nature = case nature of
-  Reply -> True
-  Forward -> False
-  Other -> False
 
 -- | Put the lines outside quotes in passages.
 finished: Pending -> Pending
@@ -159,7 +146,7 @@ quoted: Nature -> Line -> List Line -> Option (List Line, List Line)
 quoted nature one outside =
   if one.quotes == "" then None else
     let (introduction, before) = introduced outside
-    in if list/is-empty introduction && (kind-of one /= ">" || not (is-history nature)) then None
+    in if list/is-empty introduction && (kind-of one /= ">" || nature /= Reply) then None
       else Some (introduction, before)
 
 -- Introductions

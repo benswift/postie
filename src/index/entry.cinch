@@ -72,7 +72,7 @@ read source = do
       , files = body/attachment-names inside.attachments
       , flags = flag/from-list
           ((if list/is-empty inside.attachments then [] else [Attached])
-            <> (if quote/is-forward found.nature then [Forward] else [])
+            <> (if found.nature == quote/Forward then [Forward] else [])
             <> (if list/is-empty words-in.quoted then [] else [Quoting])
             <> list/concat-map calendar-flags inside.calendars)
       , names = list/sort (unique (hash : map hash-text found.references <> (if has-topic then [hash-topic (cursor/slice found.topic 0 22)] else [])))
