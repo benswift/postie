@@ -70,5 +70,5 @@ exercise database = do
 read-note: Ref Row -> [IO] Note
 read-note row = do
   words <- text row 0
-  stars <- optional-integer row 1
+  stars <- optional integer row 1
   Note { words, stars }

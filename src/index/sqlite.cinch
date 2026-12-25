@@ -13,7 +13,7 @@ import data/string as string
 export Database, Mode (..), open, close
 export Error (..), show-error
 export Value (..), run, run-each, script, fold, rows, first-row, each-first
-export Row, text, integer, blob, optional-text, optional-integer
+export Row, text, integer, blob, optional
 export last-row-id
 
 -- | A failed call: SQLite's result code and its explanation.
@@ -65,7 +65,6 @@ foreign import ccall "sqlite3_bind_text" bind-text-raw: I64 -> I32 -> I64 -> I32
 foreign import ccall "sqlite3_bind_blob" bind-blob-raw: I64 -> I32 -> I64 -> I32 -> I64 -> [IO] I32
 foreign import ccall "sqlite3_column_blob" blob-raw: I64 -> I32 -> [IO] I64
 foreign import ccall "sqlite3_column_int64" integer-raw: I64 -> I32 -> [IO] I64
-foreign import ccall "sqlite3_column_text" text-raw: I64 -> I32 -> [IO] I64
 foreign import ccall "sqlite3_column_bytes" size-raw: I64 -> I32 -> [IO] I32
 foreign import ccall "sqlite3_column_type" type-raw: I64 -> I32 -> [IO] I32
 foreign import ccall "sqlite3_system_errno" system-error-raw: I64 -> [IO] I32
@@ -113,18 +112,18 @@ explain code connection = do
     why <- text-from reason
     Error { code, message = string/concat-all [message, ": ", why] }
 
--- | Copy text that C owns.
-text-at: I64 -> I64 -> [IO] String
-text-at address size = do
-  raw <- copy-from address (option/from 0 (nat/checked-from-i64 size))
-  option/from "" (string/from-bytes raw)
-
 -- | Turn a result code into a result that explains it.
 finished: I32 -> I64 -> [IO] Result Error Unit
 finished code connection =
   if code == 0 || code == row-ready || code == done then Ok () else do
     failure <- explain code connection
     Err failure
+
+-- | The same for a call on a statement.
+checked: I32 -> I64 -> [IO] Result Error Unit
+checked code compiled = do
+  connection <- owner-raw compiled
+  finished code connection
 
 -- | What `sqlite3_step` returns when there is a row to read.
 row-ready: I32
@@ -147,6 +146,15 @@ address-of: Ref Database -> I64
 address-of database = case database of
   Database connection -> copyOut connection
 
+-- | Compile a statement, use it, and give it back.
+with-statement: forall a. Ref Database -> String -> (I64 -> [IO] Result Error a) -> [IO] Result Error a
+with-statement database sql act = do
+  statement <-? prepare database sql
+  let compiled = compiled-of statement
+  outcome <- act compiled
+  release statement
+  outcome
+
 prepare: Ref Database -> String -> [IO] Result Error Statement
 prepare database sql = do
   let
@@ -167,10 +175,8 @@ bind compiled index values = case values of
   [] -> Ok ()
   value : rest -> do
     code <- bind-one compiled index value
-    if code == 0 then bind compiled (wrapping-add-i32 index 1) rest else do
-      connection <- owner-raw compiled
-      failure <- explain code connection
-      Err failure
+    _ <-? checked code compiled
+    bind compiled (wrapping-add-i32 index 1) rest
 
 bind-one: I64 -> I32 -> Value -> [IO] I32
 bind-one compiled index value = case value of
@@ -194,12 +200,7 @@ run database sql values = fold database sql values () (\_ _ -> ())
 -- | Run one statement for each list of values. SQLite compiles it once, which makes this
 -- the way to add many rows.
 run-each: Ref Database -> String -> List (List Value) -> [IO] Result Error Unit
-run-each database sql lists = do
-  statement <-? prepare database sql
-  let compiled = compiled-of statement
-  outcome <- step-each compiled lists
-  release statement
-  outcome
+run-each database sql lists = with-statement database sql (\compiled -> step-each compiled lists)
 
 step-each: I64 -> List (List Value) -> [IO] Result Error Unit
 step-each compiled lists = case lists of
@@ -211,12 +212,7 @@ step-each compiled lists = case lists of
 
 -- | Run a query and combine its rows in order.
 fold: forall a. Ref Database -> String -> List Value -> a -> (a -> Ref Row -> [IO] a) -> [IO] Result Error a
-fold database sql values start combine = do
-  statement <-? prepare database sql
-  let compiled = compiled-of statement
-  outcome <- drain compiled values start combine
-  release statement
-  outcome
+fold database sql values start combine = with-statement database sql (\compiled -> drain compiled values start combine)
 
 drain: forall a. I64 -> List Value -> a -> (a -> Ref Row -> [IO] a) -> [IO] Result Error a
 drain compiled values start combine = do
@@ -231,8 +227,7 @@ each-row compiled so-far combine = do
       next <- combine so-far (borrow (Row compiled))
       each-row compiled next combine
     else do
-      connection <- owner-raw compiled
-      _ <-? finished code connection
+      _ <-? checked code compiled
       Ok so-far
 
 -- | Every row of a query, each read by the same function.
@@ -251,12 +246,7 @@ first-row database sql values read = do
 
 -- | The first row that one statement gives for each list of values, if it gives any.
 each-first: forall a. Ref Database -> String -> List (List Value) -> (Ref Row -> [IO] a) -> [IO] Result Error (List (Option a))
-each-first database sql lists read = do
-  statement <-? prepare database sql
-  let compiled = compiled-of statement
-  outcome <- first-each compiled lists read
-  release statement
-  outcome
+each-first database sql lists read = with-statement database sql (\compiled -> first-each compiled lists read)
 
 first-each: forall a. I64 -> List (List Value) -> (Ref Row -> [IO] a) -> [IO] Result Error (List (Option a))
 first-each compiled lists read = case lists of
@@ -268,8 +258,7 @@ first-each compiled lists read = case lists of
         value <- read (borrow (Row compiled))
         Ok (Some value)
       else do
-        connection <- owner-raw compiled
-        ended <- finished code connection
+        ended <- checked code compiled
         map (\_ -> None) ended)
     _ <- reset-raw compiled
     first <-? here
@@ -277,12 +266,9 @@ first-each compiled lists read = case lists of
     Ok (first : others)
 
 text: Ref Row -> I32 -> [IO] String
-text row column = case row of
-  Row compiled -> do
-    let raw = copyOut compiled
-    address <- text-raw raw column
-    size <- size-raw raw column
-    text-at address (i32-to-i64 size)
+text row column = do
+  raw <- blob row column
+  option/from "" (string/from-bytes raw)
 
 blob: Ref Row -> I32 -> [IO] Bytes
 blob row column = case row of
@@ -296,25 +282,18 @@ integer: Ref Row -> I32 -> [IO] I64
 integer row column = case row of
   Row compiled -> integer-raw (copyOut compiled) column
 
-is-null: Ref Row -> I32 -> [IO] Bool
-is-null row column = case row of
+-- | What a column holds, unless that's nothing: `optional text row 2`.
+optional: forall a. (Ref Row -> I32 -> [IO] a) -> Ref Row -> I32 -> [IO] Option a
+optional read row column = case row of
   Row compiled -> do
     kind <- type-raw (copyOut compiled) column
-    kind == 5
+    if kind == null then None else do
+      found <- read row column
+      Some found
 
-optional-text: Ref Row -> I32 -> [IO] Option String
-optional-text row column = do
-  missing <- is-null row column
-  if missing then None else do
-    found <- text row column
-    Some found
-
-optional-integer: Ref Row -> I32 -> [IO] Option I64
-optional-integer row column = do
-  missing <- is-null row column
-  if missing then None else do
-    found <- integer row column
-    Some found
+-- | What `sqlite3_column_type` returns for a column that holds nothing.
+null: I32
+null = 5
 
 last-row-id: Ref Database -> [IO] I64
 last-row-id database = last-row-id-raw (address-of database)

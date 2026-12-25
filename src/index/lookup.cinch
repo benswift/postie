@@ -75,7 +75,7 @@ summary database row = do
     conversation <- integer each 1
     date <- integer each 2
     flags <- integer each 3
-    message-id <- optional-text each 4
+    message-id <- optional text each 4
     subject <- text each 5
     people <- text each 6
     files <- text each 7
@@ -115,8 +115,8 @@ persons database numbers = do
 -- many as it takes.
 short-id: Ref Database -> I64 -> [IO] Result Error String
 short-id database hash = do
-  before <-? sqlite/first-row database "SELECT max(hash) FROM message WHERE hash < ?" [Integer hash] (\row -> optional-integer row 0)
-  after <-? sqlite/first-row database "SELECT min(hash) FROM message WHERE hash > ?" [Integer hash] (\row -> optional-integer row 0)
+  before <-? sqlite/first-row database "SELECT max(hash) FROM message WHERE hash < ?" [Integer hash] (\row -> optional integer row 0)
+  after <-? sqlite/first-row database "SELECT min(hash) FROM message WHERE hash > ?" [Integer hash] (\row -> optional integer row 0)
   let
     whole = ident/written hash
     neighbours = map ident/written (list/filter-map (\one -> option/from None one) [before, after])

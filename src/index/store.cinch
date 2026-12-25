@@ -173,7 +173,7 @@ mix: Ref Database -> I64 -> (written: I64) -> Entry -> [IO] Result Error Unit
 mix database id written entry = do
   found <-? sqlite/first-row database "SELECT d.names, m.position, m.conversation, m.date, m.flags FROM message m JOIN detail d ON d.message = m.id WHERE m.id = ?" [Integer id] (\row -> do
     names <- blob row 0
-    position <- optional-integer row 1
+    position <- optional integer row 1
     conversation <- integer row 2
     date <- integer row 3
     flags <- integer row 4
