@@ -140,19 +140,19 @@ names = do
       [ "--XX\nContent-Type: application/pdf; name=ct.pdf\nContent-Disposition: ATTACHMENT; filename=cd.pdf\n\nx\n"
       , "--XX\nContent-Type: application/pdf; name=\"=?utf-8?q?na=C3=AFve.pdf?=\"\nContent-ID: <id@example.com>\n\nx\n"
       , "--XX\nContent-Disposition: attachment; filename=\"\"\nContent-Type: a/b; name=ct.bin\n\nx\n"
-      , "--XX\nContent-Disposition: inline; filename*0*=utf-8''r%C3%A9; filename*1=sume.pdf\nContent-Description: =?utf-8?q?A_CV?=\n\nx\n"
+      , "--XX\nContent-Disposition: inline; filename*0*=utf-8''r%C3%A9; filename*1=sume.pdf\n\nx\n"
       , "--XX--\n"
       ]))
   root <- mime/read source
   [ assert-eq "names, dispositions and identifiers"
-      "cd.pdf attached | naïve.pdf - id@example.com | ct.bin attached | résume.pdf - A CV"
+      "cd.pdf attached | naïve.pdf - id@example.com | ct.bin attached | résume.pdf -"
       (string/join (map about (leaves root)) " | ")
   ]
 
 about: Part -> String
 about part = string/join
   ([option/from "-" part.name, if part.attached then "attached" else "-"]
-    <> option/to-list part.content-id <> option/to-list part.description) " "
+    <> option/to-list part.content-id) " "
 
 hostile: [IO] List Check
 hostile = do

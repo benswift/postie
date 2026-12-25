@@ -61,10 +61,10 @@ of-part root = do
   to <- addresses "to" headers
   cc <- addresses "cc" headers
   bcc <- addresses "bcc" headers
-  subject <- final-text "subject" headers
-  identifier <- final-text "message-id" headers
-  references <- first-text "references" headers
-  replied <- first-text "in-reply-to" headers
+  subject <- text-of (header/find-last "subject" headers)
+  identifier <- text-of (header/find-last "message-id" headers)
+  references <- text-of (header/find "references" headers)
+  replied <- text-of (header/find "in-reply-to" headers)
   let
     tidy = string/join (scan/string-words subject) " "
     before = ids references
@@ -83,12 +83,12 @@ of-part root = do
 
 -- | The Date header, unless the message arrived more than a day before it.
 sent: List Header -> Option I64
-sent headers = case (last-date headers, received-by headers) of
+sent headers = case (written-date headers, received-by headers) of
   (Some said, Some arrived) -> if said > wrapping-add-i64 arrived 86400 then Some arrived else Some said
   (said, arrived) -> option/or-else said arrived
 
 topic-of: List Header -> Bytes
-topic-of headers = case last-of "thread-index" headers of
+topic-of headers = case header/find-last "thread-index" headers of
   None -> bytes/new 0
   Some value -> case base64/decode (string/concat-all (scan/string-words (option/from "" (string/from-bytes value)))) of
     Ok found | bytes/len found >= 22 -> found
@@ -103,29 +103,13 @@ identified written = case ids written of
     in if trimmed == "" || trimmed == "<>" then None else Some trimmed
 
 addresses: String -> List Header -> [IO] List Address
-addresses name headers = read-all (header/find-all name headers)
+addresses name headers = do
+  found <- each address/read (header/find-all name headers)
+  list/concat found
 
-read-all: List Bytes -> [IO] List Address
-read-all values = case values of
-  [] -> []
-  value : rest -> do
-    here <- address/read value
-    others <- read-all rest
-    here <> others
-
-last-of: String -> List Header -> Option Bytes
-last-of name headers = case list/reverse (header/find-all name headers) of
-  [] -> None
-  value : _ -> Some value
-
--- | The decoded text of the last header with a name, or nothing.
-final-text: String -> List Header -> [IO] String
-final-text name headers = case last-of name headers of
-  None -> ""
-  Some value -> encoded/text value
-
-first-text: String -> List Header -> [IO] String
-first-text name headers = case header/find name headers of
+-- | The decoded text of a header, or nothing if it isn't there.
+text-of: Option Bytes -> [IO] String
+text-of found = case found of
   None -> ""
   Some value -> encoded/text value
 
@@ -134,13 +118,13 @@ received-by: List Header -> Option I64
 received-by headers = do
   value <-? header/find "received" headers
   text <-? string/from-bytes value
-  written <-? list/head (list/reverse (scan/string-split-on ";" text))
+  written <-? list/last (scan/string-split-on ";" text)
   date/read (string/to-bytes written)
 
-last-date: List Header -> Option I64
-last-date headers = case last-of "date" headers of
-  None -> None
-  Some value -> date/read value
+written-date: List Header -> Option I64
+written-date headers = do
+  value <-? header/find-last "date" headers
+  date/read value
 
 -- | The contents of the angle brackets in a header, outside its comments.
 ids: String -> List String

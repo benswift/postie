@@ -15,6 +15,7 @@ import data/string as string
 import text/scan as scan
 
 import cursor
+import mail/byte as byte
 import mail/charset as charset
 import mail/encoded as encoded
 import mail/header as header
@@ -22,25 +23,22 @@ import mail/header (Header)
 import mail/transfer as transfer
 import mail/transfer (Encoding)
 
-export Part (..), read, contents, text, parameter, is-message, is-multipart
+export Part (..), read, contents, text, is-message, is-multipart
 
 data Part =
   { headers: List Header
   , media: String
   -- ^ the type and subtype in lower case, as in `text/plain`
-  , parameters: List (String, String)
-  -- ^ of Content-Type
+  , charset: String
+  -- ^ as the headers name it, or nothing
   , attached: Bool
   -- ^ whether Content-Disposition says `attachment`
   , name: Option String
   -- ^ the file name, from Content-Disposition or else Content-Type
-  , description: Option String
   , content-id: Option String
   , encoding: Encoding
-  , from: Nat
-  -- ^ where the headers start in the message
   , start: Nat
-  -- ^ where the body starts
+  -- ^ where the body starts in the message
   , end: Nat
   , children: List Part
   -- ^ the parts of a multipart, or the one message that a `message/rfc822` holds
@@ -82,16 +80,13 @@ entity source from stops levels otherwise room = do
     body = if is-text && (not (list/is-empty stops) || (after >= limit && unbroken source from limit)) then from else after
   (kind, kind-parameters) <- structured "content-type" headers
   (disposition, disposition-parameters) <- structured "content-disposition" headers
-  description <- decoded "content-description" headers
   let
     media = media-type otherwise kind
-    name = case nonempty "filename" disposition-parameters of
-      Some found -> Some found
-      None -> nonempty "name" kind-parameters
     shell = Part
-      { headers, media, parameters = kind-parameters, attached = disposition == "attachment", name, description
+      { headers, media, charset = option/from "" (nonempty "charset" kind-parameters), attached = disposition == "attachment"
+      , name = option/or-else (nonempty "filename" disposition-parameters) (nonempty "name" kind-parameters)
       , content-id = map bare (last-header "content-id" headers), encoding = encoding-of headers
-      , from, start = body, end = limit, children = [] }
+      , start = body, end = limit, children = [] }
     boundary = if levels > 0 && scan/string-starts-with "multipart/" media
       then nonempty "boundary" kind-parameters else None
     left = nat/saturating-sub room 1
@@ -111,11 +106,8 @@ entity source from stops levels otherwise room = do
 -- | The headers that start at an offset, and where the body starts.
 header-block: Bytes -> Nat -> Nat -> (List Header, Nat)
 header-block source from limit =
-  case header/read source (signed from) (signed limit) of
+  case header/read source (cursor/signed from) (cursor/signed limit) of
     (headers, body) -> (headers, option/from limit (nat/checked-from-i64 body))
-
-signed: Nat -> I64
-signed at = option/from 0 (nat/checked-to-i64 at)
 
 -- | A multipart without parts holds text that would otherwise be lost, unless its
 -- type says something by itself.
@@ -226,16 +218,13 @@ delimiter-of source at stops level = case stops of
       else
         let
           closing = cursor/byte-at source stop == 45 && cursor/byte-at source (stop + 1) == 45
-          tail = cursor/run is-blank source (if closing then stop + 2 else stop)
+          tail = cursor/run byte/is-blank source (if closing then stop + 2 else stop)
         in if tail >= bytes/len source then Some (Delimiter { at, level, closing, next = tail })
           else if cursor/byte-at source tail == 10 then Some (Delimiter { at, level, closing, next = tail + 1 })
           else delimiter-of source at rest (level + 1)
 
 starts-at: Bytes -> Nat -> Bytes -> Bool
-starts-at source at mark = bytes/match-range source (signed at) mark 0 (bytes/len-i64 mark)
-
-is-blank: I64 -> Bool
-is-blank byte = byte == 32 || byte == 9 || byte == 13
+starts-at source at mark = bytes/match-range source (cursor/signed at) mark 0 (bytes/len-i64 mark)
 
 -- | Where a part ends: before the line break that comes before its delimiter.
 end-before: Bytes -> Nat -> Option Delimiter -> Nat
@@ -254,22 +243,14 @@ before-break source from at =
 -- Headers
 
 last-header: String -> List Header -> Option String
-last-header wanted headers = case list/reverse (header/find-all wanted headers) of
-  [] -> None
-  value : _ -> string/from-bytes value
+last-header wanted headers = do
+  value <-? header/find-last wanted headers
+  string/from-bytes value
 
 structured: String -> List Header -> [IO] (String, List (String, String))
-structured wanted headers = case list/reverse (header/find-all wanted headers) of
-  [] -> ("", [])
-  value : _ -> encoded/parameters value
-
--- | A header as text, with its encoded words read.
-decoded: String -> List Header -> [IO] Option String
-decoded wanted headers = case header/find wanted headers of
-  None -> None
-  Some value -> do
-    found <- encoded/text value
-    Some found
+structured wanted headers = case header/find-last wanted headers of
+  None -> ("", [])
+  Some value -> encoded/parameters value
 
 media-type: String -> String -> String
 media-type otherwise kind =
@@ -277,16 +258,10 @@ media-type otherwise kind =
     [major, minor] | major /= "" && minor /= "" -> kind
     _ -> "application/octet-stream"
 
-parameter: String -> Part -> Option String
-parameter wanted part = nonempty wanted part.parameters
-
 nonempty: String -> List (String, String) -> Option String
-nonempty wanted pairs = case list/find (\pair -> fst-of pair == wanted) pairs of
-  Some (_, value) | value /= "" -> Some value
+nonempty wanted pairs = case list/lookup wanted pairs of
+  Some value | value /= "" -> Some value
   _ -> None
-
-fst-of: (String, String) -> String
-fst-of (name, _) = name
 
 -- | A Content-ID without its angle brackets.
 bare: String -> String
@@ -310,5 +285,5 @@ contents source part = transfer/decode part.encoding source part.start part.end
 -- | A part's body as text, with lines that end in a newline alone.
 text: Bytes -> Part -> [IO] String
 text source part = do
-  found <- charset/decode (option/from "" (parameter "charset" part)) (contents source part)
+  found <- charset/decode part.charset (contents source part)
   transfer/unix-lines found
