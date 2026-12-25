@@ -101,5 +101,5 @@ fails as-json is-read why = do
   let
     text = concat-all (["postie: ", why.problem] <> option/maybe [] (\better -> ["\nTry: ", better]) why.instead)
     fields = [("error", JStr why.problem)] <> option/maybe [] (\better -> [("instead", JStr better)]) why.instead
-  _ <- (if as-json then print (describe/print-json (describe/object fields)) else if is-read then print (string/concat text "\n") else complain text)
+  _ <- (if as-json then print (describe/json-line fields) else if is-read then print (string/concat text "\n") else complain text)
   1

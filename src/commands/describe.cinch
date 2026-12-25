@@ -22,8 +22,8 @@ import mail/flag (Flag, Seen, Flagged, Draft, Mine, Forward, Invitation, Respons
 import strings
 import visible as visible
 
-export one-line, first-line, who, people, path-of, count, plural
-export print-json, object, array, texts, thing, whole-number, message-fields
+export one-line, first-line, lined, who, people, path-of, plural
+export json-line, object, array, texts, thing, whole-number, message-fields
 
 -- Lines
 
@@ -40,6 +40,9 @@ one-line session id about one =
 -- | A message's ID, where it is, and what's known of it, for the line above its headers.
 first-line: String -> String -> Summary -> String
 first-line id about one = concat-all [id, "  [", string/join (list/filter (\part -> part /= "") [about, string/join (place-names one) ", ", string/join (qualities one) ", "]) "; ", "]"]
+
+lined: List String -> String
+lined lines = string/concat-all (list/concat-map (\one -> [one, "\n"]) lines)
 
 -- | Who sent a message, or to whom the owner did.
 who: Summary -> String
@@ -73,9 +76,6 @@ qualities one =
 files: Summary -> String
 files one = if list/is-empty one.files then "" else plural (count one.files) "file"
 
-count: forall a. List a -> I64
-count items = list/foldl (\total _ -> wrapping-add-i64 total 1) 0 items
-
 -- | `1 message`, `12 messages` or `2 replies`.
 plural: I64 -> String -> String
 plural number thing =
@@ -84,8 +84,9 @@ plural number thing =
 
 -- JSON
 
-print-json: Json -> String
-print-json value = string/concat (json/print value) "\n"
+-- | An object on a line of its own.
+json-line: List (String, Json) -> String
+json-line fields = string/concat (json/print (object fields)) "\n"
 
 object: List (String, Json) -> Json
 object fields = list/foldr (\(name, value) rest -> JObj name value rest) JObjEnd fields
@@ -102,11 +103,11 @@ whole-number value = JNum (int/from-i64 value)
 thing: Option String -> Json
 thing value = option/maybe JNull JStr value
 
-message-fields: Session -> Option Summary -> Summary -> List (String, Json)
-message-fields session first one =
+message-fields: Session -> Summary -> List (String, Json)
+message-fields session one =
   [ ("id", JStr (ident/written one.hash))
   , ("message_id", thing one.message-id)
-  , ("thread", JStr (ident/written (option/maybe one.hash (\each -> each.hash) first)))
+  , ("thread", JStr (ident/written one.thread))
   , ("date", JStr (local-time/formatted "%Y-%m-%dT%H:%M:%S%:z" session.zone one.date))
   , ("time", whole-number one.date)
   , ("from", array (map person-object one.from))

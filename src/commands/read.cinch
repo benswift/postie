@@ -36,7 +36,6 @@ import options as options
 import options (Given)
 import query/search as search
 import query/search (Hit, Messages, Conversations)
-import query/token as token
 import strings
 import visible as visible
 
@@ -104,11 +103,11 @@ most-at-once = 10
 
 from-query: Ref Database -> Session -> Wants -> Given -> [IO] Result Failure Unit
 from-query database here wants given = do
-  question <-? find/asked here "read" given (token/joined given.words)
+  question <-? find/asked here "read" given
   found <-? find/trouble (search/run database (if wants.alone then Messages else Conversations) most-at-once question.search)
   if found.total == 0 then do
-      ending <-? find/closing database here question found most-at-once (not wants.alone)
-      print (if wants.as-json then describe/print-json (find/totals here question found []) else string/concat (string/join ending "\n") "\n")
+      last <-? find/ending database here wants.as-json (not wants.alone) question found
+      print last
       Ok ()
     else if wants.alone && found.total > most-at-once then
       Err (session/failure (concat-all ["that matches ", string/from-i64 found.total, " messages, and read takes up to ", string/from-i64 most-at-once, " at once. Say more in the query, or pick some with postie find"]))
@@ -144,11 +143,8 @@ message database here wants hit = do
       last <-? later database one members
       if wants.as-json then as-json database here wants one inside replies last else do
         above <- heading here id (find/said-before hit) one inside replies
-        print (lined (above <> content wants inside None <> option/maybe [] (\(count, final) -> [ending here id count final]) last))
+        print (describe/lined (above <> content wants inside None <> option/maybe [] (\(count, final) -> [ending here id count final]) last))
         Ok ()
-
-lined: List String -> String
-lined lines = string/concat-all (map (\one -> string/concat one "\n") lines)
 
 present: Session -> Summary -> [IO] Result Failure Opened
 present here one = do
@@ -162,15 +158,12 @@ later: Ref Database -> Summary -> List (I64, Flags) -> [IO] Result Failure (Opti
 later database one members = do
   let
     (_, from-here) = list/break (\(row, _) -> row == one.row) members
-    after = list/filter (\each -> is-shown each && find/is-written each) (list/drop 1 from-here)
+    after = list/filter (\each -> lookup/is-shown each && lookup/is-written each) (list/drop 1 from-here)
   case list/last after of
     None -> Ok None
     Some (row, _) -> do
       found <-? find/reading (lookup/summary database row)
-      Ok (map (\last -> (describe/count after, last)) found)
-
-is-shown: (I64, Flags) -> Bool
-is-shown (_, flags) = not (flag/has Hidden flags)
+      Ok (map (\last -> (count after, last)) found)
 
 ending: Session -> String -> I64 -> Summary -> String
 ending here id count last =
@@ -233,7 +226,7 @@ from-nat: Nat -> I64
 from-nat number = option/from 0 (nat/checked-to-i64 number)
 
 counted: String -> List String -> List String
-counted kind lines = concat-all [describe/plural (describe/count lines) "line", " of ", kind, ":"] : lines
+counted kind lines = concat-all [describe/plural (count lines) "line", " of ", kind, ":"] : lines
 
 raw-headers: Bytes -> List String
 raw-headers source =
@@ -245,20 +238,19 @@ raw-headers source =
 -- | A message as JSON: what `find` gives, and its text.
 as-json: Ref Database -> Session -> Wants -> Summary -> Opened -> List Response -> Option (I64, Summary) -> [IO] Result Failure Unit
 as-json database here wants one inside replies last = do
-  first <-? find/reading (find/first-of database one)
   found <- meeting/first-meeting inside.body.calendars
   let
     read = text/reading wants.quotes inside.body
     parts = inside.body.attachments
-    known = list/filter (\(name, _) -> name /= "attachments") (describe/message-fields here first one)
+    known = list/filter (\(name, _) -> name /= "attachments") (describe/message-fields here one)
     attachments = describe/array (map (\(name, part) -> describe/object
       [("name", JStr name), ("type", JStr part.media), ("size", describe/whole-number (bytes/len-i64 (mime/contents inside.source part)))]) (list/zip (body/attachment-names parts) parts))
-  print (describe/print-json (describe/object (known <>
+  print (describe/json-line (known <>
     [ ("attachments", attachments)
     , ("meeting", option/maybe JNull (meeting/fields here replies) found)
     , ("text", JStr (string/join read.lines "\n")), ("quoted_lines_left_out", describe/whole-number (from-nat read.left-out))
     , ("later", describe/whole-number (option/maybe 0 (\(count, _) -> count) last)) ]
-    <> (if wants.headers then [("headers", JStr (string/join (raw-headers inside.source) "\n"))] else []))))
+    <> (if wants.headers then [("headers", JStr (string/join (raw-headers inside.source) "\n"))] else [])))
   Ok ()
 
 -- Conversations
@@ -275,7 +267,7 @@ thread: Ref Database -> Session -> Wants -> I64 -> [IO] Result Failure Unit
 thread database here wants conversation = do
   members <-? find/reading (lookup/conversation-members database conversation)
   let
-    there = if any is-shown members then list/filter is-shown members else members
+    there = lookup/without-hidden members
     spoken = if wants.as-json then there else list/filter (\(_, flags) -> not (flag/has flag/Response flags)) there
     left-out = nat/saturating-sub (list/length-nat there) (list/length-nat spoken)
     hidden = nat/saturating-sub (list/length-nat members) (list/length-nat there)
@@ -284,8 +276,8 @@ thread database here wants conversation = do
   let
     shown = list/filter-map (\one -> one) messages
     meetings = list/filter-map (\one -> one.meeting) shown
-  _ <- (if wants.as-json then () else print (lined (
-    [concat-all [describe/plural (describe/count spoken) "message", ", oldest first",
+  _ <- (if wants.as-json then () else print (describe/lined (
+    [concat-all [describe/plural (count spoken) "message", ", oldest first",
       if left-out == 0 then "" else concat-all ["; ", describe/plural (from-nat left-out) "calendar reply" , " left out"],
       if hidden == 0 then "" else concat-all ["; ", string/from-nat hidden, " more in trash and spam"]]]
       <> meeting/summed-up (meeting/unasked replies meetings))))
@@ -309,7 +301,7 @@ one-of database here row = do
 in-thread: Ref Database -> Session -> Wants -> List Response -> Present -> Option Ending -> [IO] Result Failure Unit
 in-thread database here wants replies known shown =
   if wants.as-json then as-json database here wants known.one known.inside replies None else do
-    print (lined (["", describe/one-line here known.id "" known.one] <> attachment-lines known.inside
+    print (describe/lined (["", describe/one-line here known.id "" known.one] <> attachment-lines known.inside
       <> option/maybe [] (meeting/lines here replies) known.meeting
       <> content wants known.inside shown))
     Ok ()

@@ -10,13 +10,14 @@ import index/sqlite
 import index/sqlite as sqlite
 import lists
 import mail/flag as flag
-import mail/flag (Flags, Replied, Draft)
+import mail/flag (Flags, Replied, Draft, Hidden, Response)
 import mail/mailbox (Kind)
 import mail/mailbox as mailbox
 import strings
 
 export Person (..), Copy (..), Summary (..), summaries, summary, answered-sql, short-id
 export Identity (..), identify, conversation-of, conversation-members
+export is-shown, is-written, without-hidden
 export folders, folder-name, Mailbox (..)
 
 data Person = { address: String, name: String, mine: Bool }
@@ -28,6 +29,8 @@ data Summary =
   { row: I64
   , hash: I64
   , conversation: I64
+  , thread: I64
+  -- ^ the hash of the conversation's first message
   , date: I64
   , flags: Flags
   , answered: Bool
@@ -62,7 +65,9 @@ answered-sql =
 
 summary: Ref Database -> I64 -> [IO] Result Error (Option Summary)
 summary database row = do
-  let statement = string/concat-all ["SELECT m.hash, m.conversation, m.date, m.flags, d.message_id, d.subject, d.people, d.files, ", answered-sql, " FROM message m JOIN detail d ON d.message = m.id WHERE m.id = ?"]
+  let statement = string/concat-all
+        [ "SELECT m.hash, m.conversation, m.date, m.flags, d.message_id, d.subject, d.people, d.files, ", answered-sql
+        , ", (SELECT hash FROM message WHERE conversation = m.conversation ORDER BY date, id LIMIT 1) FROM message m JOIN detail d ON d.message = m.id WHERE m.id = ?" ]
   found <-? sqlite/first-row database statement [Integer row] (\each -> do
     hash <- integer each 0
     conversation <- integer each 1
@@ -73,9 +78,10 @@ summary database row = do
     people <- text each 6
     files <- text each 7
     answered <- integer each 8
+    thread <- integer each 9
     ( people
     , Summary
-        { row, hash, conversation, date, flags = flag/from-bits flags, answered = answered /= 0, message-id, subject
+        { row, hash, conversation, thread, date, flags = flag/from-bits flags, answered = answered /= 0, message-id, subject
         , from = [], to = [], cc = [], bcc = []
         , files = list/filter (\one -> one /= "") (scan/string-split-on "\n" files)
         , copies = []
@@ -159,6 +165,18 @@ conversation-members database conversation =
     id <- integer row 0
     flags <- integer row 1
     (id, flag/from-bits flags))
+
+-- | Whether a message is somewhere besides trash and spam.
+is-shown: (I64, Flags) -> Bool
+is-shown (_, flags) = not (flag/has Hidden flags)
+
+-- | Whether somebody wrote a message and sent it. Calendar programs answer invitations.
+is-written: (I64, Flags) -> Bool
+is-written (_, flags) = not (flag/has Response flags) && not (flag/has Draft flags)
+
+-- | The messages that aren't only in trash and spam, or all if there are no others.
+without-hidden: List (I64, Flags) -> List (I64, Flags)
+without-hidden members = if any is-shown members then list/filter is-shown members else members
 
 -- Folders
 

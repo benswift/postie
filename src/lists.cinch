@@ -3,7 +3,7 @@ import data/list as list
 import data/ordering (Ordering, EQ, GT, LT)
 import data/set as set
 
-export each, each-ok, in-groups, order, below, unique
+export each, each-ok, count, in-groups, order, below, unique
 
 -- | Do something with each item, in order. The library's `map` only takes functions
 -- without effects.
@@ -23,6 +23,10 @@ each-ok act items = case items of
     first <-? act item
     others <-? each-ok act rest
     Ok (first : others)
+
+-- | How many items there are, as a machine word.
+count: forall a. List a -> I64
+count items = list/foldl (\total _ -> wrapping-add-i64 total 1) 0 items
 
 -- | What `list/sort-by` wants to know of two things.
 order: forall a. (comparable: Ord a) => a -> a -> Ordering

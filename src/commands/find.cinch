@@ -5,6 +5,7 @@ import data/list as list
 import data/option as option
 import data/string (concat-all)
 import data/string as string
+import function/combinators (fst)
 
 import commands/describe as describe
 import commands/instead as instead
@@ -12,16 +13,12 @@ import commands/meeting as meeting
 import commands/session (Failure, Session)
 import commands/session as session
 import commands/text as text
-import commands/text (Phrase)
 import console (print)
 import index/lookup as lookup
 import index/lookup (Summary)
 import index/sqlite
-import index/words as words
 import lists
 import local-time as local-time
-import mail/flag as flag
-import mail/flag (Flags, Draft, Hidden, Response)
 import options as options
 import options (Given)
 import query/moment (Context)
@@ -33,7 +30,7 @@ import query/token as token
 import query/tree
 import visible as visible
 
-export run, asked, corrected, trouble, reading, closing, totals, first-of, is-written, said-before
+export run, asked, corrected, trouble, reading, ending, said-before
 
 run: Given -> [IO] Result Failure Unit
 run given = do
@@ -42,24 +39,19 @@ run given = do
     most = if options/has "all" given then -1 else option/from 20 limit
     as-json = options/has "json" given
     threads = options/has "threads" given
-    query = token/joined given.words
   session/with-index (\database here -> do
-    question <-? asked here "find" given query
+    question <-? asked here "find" given
     found <-? trouble (search/run database (if threads then Conversations else Messages) most question.search)
-    rows <-? (if threads then each-ok (\hit -> conversation database here hit.message) found.rows else each-ok (message database here (phrases question.search)) found.rows)
-    ending <-? closing database here question found most threads
-    print (if as-json then string/concat-all (map (\one -> describe/print-json (describe/object one.fields)) rows <> [describe/print-json (totals here question found rows)])
-      else string/concat-all (map (\one -> string/concat (string/join one.lines "\n") "\n") rows <> map (\one -> string/concat one "\n") ending))
+    rows <-? each-ok (if threads then conversation database here as-json else message database here as-json (phrases question.search)) found.rows
+    last <-? ending database here as-json threads question found
+    print (string/concat-all (rows <> [last]))
     Ok ())
 
--- | A result, for people and for programs.
-data Shown = { lines: List String, fields: List (String, Json) }
-
 -- | Understand a query, or say what's wrong with it and what to run instead.
-asked: Session -> String -> Given -> String -> [IO] Result Failure Question
-asked here command given query = case parse/parse (Context { now = here.now, zone = here.zone }) query of
-  Ok question -> Ok question
-  Err mistake -> Err (Failure { problem = mistake.problem, instead = map (instead/command command given) mistake.instead })
+asked: Session -> String -> Given -> Result Failure Question
+asked here command given =
+  map-err (\mistake -> Failure { problem = mistake.problem, instead = map (instead/command command given) mistake.instead })
+    (parse/parse (Context { now = here.now, zone = here.zone }) (token/joined given.words))
 
 -- | A command that can take a query, without what other programs' options and words made
 -- wrong with it.
@@ -67,8 +59,7 @@ corrected: String -> Given -> [IO] String
 corrected command given = do
   zone <- local-time/here
   now <- local-time/now
-  let query = token/joined given.words
-  case parse/parse (Context { now, zone }) query of
+  case parse/parse (Context { now, zone }) (token/joined given.words) of
     Err (Mistake { problem = _, instead = Some better }) -> instead/command command given better
     _ -> instead/whole (command : list/concat-map instead/as-given (list/reverse given.options) <> given.words)
 
@@ -86,96 +77,88 @@ reading action = do
 
 -- Rows
 
-message: Ref Database -> Session -> List Phrase -> Hit -> [IO] Result Failure Shown
-message database here wanted hit = do
+-- | One result: a line with what there is to say `about` it, or JSON with more fields.
+row: Ref Database -> Session -> (as-json: Bool) -> Summary -> (about: String) -> List (String, Json) -> [IO] Result Failure String
+row database here as-json one about fields =
+  if as-json then Ok (describe/json-line (describe/message-fields here one <> fields)) else do
+    id <-? reading (lookup/short-id database one.hash)
+    Ok (string/concat (describe/one-line here id about one) "\n")
+
+message: Ref Database -> Session -> (as-json: Bool) -> List Bytes -> Hit -> [IO] Result Failure String
+message database here as-json wanted hit = do
   found <-? reading (lookup/summary database hit.message)
   case found of
-    None -> Ok (Shown { lines = [], fields = [] })
+    None -> Ok ""
     Some one -> do
-      id <-? reading (lookup/short-id database one.hash)
-      first <-? reading (first-of database one)
-      let
-        subject = words/words one.subject
-        missing = list/filter (\phrase -> not (text/is-in phrase subject)) wanted
-      line <- (if list/is-empty missing then None else do
-        read <- text/opened here one
-        case read of
-          None -> None
-          Some inside -> do
-            let written-by-sender = text/line-with missing (text/reading False inside.body).lines
-            if option/is-some written-by-sender then written-by-sender else do
-              invited <- meeting/first-meeting inside.body.calendars
-              let about = option/maybe [] (\each -> list/take 1 (meeting/lines here [] each)) invited
-              text/line-with missing (about <> (text/reading True inside.body).lines))
-      Ok (Shown
-        { lines = describe/one-line here id (said-before hit) one : option/maybe [] (\each -> [string/concat "    " each]) line
-        , fields = describe/message-fields here first one <> [("line", describe/thing line), ("words_earlier", JBool (not hit.whole))]
-        })
+      let subject = text/spaced one.subject
+      line <- said here one (list/filter (\phrase -> not (text/is-in phrase subject)) wanted)
+      above <-? row database here as-json one (said-before hit) [("line", describe/thing line), ("words_earlier", JBool (not hit.whole))]
+      Ok (if as-json then above else string/concat above (option/maybe "" (\each -> concat-all ["    ", each, "\n"]) line))
+
+-- | The line of a message that has the most of some phrases. One that its sender wrote comes
+-- before those that it quotes.
+said: Session -> Summary -> List Bytes -> [IO] Option String
+said here one wanted = if list/is-empty wanted then None else do
+  read <- text/opened here one
+  case read of
+    None -> None
+    Some inside -> case text/line-with wanted (text/reading False inside.body).lines of
+      Some line -> Some line
+      None -> do
+        invited <- meeting/first-meeting inside.body.calendars
+        let about = option/maybe [] (\each -> list/take 1 (meeting/lines here [] each)) invited
+        text/line-with wanted (about <> (text/reading True inside.body).lines)
 
 -- | What a line says of a message that lacks some words of the query.
 said-before: Hit -> String
 said-before hit = if hit.whole then "" else "words in an earlier message"
 
--- | The first message of a conversation.
-first-of: Ref Database -> Summary -> [IO] Result Error (Option Summary)
-first-of database one = do
-  members <-? lookup/conversation-members database one.conversation
-  case members of
-    (first, _) : _ | first /= one.row -> lookup/summary database first
-    _ -> Ok (Some one)
-
 -- | A conversation by the last message that somebody wrote in it, given one that matches.
-conversation: Ref Database -> Session -> I64 -> [IO] Result Failure Shown
-conversation database here row = do
-  number <-? reading (lookup/conversation-of database row)
+conversation: Ref Database -> Session -> (as-json: Bool) -> Hit -> [IO] Result Failure String
+conversation database here as-json hit = do
+  number <-? reading (lookup/conversation-of database hit.message)
   members <-? reading (lookup/conversation-members database (option/from 0 number))
   let
-    is-shown = \(_, flags) -> not (flag/has Hidden flags)
-    there = if any is-shown members then list/filter is-shown members else members
-    last = option/from row (map (\(id, _) -> id) (option/or-else (list/last (list/filter is-written there)) (list/last there)))
-  found <-? reading (lookup/summary database last)
+    there = lookup/without-hidden members
+    last = option/or-else (list/last (list/filter lookup/is-written there)) (list/last there)
+    total = count there
+  found <-? reading (lookup/summary database (option/maybe hit.message fst last))
   case found of
-    None -> Ok (Shown { lines = [], fields = [] })
-    Some one -> do
-      id <-? reading (lookup/short-id database one.hash)
-      first <-? reading (first-of database one)
-      let total = describe/count there
-      Ok (Shown
-        { lines = [describe/one-line here id (describe/plural total "message") one]
-        , fields = describe/message-fields here first one <> [("messages", describe/whole-number total)]
-        })
-
--- | Whether somebody wrote a message and sent it. Calendar programs answer invitations.
-is-written: (I64, Flags) -> Bool
-is-written (_, flags) = not (flag/has Response flags) && not (flag/has Draft flags)
+    None -> Ok ""
+    Some one -> row database here as-json one (describe/plural total "message") [("messages", describe/whole-number total)]
 
 -- | The words that a query looks for in the text of messages.
-phrases: Search -> List Phrase
+phrases: Search -> List Bytes
 phrases query = case query of
   All parts -> list/concat-map phrases parts
   Any parts -> list/concat-map phrases parts
-  Not _ -> []
-  Has term -> case term of
-    Words Anywhere written more -> [Phrase { words = words/words written, more }]
-    _ -> []
+  Has (Words Anywhere written more) -> [text/phrase written more]
+  _ -> []
 
 -- The end
 
 -- | What a reader has to know besides the rows.
-closing: Ref Database -> Session -> Question -> Found -> I64 -> Bool -> [IO] Result Failure (List String)
-closing database here question found most threads = do
+ending: Ref Database -> Session -> (as-json: Bool) -> (threads: Bool) -> Question -> Found -> [IO] Result Failure String
+ending database here as-json threads question found =
+  if as-json then Ok (totals here question found) else do
+    why <-? (if found.total == 0 then explained database here question else Ok [])
+    let
+      understood = if question.mixes then [string/concat "Read as: " (written question.search)] else []
+      hidden = if found.hidden == 0 then [] else [concat-all [string/from-i64 found.hidden, " more in trash and spam (in:anywhere)"]]
+      line = string/join (outcome threads found : hidden <> [session/as-of here]) "; "
+    Ok (describe/lined (understood <> [line] <> why <> map (string/concat "Note: ") here.notes))
+
+-- | How many there are, and how to see the rest.
+outcome: (threads: Bool) -> Found -> String
+outcome threads found =
   let
     kind = if threads then "conversation" else "message"
-    shown = describe/count found.rows
-    asof = session/as-of here
-    hidden = if found.hidden == 0 then [] else [concat-all [string/from-i64 found.hidden, " more in trash and spam (in:anywhere)"]]
-    understood = if question.mixes then [string/concat "Read as: " (written question.search)] else []
-    line = if found.total == 0 then string/join ([concat-all ["No ", kind, "s"]] <> hidden <> [asof]) "; "
-      else if shown < found.total then
-        string/join ([concat-all [string/from-i64 shown, " of ", string/from-i64 found.total, if threads then " conversations" else "", ", newest first (-n ", string/from-i64 (if shown < 50 then 50 else wrapping-mul-i64 shown 2), ", or --all)"]] <> hidden <> [asof]) "; "
-      else string/join ([concat-all [describe/plural found.total kind, if found.total > 1 then ", newest first" else ""]] <> hidden <> [asof]) "; "
-  why <-? (if found.total == 0 then explained database here question else Ok [])
-  Ok (understood <> [line] <> why <> map (string/concat "Note: ") here.notes)
+    shown = count found.rows
+    more = if shown < 50 then 50 else wrapping-mul-i64 shown 2
+  in if found.total == 0 then concat-all ["No ", kind, "s"]
+    else if shown < found.total then
+      concat-all [string/from-i64 shown, " of ", string/from-i64 found.total, if threads then " conversations" else "", ", newest first (-n ", string/from-i64 more, ", or --all)"]
+    else string/concat (describe/plural found.total kind) (if found.total > 1 then ", newest first" else "")
 
 -- | Why nothing was found: how many messages each part of a query matches by itself, and
 -- the names that are most like one that nobody has.
@@ -188,8 +171,8 @@ explained database here question = do
     <> (if list/is-empty parts then [] else [string/concat "By itself, each part matches: " (string/join (map (\(part, total) -> concat-all [part, " ", string/from-i64 total]) parts) ", ")])
     <> map (\(name, close) -> concat-all ["Nobody has \"", visible/line name, "\" in a name or an address", if list/is-empty close then "" else string/concat ". The closest: " (string/join (map visible/line close) ", ")]) near)
 
-totals: Session -> Question -> Found -> List Shown -> Json
-totals here question found rows = describe/object
-  ([ ("total", describe/whole-number found.total), ("shown", describe/whole-number (describe/count rows)), ("hidden", describe/whole-number found.hidden)
+totals: Session -> Question -> Found -> String
+totals here question found = describe/json-line
+  ([ ("total", describe/whole-number found.total), ("shown", describe/whole-number (count found.rows)), ("hidden", describe/whole-number found.hidden)
    , ("as_of", JStr (local-time/formatted "%Y-%m-%dT%H:%M:%S%:z" here.zone here.fetched)), ("query", JStr (written question.search)) ]
     <> (if list/is-empty here.notes then [] else [("notes", describe/texts here.notes)]))
