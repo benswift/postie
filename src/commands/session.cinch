@@ -11,10 +11,8 @@ import files as files
 import index/sqlite
 import index/sqlite as sqlite
 import index/store as store
-import index/store (Setup, Absent, Outdated, Broken)
+import index/store (Absent, Outdated, Broken)
 import index/update as update
-import index/words as words
-import index/words (Folding)
 import lists
 import local-time
 import strings
@@ -31,8 +29,7 @@ database-failure: Error -> Failure
 database-failure failed = failure (string/concat "the index: " (sqlite/show-error failed))
 
 data Session =
-  { folding: Folding
-  , zone: Zone
+  { zone: Zone
   , now: I64
   , root: String
   -- ^ of the maildir
@@ -86,11 +83,10 @@ opened-index path database act = do
   zone <- local-time/here
   now <- local-time/now
   let
-    folding = words/load
-    start = Session { folding, zone, now, root, fetched = stored, notes = [] }
+    start = Session { zone, now, root, fetched = stored, notes = [] }
     noted note = { ..start, notes = [note] }
   session <- (if not whole then noted "the index isn't complete yet, so this may lack mail: run postie update" else do
-    updated <- files/alone False (string/concat path ".lock") (\_ -> update/update database (update/Session { setup = Setup { folding, mine }, root, most = few }) (\_ -> ()))
+    updated <- files/alone False (string/concat path ".lock") (\_ -> update/update database (update/Session { mine, root, most = few }) (\_ -> ()))
     case updated of
       Err why -> noted (string/concat "the index wasn't brought up to date: " why)
       Ok None -> start

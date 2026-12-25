@@ -4,8 +4,6 @@ import data/option as option
 import data/time/zone as zone
 import effect/test (Case, Check, assert-eq)
 
-import index/words as words
-import index/words (Folding)
 import query/moment (Context)
 import query/parse as parse
 import query/token as token
@@ -18,12 +16,11 @@ export cases
 cases: [IO] List Case
 cases =
   let
-    folding = words/load
     context = Context { now = 1797210000, zone = zone/utc }
-    says text expected = assert-eq text expected (case parse/parse folding context text of
+    says text expected = assert-eq text expected (case parse/parse context text of
       Ok found -> tree/written found.search
       Err mistake -> option/from mistake.problem mistake.instead)
-    problem text expected = assert-eq text expected (case parse/parse folding context text of
+    problem text expected = assert-eq text expected (case parse/parse context text of
       Ok found -> tree/written found.search
       Err mistake -> mistake.problem)
     understood = map (\(text, expected) -> problem text expected)
@@ -114,12 +111,12 @@ cases =
         , assert-eq "several" "from:\"alice baker\" subject:(budget report) in:\"Sent Items\" tea OR \"x y\"" (token/joined ["from:alice baker", "subject:budget report", "in:Sent Items", "tea", "OR", "\"x y\""])
         ]
     , checks "which queries need brackets to be clear"
-        [ assert-eq "mixed" [True, True, False, False, False] (map (mixes folding context)
+        [ assert-eq "mixed" [True, True, False, False, False] (map (mixes context)
             ["a OR b c", "(a OR b c) d", "a OR b", "a b", "(a OR b) c"])
         ]
     ]
 
-mixes: Folding -> Context -> String -> Bool
-mixes folding context text = case parse/parse folding context text of
+mixes: Context -> String -> Bool
+mixes context text = case parse/parse context text of
   Ok found -> found.mixes
   Err _ -> False

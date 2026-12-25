@@ -3,6 +3,8 @@
 -- The index and the queries both go through here, so they can't disagree. A word is a run
 -- of letters and digits, without its accents and in lower case. Everything else separates
 -- words, so `docs.example.org/budget_2026` has five of them.
+--
+-- The tables are literals, so there's nothing to load: the program reads them in place.
 import data/bytes as bytes
 import data/bytes-builder as builder
 import data/bytes-builder (BytesBuilder)
@@ -10,81 +12,12 @@ import data/bytes/utf8 as utf8
 import data/machine
 import data/nat as nat
 import data/option as option
-import data/result as result
 import data/string as string
 import text/scan as scan
-import text/strconv as strconv
 
 import index/unicode as unicode
 
-export Folding, load, fold, words, push-words, separator
-
--- | What to do with each character. Loading this takes about a millisecond, so do it
--- once and pass it along.
-data Folding =
-  { places: Bytes
-  -- ^ four bytes for each character: the place of its replacement in `replacements`,
-  -- shifted left by eight bits, plus one more than its length. Zero if it stays.
-  , replacements: Bytes
-  , classes: Bytes
-  -- ^ one byte for each character: a letter from `unicode/classes`, or zero
-  }
-
-load: Folding
-load = Folding
-  { places = builder/finish (push-places (scan/string-words unicode/folds) 0 (builder/new ()))
-  , replacements = string/to-bytes unicode/folds
-  , classes = builder/finish (push-classes (scan/string-words unicode/classes) (builder/new ()))
-  }
-
-push-places: List String -> I64 -> BytesBuilder %1 -> BytesBuilder
-push-places entries offset out = case entries of
-  [] -> out
-  entry : rest ->
-    let
-      text = string/to-bytes entry
-      size = bytes/len-i64 text
-      (code, width) = character-at text 0
-      length = wrapping-add-i64 (wrapping-sub-i64 size width) 1
-      place = bit-or-i64 (wrapping-shl-i64 (wrapping-add-i64 offset width) 8) length
-      padded = pad-to (wrapping-mul-i64 code 4) out
-    in push-places rest (wrapping-add-i64 offset (wrapping-add-i64 size 1)) (builder/push-u32-le padded (wrapping-i64-to-u32 place))
-
-pad-to: I64 -> BytesBuilder %1 -> BytesBuilder
-pad-to size out =
-  let (filled, padded) = builder/len out
-  in builder/push-repeat padded 0 (wrapping-sub-i64 size filled)
-
-push-classes: List String -> BytesBuilder %1 -> BytesBuilder
-push-classes entries out = case entries of
-  [] -> out
-  entry : rest ->
-    let
-      class = option/from 0 (last-byte entry)
-      (first, last) = codes (scan/string-chop entry)
-    in push-classes rest (builder/push-repeat (pad-to first out) class (wrapping-add-i64 (wrapping-sub-i64 last first) 1))
-
-last-byte: String -> Option U8
-last-byte text =
-  let
-    raw = string/to-bytes text
-    at = wrapping-sub-i64 (bytes/len-i64 raw) 1
-  in if 0 <= at && at < bytes/len-i64 raw then Some (bytes/get-u8-at raw at) else None
-
--- | The two ends of a range such as `61-7a`, or a single code twice.
-codes: String -> (I64, I64)
-codes range = case scan/string-split-on "-" range of
-  [first, last] -> (hexadecimal first, hexadecimal last)
-  _ -> (hexadecimal range, hexadecimal range)
-
-hexadecimal: String -> I64
-hexadecimal digits = result/from 0 (strconv/parse-int digits 16 64)
-
--- | The code of the character that starts at a place, and its width in bytes.
-character-at: Bytes -> I64 -> (I64, I64)
-character-at text at =
-  let found = utf8/decode-at text (option/from 0 (nat/checked-from-i64 at))
-  in (u32-to-i64 (to-u32 (utf8/step-char found)), option/from 1 (nat/checked-to-i64 (utf8/step-width found)))
+export fold, words, push-words, separator
 
 -- | A word that no text contains. It stands between the parts of a column of the
 -- full-text table, so that a phrase isn't found half in one and half in the next.
@@ -92,35 +25,35 @@ separator: String
 separator = "␞"
 
 -- | Text in lower case and without accents, with one kind of apostrophe.
-fold: Folding -> String -> String
-fold folding text = from-valid (folded folding (string/to-bytes text))
+fold: String -> String
+fold text = from-valid (folded (string/to-bytes text))
 
 -- | The words of a text, folded and in order.
-words: Folding -> String -> List String
-words folding text = scan/string-words (from-valid (builder/finish (push-words folding (string/to-bytes text) (builder/new ()))))
+words: String -> List String
+words text = scan/string-words (from-valid (builder/finish (push-words (string/to-bytes text) (builder/new ()))))
 
 -- | Append the words of a text, each with a space after it.
-push-words: Folding -> Bytes -> BytesBuilder %1 -> BytesBuilder
-push-words folding text out = split folding (folded folding text) 0 (-1) out
+push-words: Bytes -> BytesBuilder %1 -> BytesBuilder
+push-words text out = split (folded text) 0 (-1) out
 
 from-valid: Bytes -> String
 from-valid raw = option/from "" (string/from-bytes raw)
 
-folded: Folding -> Bytes -> Bytes
-folded folding text = builder/finish (push-folded folding text 0 (builder/with-capacity (bytes/len-i64 text)))
+folded: Bytes -> Bytes
+folded text = builder/finish (push-folded text 0 (builder/with-capacity (bytes/len-i64 text)))
 
 #[decreases(bytes/len text - at)]
-push-folded: Folding -> Bytes -> Nat -> BytesBuilder %1 -> BytesBuilder
-push-folded folding text at out =
+push-folded: Bytes -> Nat -> BytesBuilder %1 -> BytesBuilder
+push-folded text at out =
   if at + 8 <= bytes/len text && bit-and-u64 (bytes/load-le64 text at) 0x8080808080808080 == 0 then
       let next = at + 8
-      in push-folded folding text next (builder/push-u64-le out (lower-all (bytes/load-le64 text at)))
+      in push-folded text next (builder/push-u64-le out (lower-all (bytes/load-le64 text at)))
     else if at < bytes/len text then
       let
         byte = bytes/get-u8-at text (nat/to-i64 at)
         next = at + 1
-        longer = if byte < 128 then builder/push-u8 out (lower byte) else push-replacement folding text (nat/to-i64 at) byte out
-      in push-folded folding text next longer
+        longer = if byte < 128 then builder/push-u8 out (lower byte) else push-character text (nat/to-i64 at) byte out
+      in push-folded text next longer
     else out
 
 lower: U8 -> U8
@@ -136,44 +69,63 @@ lower-all eight =
     capitals = bit-and-u64 (bit-xor-u64 from-a after-z) 0x8080808080808080
   in bit-or-u64 eight (wrapping-shr-u64 capitals 2)
 
--- | Append what replaces the character that starts at a place. Nothing starts at the
+-- | Append the character that starts at a place, or what replaces it. Nothing starts at the
 -- second and later bytes of a character.
-push-replacement: Folding -> Bytes -> I64 -> U8 -> BytesBuilder %1 -> BytesBuilder
-push-replacement folding text at byte out =
+push-character: Bytes -> I64 -> U8 -> BytesBuilder %1 -> BytesBuilder
+push-character text at byte out =
   if byte < 192 then out else
     let
       (code, width) = character-at text at
-      place = place-of folding code
-      start = wrapping-shr-i64 place 8
-      size = wrapping-sub-i64 (bit-and-i64 place 255) 1
+      place = wrapping-shr-i64 (number-of code) 2
     in if place == 0 then builder/push-bytes-slice out text at width
-      else builder/push-bytes-slice out folding.replacements start size
+      else push-to-space unicode/replacements (string/byte-length-i64 unicode/replacements) (wrapping-sub-i64 place 1) out
 
-place-of: Folding -> I64 -> I64
-place-of folding code = u32-to-i64 (word-at folding.places (wrapping-mul-i64 code 4))
+-- | Append a text from a place to the next space or line break.
+push-to-space: String -> (size: I64) -> (at: I64) -> BytesBuilder %1 -> BytesBuilder
+push-to-space text size at out =
+  if 0 <= at && at < size then
+      let byte = string/get-u8-at text at
+      in if byte <= 32 then out else push-to-space text size (wrapping-add-i64 at 1) (builder/push-u8 out byte)
+    else out
 
--- | The four bytes at a place as a number, or zero outside the table.
-word-at: Bytes -> I64 -> U32
-word-at table at =
-  let size = bytes/len table
-  in if 0 <= at && 4 <= size && nat/from-i64 at <= size - 4 then bytes/load-le32-at table at else 0
+-- | The code of the character that starts at a place, and its width in bytes.
+character-at: Bytes -> I64 -> (I64, I64)
+character-at text at =
+  let found = utf8/decode-at text (option/from 0 (nat/checked-from-i64 at))
+  in (u32-to-i64 (to-u32 (utf8/step-char found)), option/from 1 (nat/checked-to-i64 (utf8/step-width found)))
+
+-- | What `unicode/table` says of a character.
+number-of: I64 -> I64
+number-of code =
+  number-in (number-in (number-in 0 (wrapping-shr-i64 code 14)) (wrapping-shr-i64 code 7)) code
+
+-- | One of the 128 numbers in a row of the table.
+number-in: (row: I64) -> (place: I64) -> I64
+number-in row place =
+  let at = wrapping-add-i64 (wrapping-mul-i64 row 385) (wrapping-mul-i64 (bit-and-i64 place 127) 3)
+  in bit-or-i64 (wrapping-shl-i64 (digit at) 12) (bit-or-i64 (wrapping-shl-i64 (digit (wrapping-add-i64 at 1)) 6) (digit (wrapping-add-i64 at 2)))
+
+digit: I64 -> I64
+digit at =
+  if 0 <= at && at < string/byte-length-i64 unicode/table
+    then wrapping-sub-i64 (u8-to-i64 (string/get-u8-at unicode/table at)) 48
+    else 0
 
 -- | Append the words of a folded text from a place on. `start` is where the current word
 -- began, or -1 between words.
-split: Folding -> Bytes -> I64 -> (start: I64) -> BytesBuilder %1 -> BytesBuilder
-split folding text at start out =
+split: Bytes -> I64 -> (start: I64) -> BytesBuilder %1 -> BytesBuilder
+split text at start out =
   if 0 <= at && at < bytes/len-i64 text then
       let
-        byte = bytes/get-u8-at text at
+        class = class-at text at
         next = wrapping-add-i64 at 1
-        class = if byte >= 128 && byte < 192 then continuation else class-at folding text at byte
-      in if class == word-part then split folding text next (if start >= 0 then start else if in-code text at then (-1) else at) out
-        else if class == continuation then split folding text next start out
+      in if class == word-part then split text next (if start >= 0 then start else if in-code text at then (-1) else at) out
+        else if class == continuation then split text next start out
         else
-          let ended = if start < 0 then out else push-word folding text start at out
-          in if class == alone then split folding text next (-1) (push-character text at ended)
-            else split folding text next (-1) ended
-    else if start < 0 then out else push-word folding text start at out
+          let ended = if start < 0 then out else push-word text start at out
+          in if class == alone then split text next (-1) (push-alone text at ended)
+            else split text next (-1) ended
+    else if start < 0 then out else push-word text start at out
 
 -- | Whether a letter or digit that would start a word belongs to a code in a link, such as
 -- the `20` in `Budget%20Report`. Only codes of ASCII characters count, so that nothing is
@@ -193,41 +145,44 @@ is-octal byte = byte >= 48 && byte <= 55
 is-hex: U8 -> Bool
 is-hex byte = (byte >= 48 && byte <= 57) || (byte >= 97 && byte <= 102)
 
--- | Classes of characters: the letters that `unicode/classes` uses, and one more for the
--- second and later bytes of a character.
-word-part: U8
-word-part = 119
+-- | Classes of characters, as `unicode/table` has them, and one more for the second and
+-- later bytes of a character.
+word-part: I64
+word-part = 1
 
-alone: U8
-alone = 99
+alone: I64
+alone = 2
 
-continuation: U8
-continuation = 1
+continuation: I64
+continuation = 3
 
--- | The class of the character that starts with a byte at a place.
+-- | The class of the byte at a place, or of the character that it starts. The text is folded,
+-- so it has no capitals.
 #[inline]
-class-at: Folding -> Bytes -> I64 -> U8 -> U8
-class-at folding text at byte =
-  if byte < 128 then byte-at folding.classes (u8-to-i64 byte)
-    else let (code, _) = character-at text at in byte-at folding.classes code
+class-at: Bytes -> I64 -> I64
+class-at text at =
+  let byte = byte-at text at
+  in if byte < 128 then (if (byte >= 97 && byte <= 122) || (byte >= 48 && byte <= 57) then word-part else 0)
+    else if byte < 192 then continuation
+    else let (code, _) = character-at text at in bit-and-i64 (number-of code) 3
 
 -- | The byte at a place, or zero outside the text.
 #[inline]
 byte-at: Bytes -> I64 -> U8
 byte-at text at = if 0 <= at && at < bytes/len-i64 text then bytes/get-u8-at text at else 0
 
-push-character: Bytes -> I64 -> BytesBuilder %1 -> BytesBuilder
-push-character text at out =
+push-alone: Bytes -> I64 -> BytesBuilder %1 -> BytesBuilder
+push-alone text at out =
   let (_, width) = character-at text at
   in builder/push-u8 (builder/push-bytes-slice out text at width) 32
 
 -- | Append one word and a space. Only the start of a very long word counts. The `s` of
 -- `Zoe's` doesn't count at all, so that a phrase can leave it out.
-push-word: Folding -> Bytes -> I64 -> I64 -> BytesBuilder %1 -> BytesBuilder
-push-word folding text start stop out =
+push-word: Bytes -> I64 -> I64 -> BytesBuilder %1 -> BytesBuilder
+push-word text start stop out =
   let
     letters = wrapping-sub-i64 stop start
-    size = if letters == 1 && byte-at text start >= 97 then wrapping-add-i64 1 (suffix folding text stop) else letters
+    size = if letters == 1 && byte-at text start >= 97 then wrapping-add-i64 1 (suffix text stop) else letters
   in if size == 1 && byte-at text start == 115 && follows-apostrophe text start then out
     else builder/push-u8 (builder/push-bytes-slice out text start (if size > longest-word then whole-characters text start longest-word else size)) 32
 
@@ -246,12 +201,12 @@ whole-characters text start size =
   in if size > 0 && byte >= 128 && byte < 192 then whole-characters text start (wrapping-sub-i64 size 1) else size
 
 -- | How many `+` or `#` belong to the single letter before them, as in `c++`: up to three.
-suffix: Folding -> Bytes -> I64 -> I64
-suffix folding text at =
+suffix: Bytes -> I64 -> I64
+suffix text at =
   let
     count = marks text at 0
     after = wrapping-add-i64 at count
-  in if count > 3 || count == 0 || class-at folding text after (byte-at text after) == word-part then 0 else count
+  in if count > 3 || count == 0 || class-at text after == word-part then 0 else count
 
 marks: Bytes -> I64 -> I64 -> I64
 marks text at so-far =

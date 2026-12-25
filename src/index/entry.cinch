@@ -16,7 +16,6 @@ import index/content (Content)
 import index/ident as ident
 import index/piece as piece
 import index/words as words
-import index/words (Folding)
 import lists
 import mail/address (Address)
 import mail/body as body
@@ -56,8 +55,8 @@ data Entry =
   , content: Content
   }
 
-read: Folding -> Bytes -> [IO] Entry
-read folding source = do
+read: Bytes -> [IO] Entry
+read source = do
   found <- message/read source
   inside <- body/read source found
   meetings <- each calendar/read inside.calendars
@@ -67,8 +66,8 @@ read folding source = do
       None -> ident/hash source
     has-topic = bytes/len found.topic > 0
     answers = bytes/len found.topic >= 27
-    spoken = list/foldl (\so-far one -> content/add folding one.nature one.page (content/add folding one.nature one.plain so-far)) content/nothing inside.sections
-    words-in = content/add folding found.nature (list/concat-map (option/maybe [] about) meetings) spoken
+    spoken = list/foldl (\so-far one -> content/add one.nature one.page (content/add one.nature one.plain so-far)) content/nothing inside.sections
+    words-in = content/add found.nature (list/concat-map (option/maybe [] about) meetings) spoken
     entry = Entry
       { hash, message-id = found.message-id, digest = 0, date = found.date, subject = found.subject
       , from = found.from, to = found.to, cc = found.cc, bcc = found.bcc
@@ -116,14 +115,14 @@ digest entry =
 
 -- | The words of each column of the full-text table, given those of the quotes that it
 -- should have.
-texts: Folding -> Entry -> Bytes -> List Bytes
-texts folding entry rest =
-  [ words-of folding [entry.subject]
-  , words-of folding (list/concat-map (\one -> [option/from "" one.name, one.email]) (entry.from <> entry.to <> entry.cc <> entry.bcc))
+texts: Entry -> Bytes -> List Bytes
+texts entry rest =
+  [ words-of [entry.subject]
+  , words-of (list/concat-map (\one -> [option/from "" one.name, one.email]) (entry.from <> entry.to <> entry.cc <> entry.bcc))
   , builder/finish (piece/push-all entry.content.written (builder/new ()))
   , rest
-  , words-of folding entry.files
+  , words-of entry.files
   ]
 
-words-of: Folding -> List String -> Bytes
-words-of folding parts = builder/finish (words/push-words folding (string/to-bytes (string/join parts "\n")) (builder/new ()))
+words-of: List String -> Bytes
+words-of parts = builder/finish (words/push-words (string/to-bytes (string/join parts "\n")) (builder/new ()))

@@ -13,7 +13,6 @@ import index/content (Content)
 import index/piece as piece
 import index/piece (Stretch)
 import index/words as words
-import index/words (Folding)
 import mail/html as html
 import mail/line as line
 import mail/quote (Reply, Other)
@@ -24,11 +23,10 @@ export cases
 
 cases: [IO] List Case
 cases =
-  let folding = words/load
-  in [checks "own words, signatures and quotes" (kinds folding), checks "a text and its page" (versions folding), checks "quotes of other messages" (quotes folding)]
+  [checks "own words, signatures and quotes" kinds, checks "a text and its page" versions, checks "quotes of other messages" quotes]
 
-plain: Folding -> String -> Content
-plain folding text = content/read folding Reply (line/plain text)
+plain: String -> Content
+plain text = content/read Reply (line/plain text)
 
 shown: List Stretch -> List String
 shown stretches = map (\one -> string-of one) stretches
@@ -40,9 +38,9 @@ string-of one = tidy (option/from "?" (string/from-bytes (builder/finish (piece/
 tidy: String -> String
 tidy text = string/join (list/filter (\word -> word /= words/separator) (scan/string-words text)) " "
 
-kinds: Folding -> List Check
-kinds folding =
-  let found = plain folding "Tea, or COFFEE?\n-- \nSam\n\nOn 3 March 2026 Zoe wrote:\n> No café\n>> Milk\n> there"
+kinds: List Check
+kinds =
+  let found = plain "Tea, or COFFEE?\n-- \nSam\n\nOn 3 March 2026 Zoe wrote:\n> No café\n>> Milk\n> there"
   in
     [ assert-eq "own words" ["tea or coffee"] (shown found.written)
     , assert-eq "a signature" ["sam"] (shown found.signed)
@@ -50,33 +48,33 @@ kinds folding =
         (map (\one -> (tidy (option/from "?" (string/from-bytes one.introduction)), shown one.text)) found.quoted)
     ]
 
-versions: Folding -> List Check
-versions folding =
+versions: List Check
+versions =
   let
     text = string/repeat 6 "The kettle in the kitchen on the second floor boils faster than any other one here. " <> "Zoe"
-    both = content/add folding Other (html/read ("<p>" <> text <> "<p>And a picture")) (plain folding text)
-    more = content/add folding Other (line/plain "Something else") both
-    signed = content/add folding Other [] (plain folding "-- \nSam")
+    both = content/add Other (html/read ("<p>" <> text <> "<p>And a picture")) (plain text)
+    more = content/add Other (line/plain "Something else") both
+    signed = content/add Other [] (plain "-- \nSam")
   in
     [ assert-eq "a signature alone" ["sam"] (shown signed.signed)
     , assert-eq "the page only adds what's new" 2 (list/length-nat both.written)
     , assert-eq "and so does another text" 3 (list/length-nat more.written)
-    , assert-eq "nothing for nothing" 0 (list/length-nat (content/add folding Other [] content/nothing).written)
+    , assert-eq "nothing for nothing" 0 (list/length-nat (content/add Other [] content/nothing).written)
     ]
 
-quotes: Folding -> List Check
-quotes folding =
+quotes: List Check
+quotes =
   let
     said = string/repeat 3 "Does anybody know where the good biscuits went after the seminar on Thursday afternoon? "
-    first = plain folding said
-    reply = plain folding ("No.\n\nOn 3 March 2026 Zoe wrote:\n> " <> said)
+    first = plain said
+    reply = plain ("No.\n\nOn 3 March 2026 Zoe wrote:\n> " <> said)
     alone = content/rest [] reply
     beside = content/rest [among/packed (content/pieces first)] reply
-    echo = plain folding "Yes\n\nOn 3 March 2026 Zoe wrote:\n> Yes"
+    echo = plain "Yes\n\nOn 3 March 2026 Zoe wrote:\n> Yes"
     echoed = content/rest [] echo
-    page = content/rest [] (content/add folding Reply (html/read "<blockquote>On 3 March 2026 Zoe wrote:<blockquote>Yes</blockquote></blockquote>") (plain folding "Yes"))
-    introduced = content/rest [] (content/add folding Reply (html/read "<p>Tea<p>On 3 March 2026 Zoe wrote:<blockquote>Milk</blockquote>") (plain folding "Tea\n> Milk"))
-    known = content/rest [among/packed (content/pieces (plain folding "Yes"))] echo
+    page = content/rest [] (content/add Reply (html/read "<blockquote>On 3 March 2026 Zoe wrote:<blockquote>Yes</blockquote></blockquote>") (plain "Yes"))
+    introduced = content/rest [] (content/add Reply (html/read "<p>Tea<p>On 3 March 2026 Zoe wrote:<blockquote>Milk</blockquote>") (plain "Tea\n> Milk"))
+    known = content/rest [among/packed (content/pieces (plain "Yes"))] echo
   in
     [ assert-eq "of one that isn't here" True (scan/string-contains "zoe wrote ␞ does anybody" (text-of alone))
     , assert-eq "of one that is" ("", 0) (tidy (text-of beside), list/length-nat beside.loose)

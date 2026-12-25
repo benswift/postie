@@ -12,7 +12,6 @@ import index/among as among
 import index/piece as piece
 import index/piece (Stretch)
 import index/words as words
-import index/words (Folding)
 import mail/line (Line)
 import mail/quote as quote
 import mail/quote (Passage, Nature, Written, Signature, Quote)
@@ -80,9 +79,9 @@ nothing = Content { written = [], signed = [], quoted = [] }
 
 -- | What a text says that isn't in what came before it. Mail often has the same text twice,
 -- as it is and as HTML.
-add: Folding -> Nature -> List Line -> Content -> Content
-add folding nature lines before =
-  let here = read folding nature lines
+add: Nature -> List Line -> Content -> Content
+add nature lines before =
+  let here = read nature lines
   in if list/is-empty before.written && list/is-empty before.signed && list/is-empty before.quoted then here else
     let
       is-written = among/held (hashes (before.written <> before.signed))
@@ -111,35 +110,35 @@ new is-known stretch =
 hashes: List Stretch -> List I64
 hashes stretches = list/concat-map (\one -> map (\each -> each.hash) one.pieces) stretches
 
-read: Folding -> Nature -> List Line -> Content
-read folding nature lines =
+read: Nature -> List Line -> Content
+read nature lines =
   let passages = quote/passages nature lines
   in Content
     { written = list/filter-map (\one -> case one of
-        Written lines -> stretch folding lines
+        Written lines -> stretch lines
         _ -> None) passages
     , signed = list/filter-map (\one -> case one of
-        Signature lines -> stretch folding lines
+        Signature lines -> stretch lines
         _ -> None) passages
-    , quoted = list/concat-map (quotations folding) passages
+    , quoted = list/concat-map quotations passages
     }
 
-stretch: Folding -> List Line -> Option Stretch
-stretch folding lines =
-  let found = words-of folding lines
+stretch: List Line -> Option Stretch
+stretch lines =
+  let found = words-of lines
   in if bytes/len found == 0 then None else Some (piece/whole found)
 
-words-of: Folding -> List Line -> Bytes
-words-of folding lines =
-  builder/finish (words/push-words folding (string/to-bytes (string/join (map (\one -> one.text) lines) "\n")) (builder/new ()))
+words-of: List Line -> Bytes
+words-of lines =
+  builder/finish (words/push-words (string/to-bytes (string/join (map (\one -> one.text) lines) "\n")) (builder/new ()))
 
-quotations: Folding -> Passage -> List Quotation
-quotations folding passage = case passage of
+quotations: Passage -> List Quotation
+quotations passage = case passage of
   Written _ -> []
   Signature _ -> []
   Quote introduction inside ->
     let text = list/filter-map (\one -> case one of
-          Written lines -> stretch folding lines
-          Signature lines -> stretch folding lines
+          Written lines -> stretch lines
+          Signature lines -> stretch lines
           Quote _ _ -> None) inside
-    in Quotation { introduction = words-of folding introduction, text } : list/concat-map (quotations folding) inside
+    in Quotation { introduction = words-of introduction, text } : list/concat-map quotations inside

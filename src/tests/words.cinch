@@ -3,7 +3,6 @@ import data/string as string
 import effect/test (Case, Check, assert-eq)
 
 import index/words as words
-import index/words (Folding)
 import shows
 import tests/runner
 
@@ -11,11 +10,10 @@ export cases
 
 cases: [IO] List Case
 cases =
-  let folding = words/load
-  in [ checks "words" (splitting folding), checks "folding" (folds folding) ]
+  [ checks "words" splitting, checks "folding" folds ]
 
-splitting: Folding -> List Check
-splitting folding =
+splitting: List Check
+splitting =
   [ into "Hello, World" ["hello", "world"]
   , into "don't can\u{2019}t 'quoted' rock'n'roll" ["don", "t", "can", "t", "quoted", "rock", "n", "roll"]
   , into "Zoe's Zoe\u{2019}s ZOE'S students' it's 's s" ["zoe", "zoe", "zoe", "students", "it", "s", "s"]
@@ -38,10 +36,10 @@ splitting folding =
   , into (string/repeat 65 "a") [string/repeat 64 "a"]
   , into (string/concat "a" (string/repeat 40 "щ")) [string/concat "a" (string/repeat 31 "щ")]
   ]
-  where into text expected = assert-eq text expected (words/words folding text)
+  where into text expected = assert-eq text expected (words/words text)
 
-folds: Folding -> List Check
-folds folding =
+folds: List Check
+folds =
   [ becomes "Ångström NAÏVE" "angstrom naive"
   , becomes "Ærø Đorđe" "aero dorde"
   , becomes "Straße Œuvre Łódź" "strasse oeuvre lodz"
@@ -51,4 +49,4 @@ folds folding =
   , becomes "한국어 É 日本" "한국어 e 日本"
   , becomes "O\u{2019}Hara \u{2018}O\u{2bc}Hara\u{2019}" "o'hara 'o'hara'"
   ]
-  where becomes text expected = assert-eq text expected (words/fold folding text)
+  where becomes text expected = assert-eq text expected (words/fold text)

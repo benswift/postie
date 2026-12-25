@@ -22,7 +22,6 @@ import index/schema as schema
 import index/sqlite
 import index/sqlite as sqlite
 import index/words as words
-import index/words (Folding)
 import lists
 import mail/address (Address)
 import mail/flag as flag
@@ -33,7 +32,7 @@ import mail/maildir as maildir
 import strings
 
 export Problem (..), create, open-index, transaction, setting, set, complete
-export Setup (..), Place (..), folder-number, put, pass-over, move, forget, mixed-with
+export Place (..), folder-number, put, pass-over, move, forget, mixed-with
 export Member (..), members, others-say, reword
 
 -- | Why an index can't be used.
@@ -150,25 +149,19 @@ numbers database sql values = sqlite/rows database sql values (\row -> integer r
 -- table writes out the words that it has gathered in memory, and an update takes half as
 -- long again.
 
--- | What stays the same while messages are added.
-data Setup =
-  { folding: Folding
-  , mine: List String
-  -- ^ the owner's addresses, in lower case
-  }
-
 -- | A file of a folder, by the hash and the name that `index/scan` gives it.
 data Place = { id: I64, folder: I64, name: String, written: I64 }
 
--- | Put a file in the index, and its message if that isn't there yet.
-put: Ref Database -> Setup -> Place -> Entry -> [IO] Result Error Unit
-put database setup place entry = do
+-- | Put a file in the index, and its message if that isn't there yet. `mine` has the owner's
+-- addresses in lower case.
+put: Ref Database -> (mine: List String) -> Place -> Entry -> [IO] Result Error Unit
+put database mine place entry = do
   known <-? number database "SELECT m.id FROM message m JOIN detail d ON d.message = m.id WHERE m.hash = ? AND d.digest = ?"
     [Integer entry.hash, Integer entry.digest]
   message <-? (if known /= 0 then do
       _ <-? mix database known place entry
       Ok known
-    else add database setup (option/from place.written entry.date) entry)
+    else add database mine (option/from place.written entry.date) entry)
   _ <-? sqlite/run database "INSERT OR IGNORE INTO place (id, folder, message, name) VALUES (?, ?, ?, ?)"
     [Integer place.id, Integer place.folder, Integer message, Text place.name]
   refresh database message
@@ -237,8 +230,8 @@ merged copies = case copies of
   [] -> flag/none
   first : rest -> flag/both (flag/common of-any (list/foldl flag/both first rest)) (flag/common of-all (list/foldl flag/common first rest))
 
-add: Ref Database -> Setup -> I64 -> Entry -> [IO] Result Error I64
-add database setup date new = do
+add: Ref Database -> (mine: List String) -> I64 -> Entry -> [IO] Result Error I64
+add database mine date new = do
   known <-? sqlite/each-first database "SELECT conversation FROM name WHERE hash = ?" (map (\one -> [Integer one]) new.names) (\row -> integer row 0)
   conversation <-? (case list/sort (unique (list/filter-map (\one -> one) known)) of
     [] -> number database "SELECT coalesce(max(conversation), 0) + 1 FROM message" []
@@ -253,53 +246,53 @@ add database setup date new = do
     found = content/rest (others-say here before) new.content
     said = content/pieces new.content <> found.loose
     is-elsewhere = among/among said (map (\one -> one.loose) before)
-    mine = any (\one -> list/elem (scan/string-downcase-ascii one.email) setup.mine) new.from
+    is-mine = any (\one -> list/elem (scan/string-downcase-ascii one.email) mine) new.from
   _ <-? (if any is-elsewhere said then soil database False conversation else Ok ())
-  people <-? each-ok (people-numbers database setup) [new.from, new.to, new.cc, new.bcc]
+  people <-? each-ok (people-numbers database mine) [new.from, new.to, new.cc, new.bcc]
   _ <-? sqlite/run database "INSERT INTO message (id, hash, conversation, date, flags, position) VALUES (?, ?, ?, ?, ?, ?)"
-    [ Integer id, Integer new.hash, Integer conversation, Integer date, Integer (flag/to-bits (if mine then flag/add Mine new.flags else new.flags))
+    [ Integer id, Integer new.hash, Integer conversation, Integer date, Integer (flag/to-bits (if is-mine then flag/add Mine new.flags else new.flags))
     , option/maybe Null Integer new.position ]
   _ <-? sqlite/run database "INSERT INTO detail (message, digest, message_id, subject, people, files, names, pieces, loose) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
     [ Integer id, Integer new.digest, option/maybe Null Text new.message-id, Text new.subject
     , Text (string/join (map (\role -> string/join (map string/from-i64 role) ",") people) ";"), Text (string/join new.files "\n")
     , Blob (ident/packed new.names), Blob here.pieces, Blob (among/packed found.loose) ]
-  _ <-? insert-words database setup.folding id new found
+  _ <-? insert-words database id new found
   _ <-? sqlite/run-each database "INSERT OR IGNORE INTO party (person, role, message) VALUES (?, ?, ?)" (parties id people 1)
-  _ <-? note-answers database id mine new
+  _ <-? note-answers database id is-mine new
   Ok id
 
 -- | Remember which messages one of the owner's answers.
 note-answers: Ref Database -> I64 -> Bool -> Entry -> [IO] Result Error Unit
-note-answers database id mine new =
-  if mine && not (flag/has Forward new.flags) then
+note-answers database id is-mine new =
+  if is-mine && not (flag/has Forward new.flags) then
       sqlite/run-each database "INSERT OR IGNORE INTO answer (parent, message) VALUES (?, ?)" (map (\parent -> [Integer parent, Integer id]) new.parents)
     else Ok ()
 
-insert-words: Ref Database -> Folding -> I64 -> Entry -> Rest -> [IO] Result Error Unit
-insert-words database folding id new found =
+insert-words: Ref Database -> I64 -> Entry -> Rest -> [IO] Result Error Unit
+insert-words database id new found =
   sqlite/run database "INSERT INTO word (rowid, subject, people, text, rest, file) VALUES (?, ?, ?, ?, ?, ?)"
-    (Integer id : map Written (entry/texts folding new found.words))
+    (Integer id : map Written (entry/texts new found.words))
 
 parties: I64 -> List (List I64) -> I64 -> List (List Value)
 parties message people role = case people of
   [] -> []
   here : rest -> map (\person -> [Integer person, Integer role, Integer message]) here <> parties message rest (wrapping-add-i64 role 1)
 
-people-numbers: Ref Database -> Setup -> List Address -> [IO] Result Error (List I64)
-people-numbers database setup addresses = each-ok (person-number database setup) addresses
+people-numbers: Ref Database -> (mine: List String) -> List Address -> [IO] Result Error (List I64)
+people-numbers database mine addresses = each-ok (person-number database mine) addresses
 
-person-number: Ref Database -> Setup -> Address -> [IO] Result Error I64
-person-number database setup one = do
+person-number: Ref Database -> (mine: List String) -> Address -> [IO] Result Error I64
+person-number database mine one = do
   let
     address = scan/string-downcase-ascii one.email
     name = option/from "" one.name
   known <-? number database "SELECT id FROM person WHERE address = ? AND name = ?" [Text address, Text name]
   if known /= 0 then Ok known else do
     let
-      looked-for = words/fold setup.folding (string/concat-all [name, " <", one.email, ">"])
+      looked-for = words/fold (string/concat-all [name, " <", one.email, ">"])
       joined = strings/replace "'" "" looked-for
     _ <-? sqlite/run database "INSERT INTO person (address, name, mine, words) VALUES (?, ?, ?, ?)"
-      [ Text address, Text name, Integer (if list/elem address setup.mine then 1 else 0)
+      [ Text address, Text name, Integer (if list/elem address mine then 1 else 0)
       , Text (if joined == looked-for then looked-for else string/concat-all [looked-for, " ", joined]) ]
     found <- sqlite/last-row-id database
     Ok found
@@ -363,11 +356,11 @@ merge database into other = do
   soil database (entire == 1) into
 
 -- | Put other words in place of a message's, after its quotes have been compared again.
-reword: Ref Database -> Folding -> I64 -> Entry -> Rest -> [IO] Result Error Unit
-reword database folding id new found = do
+reword: Ref Database -> I64 -> Entry -> Rest -> [IO] Result Error Unit
+reword database id new found = do
   _ <-? sqlite/run database "UPDATE detail SET loose = ? WHERE message = ?" [Blob (among/packed found.loose), Integer id]
   _ <-? sqlite/run database "DELETE FROM word WHERE rowid = ?" [Integer id]
-  insert-words database folding id new found
+  insert-words database id new found
 
 -- Moving and removing
 

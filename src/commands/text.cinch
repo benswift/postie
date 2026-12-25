@@ -11,7 +11,6 @@ import commands/session (Session)
 import files as files
 import index/lookup (Summary, Copy)
 import index/words as words
-import index/words (Folding)
 import mail/body as body
 import mail/body (Body)
 import mail/line as line
@@ -150,21 +149,21 @@ begins wanted more text = case wanted of
 
 -- | The line that has the most of some phrases, cut to about 120 characters around the
 -- first of them.
-line-with: Folding -> List Phrase -> List String -> Option String
-line-with folding phrases lines =
+line-with: List Phrase -> List String -> Option String
+line-with phrases lines =
   let
     counted = map (\one ->
-      let text = words/words folding one
+      let text = words/words one
       in (list/length-nat (list/filter (\phrase -> is-in phrase text) phrases), one)) lines
     (most, best) = list/foldl (\(most, best) (found, one) -> if found > most then (found, one) else (most, best)) (0, "") counted
-  in if most == 0 then None else Some (around folding phrases (scan/string-strip best))
+  in if most == 0 then None else Some (around phrases (scan/string-strip best))
 
-around: Folding -> List Phrase -> String -> String
-around folding phrases text =
+around: List Phrase -> String -> String
+around phrases text =
   if string/length text <= widest then text else
     let
       tokens = scan/string-words text
-      (before, after) = list/break (\token -> any (\phrase -> is-in (Phrase { words = list/take 1 phrase.words, more = phrase.more }) (words/words folding token)) phrases) tokens
+      (before, after) = list/break (\token -> any (\phrase -> is-in (Phrase { words = list/take 1 phrase.words, more = phrase.more }) (words/words token)) phrases) tokens
       lead = list/reverse (fitting (list/reverse before) 40)
       tail = fitting after (nat/saturating-sub widest (string/length (string/join lead " ")))
       start = if list/length-nat lead < list/length-nat before then "…" else ""

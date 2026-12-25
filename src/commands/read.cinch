@@ -105,7 +105,7 @@ most-at-once = 10
 from-query: Ref Database -> Session -> Wants -> Given -> [IO] Result Failure Unit
 from-query database here wants given = do
   question <-? find/asked here "read" given (token/joined given.words)
-  found <-? find/trouble (search/run database here.folding (if wants.alone then Messages else Conversations) most-at-once question.search)
+  found <-? find/trouble (search/run database (if wants.alone then Messages else Conversations) most-at-once question.search)
   if found.total == 0 then do
       ending <-? find/closing database here question found most-at-once (not wants.alone)
       print (if wants.as-json then describe/print-json (find/totals here question found []) else string/concat (string/join ending "\n") "\n")

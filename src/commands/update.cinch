@@ -15,10 +15,9 @@ import files as files
 import index/sqlite
 import index/sqlite as sqlite
 import index/store as store
-import index/store (Setup, Problem, Absent, Outdated, Broken)
+import index/store (Problem, Absent, Outdated, Broken)
 import index/update as update
 import index/update (Progress, Reading, Comparing, Tally)
-import index/words as words
 import lists
 import local-time as local-time
 import options as options
@@ -139,8 +138,8 @@ replaced path wanted = do
 
 filled: Ref Database -> Source -> [IO] Result Failure Unit
 filled database wanted = do
-  let setup = Setup { folding = words/load, mine = scan/string-split-on "," wanted.mine }
-  outcome <- update/update database (update/Session { setup, root = wanted.root, most = 9223372036854775807 }) report
+  let mine = scan/string-split-on "," wanted.mine
+  outcome <- update/update database (update/Session { mine, root = wanted.root, most = 9223372036854775807 }) report
   case outcome of
     Err failed -> Err (session/database-failure failed)
     Ok tally -> do

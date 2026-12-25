@@ -11,7 +11,6 @@ import text/scan as scan
 
 import index/ident as ident
 import index/words as words
-import index/words (Folding)
 import query/moment as moment
 import query/moment (Context)
 import query/token (Token, Word, Open, Close, Or, Minus, Plain)
@@ -32,19 +31,19 @@ data Meaning
 fields: List String
 fields = ["from", "to", "cc", "with", "subject", "filename", "has", "is", "in", "account", "after", "before", "newer_than", "older_than", "id", "thread"]
 
-meaning: Folding -> Context -> Word -> Meaning
-meaning folding context word =
-  if word.field == "" then bare folding word
+meaning: Context -> Word -> Meaning
+meaning context word =
+  if word.field == "" then bare word
   else if word.text == "" then
     (if list/elem word.field fields then Wrong (string/concat word.field ": needs a value right after the colon") None
-      else bare folding ({ ..word, text = word.field, field = "" }))
+      else bare ({ ..word, text = word.field, field = "" }))
   else case word.field of
-    "from" -> person folding From word
-    "to" -> person folding To word
-    "cc" -> person folding Cc word
-    "with" -> person folding With word
-    "subject" -> spoken folding Subject word
-    "filename" -> spoken folding File word
+    "from" -> person From word
+    "to" -> person To word
+    "cc" -> person Cc word
+    "with" -> person With word
+    "subject" -> spoken Subject word
+    "filename" -> spoken File word
     "has" -> has word
     "is" -> is word
     "in" -> place word
@@ -66,24 +65,24 @@ meaning folding context word =
 -- Words
 
 -- | A word without a field.
-bare: Folding -> Word -> Meaning
-bare folding word =
-  if word.quoted then spoken folding Anywhere word else case word.text of
+bare: Word -> Meaning
+bare word =
+  if word.quoted then spoken Anywhere word else case word.text of
     "*" -> Means (All [])
     "or" -> operator "or" "OR" [Or]
     "and" -> operator "and" "nothing, or AND," []
     "not" -> operator "not" "- before a word" [Minus]
     text ->
       if string/has-prefix "<" text && scan/string-contains "@" text && string/has-suffix ">" text then Means (Has (Message (bare-id text)))
-      else if list/is-empty (words/words folding text) then Nothing
-      else spoken folding Anywhere word
+      else if list/is-empty (words/words text) then Nothing
+      else spoken Anywhere word
 
 operator: String -> String -> List Token -> Meaning
 operator word right instead =
   Wrong (string/concat-all ["`", word, "` would be a word to search for. Write ", right, " for the operator, or \"", word, "\" in quotes for the word"]) (Some instead)
 
-spoken: Folding -> Column -> Word -> Meaning
-spoken folding column word =
+spoken: Column -> Word -> Meaning
+spoken column word =
   let
     more = string/has-suffix "*" word.text
     text = if more then option/from "" (strings/before "*" word.text) else word.text
@@ -92,7 +91,7 @@ spoken folding column word =
       Wrong "there are no patterns between slashes. Write the words" (Some (pattern word))
     else if scan/string-contains "*" text then
       Wrong "a * can only stand at the end of a word, for any ending" (write (option/from (after-stars word.text) (map (\(start, _) -> string/concat start "*") (strings/cut "*" (after-stars word.text)))))
-    else if list/is-empty (words/words folding text) then
+    else if list/is-empty (words/words text) then
       Wrong (string/concat-all ["there's no word to search for in \"", word.text, "\""]) None
     else Means (Has (Words column text more))
 
@@ -126,8 +125,8 @@ between gap parts = case parts of
 
 -- People
 
-person: Folding -> Header -> Word -> Meaning
-person folding header word =
+person: Header -> Word -> Meaning
+person header word =
   let
     bracketed = case (strings/cut "<" word.text) of
       Some (_, rest) -> option/from word.text (map (\(address, _) -> address) (strings/cut ">" rest))
@@ -140,7 +139,7 @@ person folding header word =
       Wrong "part of a name or an address is enough, without a *" (Some [Plain ({ ..word, text = strings/replace "*" "" text })])
     else if text == "me" && not word.quoted then has Me
     else if string/has-prefix "@" text then has (Domain (strings/lowered (string/slice text 1 (string/length text))))
-    else if list/is-empty (words/words folding text) then Wrong (string/concat-all ["\"", word.text, "\" isn't a name or an address"]) None
+    else if list/is-empty (words/words text) then Wrong (string/concat-all ["\"", word.text, "\" isn't a name or an address"]) None
     else case strings/cut "@" text of
       Some (_, host) | scan/string-contains "." host && not (scan/string-contains " " text) -> has (Address (strings/lowered text))
       _ -> has (Named text)

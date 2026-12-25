@@ -26,7 +26,7 @@ import index/scan (File)
 import index/sqlite
 import index/sqlite as sqlite
 import index/store as store
-import index/store (Setup, Place, Member)
+import index/store (Place, Member)
 import lists
 import mail/date as date
 import mail/flag as flag
@@ -37,9 +37,15 @@ import strings
 
 export Session (..), Tally (..), Progress (..), update
 
--- | What stays the same during an update: how to read messages, where they are, and how many
--- new ones to read at most.
-data Session = { setup: Setup, root: String, most: I64 }
+-- | What stays the same during an update.
+data Session =
+  { mine: List String
+  -- ^ the owner's addresses, in lower case
+  , root: String
+  -- ^ of the maildir
+  , most: I64
+  -- ^ how many new files to read
+  }
 
 data Tally =
   { read: I64
@@ -225,7 +231,7 @@ read-one database session (one, file) = do
       _ <-? store/pass-over database (place 0)
       Ok (Some (concat-all [path, ": ", why]))
     Ok (entry, written) -> do
-      _ <-? store/put database session.setup (place written) entry
+      _ <-? store/put database session.mine (place written) entry
       Ok None
 
 -- | Take files out and read them afresh.
@@ -255,7 +261,7 @@ entry-of session path = do
       case contents of
         Err why -> Err (Unreadable why)
         Ok source -> if not (header/begins source) then Err (Useless "it isn't a message") else do
-          found <- entry/read session.setup.folding source
+          found <- entry/read source
           Ok (found, seconds known.written)
 
 -- Quotes
@@ -319,7 +325,7 @@ compared database session one others = do
         rest = content/rest others entry.content
         loose = among/packed rest.loose
       if bytes/content-eq loose one.loose then Ok one else do
-        _ <-? store/reword database session.setup.folding one.id entry rest
+        _ <-? store/reword database one.id entry rest
         Ok ({ ..one, loose })
 
 first-entry: Session -> List String -> [IO] Option Entry

@@ -7,7 +7,6 @@ import data/list as list
 import data/option as option
 import data/string as string
 
-import index/words (Folding)
 import query/field as field
 import query/field (Means, Nothing, Wrong)
 import query/moment (Context)
@@ -30,10 +29,10 @@ data Mistake =
   -- ^ the whole query as it should be, if that's clear
   }
 
-parse: Folding -> Context -> String -> Result Mistake Question
-parse folding context text = do
+parse: Context -> String -> Result Mistake Question
+parse context text = do
   tokens <-? map-err (\problem -> Mistake { problem, instead = None }) (token/tokens text)
-  steps <-? interpreted folding context (spread tokens [])
+  steps <-? interpreted context (spread tokens [])
   built steps [new-group]
 
 -- | Give the words in `from:(alice OR bob)` their field.
@@ -55,11 +54,11 @@ data Step
 
 -- | Find out what each word asks for. If some can't be right, the first says why, and the
 -- others are put right with it if they can be.
-interpreted: Folding -> Context -> List Token -> Result Mistake (List Step)
-interpreted folding context tokens =
+interpreted: Context -> List Token -> Result Mistake (List Step)
+interpreted context tokens =
   let
     found = map (\one -> case one of
-      Plain word -> (one, field/meaning folding context word)
+      Plain word -> (one, field/meaning context word)
       _ -> (one, Nothing)) tokens
     problems = list/filter-map (\(_, meaning) -> case meaning of
       Wrong problem _ -> Some problem
