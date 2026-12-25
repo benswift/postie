@@ -114,7 +114,7 @@ PEOPLE: list[tuple[str, str]] = [
     ("山田太郎", "taro@example.jp"),
     ("Иван Петров", "ivan@example.ru"),
     ("Μαρία Παππά", "maria@example.gr"),
-    ("Mallory, Edward", "ed@example.com"),
+    ("Quill, Esther", "esther@example.com"),
     ("O'Brien, Siobhán", "siobhan.obrien@example.ie"),
     ("", "nameless@example.com"),
     ("Dev List", "dev@lists.example.org"),
@@ -786,7 +786,7 @@ def edge_messages(rng: random.Random) -> list[bytes]:
             at(14),
             "Message-ID: <group@example.com>",
             "To: Team: Quinn <quinn@example.com>, jimbo@example.org;, undisclosed-recipients:;",
-            'Cc: "Quoted \\"Nick\\" Name" <nick@example.com>, (only a comment), ed@example.com (Ed (nested) M)',
+            'Cc: "Quoted \\"Nick\\" Name" <nick@example.com>, (only a comment), esther@example.com (Esther (nested) Q)',
         ),
         msg(
             who,
