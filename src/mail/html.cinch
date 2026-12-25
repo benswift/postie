@@ -713,10 +713,13 @@ close-link place out = case place.link of
       else (closed, builder/push-bytes text (cursor/joined [opens, string/to-bytes (spelled (link/unwrapped link.target)), closes]))
 
 -- | A target as browsers take it: without line breaks, and with `%20` for a space inside.
+-- Nearly every one is so already.
 spelled: String -> String
 spelled target =
-  let whole = list/foldl (\left mark -> strings/replace mark "" left) target ["\n", "\r", "\t"]
-  in strings/replace " " "%20" (strings/replace "mailto: " "mailto:" (scan/string-strip whole))
+  let raw = string/to-bytes target
+  in if cursor/run (\byte -> byte > 32) raw 0 == bytes/len raw then target else
+    let whole = list/foldl (\left mark -> strings/replace mark "" left) target ["\n", "\r", "\t"]
+    in strings/replace " " "%20" (strings/replace "mailto: " "mailto:" (scan/string-strip whole))
 
 -- | What stands around the target of a link until its line is done. These characters are
 -- among those that Unicode leaves for private use.

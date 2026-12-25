@@ -95,6 +95,7 @@ links =
   , ( "<a href='https://a.safelinks.protection.outlook.com/?url=https%3A%2F%2Fh.example%2Fa&amp;data=1'>https://h.example/a</a> or https://a.safelinks.protection.outlook.com/?url=https%3A%2F%2Fh.example%2Fb&amp;data=1"
     , ["https://h.example/a or https://h.example/b"] )
   , ("<a href=' http://h.example/a\n b c '>x<br>y</a>", ["x", "y <http://h.example/a%20b%20c>"])
+  , ("<a href='https://a.safelinks.protection.outlook.com/?url=http%3A%2F%2Fh.example%2Fa%0B&amp;data=1'>x</a>", ["x <http://h.example/a>"])
   ]
 
 broken: List (String, List String)
