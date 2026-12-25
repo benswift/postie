@@ -6,6 +6,7 @@ import data/json
 import data/list as list
 import data/nat as nat
 import data/option as option
+import data/result as result
 import data/string (concat-all)
 import data/string as string
 import function/combinators (fst)
@@ -40,7 +41,7 @@ import query/search (Hit, Messages, Conversations)
 import strings
 import visible as visible
 
-export run, chosen, Chosen (..)
+export run, chosen, Chosen (..), present
 
 run: Given -> [IO] Result Failure Unit
 run given =
@@ -51,9 +52,7 @@ run given =
       wants = Wants
         { quotes = options/has "quotes" given, headers = options/has "headers" given, as-json = options/has "json" given, alone = not (options/has "thread" given) }
     case picked of
-      Rows rows -> if wants.alone then messages database here wants (map (\row -> Hit { message = row, whole = True }) rows) else do
-        conversations <-? find/reading (each-ok (lookup/conversation-of database) rows)
-        whole-threads database here wants (unique (option/cat-options conversations))
+      Rows rows -> wanted database here wants (map (\row -> Hit { message = row, whole = True }) rows)
       Asked -> from-query database here wants given)
 
 -- | How to show messages.
@@ -70,7 +69,7 @@ data Chosen
 -- | Find out whether some words are IDs, and of what.
 chosen: Ref Database -> Session -> List String -> [IO] Result Failure Chosen
 chosen database here written = do
-  found <-? find/reading (each-ok (\one -> lookup/identify database (bare one)) written)
+  found <-? session/checked (each-ok (\one -> lookup/identify database (bare one)) written)
   let
     pairs = list/zip written found
     known = list/concat-map (\one -> case one of
@@ -114,9 +113,13 @@ from-query database here wants given = do
       Err (session/failure (concat-all ["that matches ", string/from-i64 found.total, " messages, and read takes up to ", string/from-i64 most-at-once, " at once. Say more in the query, or pick some with postie find"]))
     else if not wants.alone && found.total > 1 then
       Err (session/failure (concat-all ["that matches messages in ", string/from-i64 found.total, " conversations. Pick one with postie find --threads, and read its ID with --thread"]))
-    else if wants.alone then messages database here wants found.rows else do
-      conversations <-? find/reading (each-ok (\hit -> lookup/conversation-of database hit.message) found.rows)
-      whole-threads database here wants (option/cat-options conversations)
+    else wanted database here wants found.rows
+
+-- | Show some messages, or the whole conversations that they're in.
+wanted: Ref Database -> Session -> Wants -> List Hit -> [IO] Result Failure Unit
+wanted database here wants hits = if wants.alone then messages database here wants hits else do
+  conversations <-? session/checked (each-ok (\hit -> lookup/conversation-of database hit.message) hits)
+  whole-threads database here wants (unique (option/cat-options conversations))
 
 -- Messages
 
@@ -133,14 +136,14 @@ notes here = print (concat-all (map (\one -> concat-all ["Note: ", one, "\n"]) h
 
 message: Ref Database -> Session -> Wants -> Hit -> [IO] Result Failure Unit
 message database here wants hit = do
-  found <-? find/reading (lookup/summary database hit.message)
+  found <-? session/checked (lookup/summary database hit.message)
   case found of
     None -> Err (session/failure "that message has just gone from the index")
     Some one -> do
-      id <-? find/reading (lookup/short-id database one.hash)
-      members <-? find/reading (lookup/conversation-members database one.conversation)
+      id <-? session/checked (lookup/short-id database one.hash)
+      members <-? session/checked (lookup/conversation-members database one.conversation)
       inside <-? present here one
-      replies <-? (if flag/has Invitation one.flags then find/reading (meeting/responses database here members) else Ok [])
+      replies <-? (if flag/has Invitation one.flags then session/checked (meeting/responses database here members) else Ok [])
       last <-? later database one members
       if wants.as-json then as-json database here wants one inside replies last else do
         above <- heading here id (find/said-before hit) one inside replies
@@ -150,9 +153,7 @@ message database here wants hit = do
 present: Session -> Summary -> [IO] Result Failure Opened
 present here one = do
   found <- text/opened here one
-  case found of
-    Some inside -> Ok inside
-    None -> Err (Failure { problem = "the file of that message isn't where it was", instead = Some "postie update" })
+  result/from-option session/moved found
 
 -- | How many messages people wrote later in the conversation, and the last of them.
 later: Ref Database -> Summary -> List (I64, Flags) -> [IO] Result Failure (Option (I64, Summary))
@@ -163,7 +164,7 @@ later database one members = do
   case list/last after of
     None -> Ok None
     Some (row, _) -> do
-      found <-? find/reading (lookup/summary database row)
+      found <-? session/checked (lookup/summary database row)
       Ok (map (\last -> (count after, last)) found)
 
 ending: Session -> String -> I64 -> Summary -> String
@@ -266,13 +267,13 @@ whole-threads database here wants conversations = do
 -- are summed up.
 thread: Ref Database -> Session -> Wants -> I64 -> [IO] Result Failure Unit
 thread database here wants conversation = do
-  members <-? find/reading (lookup/conversation-members database conversation)
+  members <-? session/checked (lookup/conversation-members database conversation)
   let
     there = lookup/without-hidden members
     spoken = if wants.as-json then there else list/filter (\(_, flags) -> not (flag/has flag/Response flags)) there
     left-out = nat/saturating-sub (list/length-nat there) (list/length-nat spoken)
     hidden = nat/saturating-sub (list/length-nat members) (list/length-nat there)
-  replies <-? find/reading (meeting/responses database here members)
+  replies <-? session/checked (meeting/responses database here members)
   messages <-? each-ok (\(row, _) -> one-of database here row) spoken
   let
     shown = option/cat-options messages
@@ -290,13 +291,13 @@ data Present = { id: String, one: Summary, inside: Opened, meeting: Option Meeti
 
 one-of: Ref Database -> Session -> I64 -> [IO] Result Failure (Option Present)
 one-of database here row = do
-  found <-? find/reading (lookup/summary database row)
+  found <-? session/checked (lookup/summary database row)
   case found of
     None -> Ok None
     Some one -> do
       inside <-? present here one
       invited <- (if flag/has Invitation one.flags then meeting/first-meeting inside.body.calendars else None)
-      id <-? find/reading (lookup/short-id database one.hash)
+      id <-? session/checked (lookup/short-id database one.hash)
       Ok (Some (Present { id, one, inside, meeting = invited, written = (text/reading False inside.body).lines }))
 
 in-thread: Ref Database -> Session -> Wants -> List Response -> Present -> Option Ending -> [IO] Result Failure Unit

@@ -30,7 +30,7 @@ import query/token as token
 import query/tree
 import visible as visible
 
-export run, asked, corrected, trouble, reading, ending, said-before
+export run, asked, corrected, trouble, ending, said-before
 
 run: Given -> [IO] Result Failure Unit
 run given = do
@@ -66,14 +66,10 @@ corrected command given = do
 trouble: forall a. ([IO] Result Trouble a) -> [IO] Result Failure a
 trouble action = do
   outcome <- action
-  map-err (\one -> case one of
-    Mistaken problem -> session/failure problem
-    Failed failed -> session/database-failure failed) outcome
-
-reading: forall a. ([IO] Result Error a) -> [IO] Result Failure a
-reading action = do
-  outcome <- action
-  map-err session/database-failure outcome
+  case outcome of
+    Ok found -> Ok found
+    Err (Mistaken problem) -> Err (session/failure problem)
+    Err (Failed failed) -> session/checked (Err failed)
 
 -- Rows
 
@@ -81,12 +77,12 @@ reading action = do
 row: Ref Database -> Session -> (as-json: Bool) -> Summary -> (about: String) -> List (String, Json) -> [IO] Result Failure String
 row database here as-json one about fields =
   if as-json then Ok (describe/json-line (describe/message-fields here one <> fields)) else do
-    id <-? reading (lookup/short-id database one.hash)
+    id <-? session/checked (lookup/short-id database one.hash)
     Ok (string/concat (describe/one-line here id about one) "\n")
 
 message: Ref Database -> Session -> (as-json: Bool) -> List Bytes -> Hit -> [IO] Result Failure String
 message database here as-json wanted hit = do
-  found <-? reading (lookup/summary database hit.message)
+  found <-? session/checked (lookup/summary database hit.message)
   case found of
     None -> Ok ""
     Some one -> do
@@ -116,13 +112,13 @@ said-before hit = if hit.whole then "" else "words in an earlier message"
 -- | A conversation by the last message that somebody wrote in it, given one that matches.
 conversation: Ref Database -> Session -> (as-json: Bool) -> Hit -> [IO] Result Failure String
 conversation database here as-json hit = do
-  number <-? reading (lookup/conversation-of database hit.message)
-  members <-? reading (lookup/conversation-members database (option/from 0 number))
+  number <-? session/checked (lookup/conversation-of database hit.message)
+  members <-? session/checked (lookup/conversation-members database (option/from 0 number))
   let
     there = lookup/without-hidden members
     last = option/or-else (list/last (list/filter lookup/is-written there)) (list/last there)
     total = count there
-  found <-? reading (lookup/summary database (option/maybe hit.message fst last))
+  found <-? session/checked (lookup/summary database (option/maybe hit.message fst last))
   case found of
     None -> Ok ""
     Some one -> row database here as-json one (describe/plural total "message") [("messages", describe/whole-number total)]
@@ -165,7 +161,7 @@ outcome threads found =
 explained: Ref Database -> Session -> Question -> [IO] Result Failure (List String)
 explained database here question = do
   parts <-? trouble (search/alone database question.search)
-  near <-? reading (search/nearest database question.search)
+  near <-? session/checked (search/nearest database question.search)
   apart <-? trouble (search/apart database question.search)
   Ok ((if list/is-empty apart then [] else [concat-all ["No folder is both ", string/join apart " and ", ". Write OR between them to look in each"]])
     <> (if list/is-empty parts then [] else [string/concat "By itself, each part matches: " (string/join (map (\(part, total) -> concat-all [part, " ", string/from-i64 total]) parts) ", ")])

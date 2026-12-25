@@ -2,7 +2,7 @@
 import algebra/semigroup
 import data/list as list
 import data/option as option
-import data/result (map-err)
+import data/path as path
 import data/string (concat-all)
 import data/string as string
 import text/scan as scan
@@ -32,17 +32,9 @@ run given =
   if not (list/is-empty given.words) then Err (session/failure (concat-all ["update takes no such word: ", string/join given.words " "]))
   else do
     path <- session/index-path
-    _ <-? about "the index" (files/make-folders files/private (above path))
-    held <-? about "the index" (files/alone True (string/concat path ".lock") (\_ -> locked path given))
+    _ <-? session/about "the index" (files/make-folders files/private (path/dirname (path/from-string path)))
+    held <-? session/about "the index" (files/alone True (string/concat path ".lock") (\_ -> locked path given))
     option/from (Ok ()) held
-
-about: forall a. String -> ([IO] Result String a) -> [IO] Result Failure a
-about thing action = do
-  outcome <- action
-  map-err (\why -> session/failure (concat-all [thing, ": ", why])) outcome
-
-above: String -> String
-above path = string/join (list/reverse (list/drop 1 (list/reverse (scan/string-split-on "/" path)))) "/"
 
 -- | What an index is made with: the maildir, and the owner's addresses.
 data Source = { root: String, mine: String }
@@ -98,7 +90,7 @@ source given before = do
         one : _ -> Err (session/failure (concat-all ["\"", one, "\" isn't an address"]))
         [] | list/is-empty addresses -> Err (session/failure "--me needs an address")
         [] -> Ok (string/join (list/sort (unique addresses)) ","))
-  root <-? about "the maildir" (case options/value "maildir" given of
+  root <-? session/about "the maildir" (case options/value "maildir" given of
     Some written -> files/whole written
     None -> option/maybe (files/whole "~/Maildir") (\one -> (Ok one.root)) before)
   Ok (Source { root, mine })
@@ -107,19 +99,18 @@ source given before = do
 made: String -> Source -> [IO] Result Failure Unit
 made path wanted = do
   -- SQLite makes files that anybody can read, but keeps the permissions of one that's there
-  _ <-? about "the index" (files/create path (string/to-bytes ""))
-  created <- store/create path
-  case created of
-    Err failed -> Err (session/database-failure failed)
-    Ok database -> do
-      noted <- (do
-        _ <-? store/set database "maildir" wanted.root
-        store/set database "me" wanted.mine)
-      outcome <- (case noted of
-        Err failed -> Err (session/database-failure failed)
-        Ok _ -> filled database wanted)
-      sqlite/close database
-      outcome
+  _ <-? session/about "the index" (files/create path (string/to-bytes ""))
+  database <-? session/checked (store/create path)
+  outcome <- begun database wanted
+  sqlite/close database
+  outcome
+
+-- | Note what a new index is made with, and fill it.
+begun: Ref Database -> Source -> [IO] Result Failure Unit
+begun database wanted = do
+  _ <-? session/checked (store/set database "maildir" wanted.root)
+  _ <-? session/checked (store/set database "me" wanted.mine)
+  filled database wanted
 
 -- | Make an index beside the one that's there, and put it in its place when it's done.
 -- Until then, searches use the old one.
@@ -130,7 +121,7 @@ replaced path wanted = do
     removed <- files/remove (string/concat next ending)
     ignore removed) ["", "-wal", "-shm"]
   _ <-? made next wanted
-  _ <-? about "the index" (files/rename next path)
+  _ <-? session/about "the index" (files/rename next path)
   _ <- each (\ending -> do
     removed <- files/remove (string/concat path ending)
     ignore removed) ["-wal", "-shm"]
@@ -139,14 +130,11 @@ replaced path wanted = do
 filled: Ref Database -> Source -> [IO] Result Failure Unit
 filled database wanted = do
   let mine = scan/string-split-on "," wanted.mine
-  outcome <- update/update database (update/Session { mine, root = wanted.root, most = 9223372036854775807 }) report
-  case outcome of
-    Err failed -> Err (session/database-failure failed)
-    Ok tally -> do
-      zone <- local-time/here
-      _ <- each (\one -> complain (string/concat "Left out: " (visible/line one))) tally.problems
-      print (concat-all [string/join (said tally) ", ", "; as of ", local-time/formatted "%Y-%m-%d %H:%M" zone tally.fetched, "\n"])
-      Ok ()
+  tally <-? session/checked (update/update database (update/Session { mine, root = wanted.root, most = 9223372036854775807 }) report)
+  zone <- local-time/here
+  _ <- each (\one -> complain (string/concat "Left out: " (visible/line one))) tally.problems
+  print (concat-all [string/join (said tally) ", ", "; as of ", local-time/formatted "%Y-%m-%d %H:%M" zone tally.fetched, "\n"])
+  Ok ()
 
 said: Tally -> List String
 said tally =

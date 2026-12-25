@@ -17,13 +17,29 @@ import lists
 import local-time
 import strings
 
-export Failure (..), failure, Session (..), with-index, index-path, database-failure, as-of, begin
+export Failure (..), failure, moved, about, checked, Session (..), with-index, index-path, as-of, begin
 
 -- | Why a command didn't do what it was asked, and a command to run instead.
 data Failure = { problem: String, instead: Option String }
 
 failure: String -> Failure
 failure problem = Failure { problem, instead = None }
+
+-- | Why a message can't be opened if its files aren't where the index has them.
+moved: Failure
+moved = Failure { problem = "the file of that message isn't where it was", instead = Some "postie update" }
+
+-- | Do something with a file or a folder, and say which it was if that can't be done.
+about: forall a. String -> ([IO] Result String a) -> [IO] Result Failure a
+about name action = do
+  outcome <- action
+  map-err (\why -> failure (concat-all [name, ": ", why])) outcome
+
+-- | Ask the index something, or change it.
+checked: forall a. ([IO] Result Error a) -> [IO] Result Failure a
+checked action = do
+  outcome <- action
+  map-err database-failure outcome
 
 database-failure: Error -> Failure
 database-failure failed = failure (string/concat "the index: " (sqlite/show-error failed))
@@ -78,8 +94,7 @@ with-index act = do
 
 opened-index: String -> Ref Database -> (Ref Database -> Session -> [IO] Result Failure Unit) -> [IO] Result Failure Unit
 opened-index path database act = do
-  known <- settings database
-  (root, mine, whole, stored) <-? map-err database-failure known
+  (root, mine, whole, stored) <-? checked (settings database)
   zone <- local-time/here
   now <- local-time/now
   let

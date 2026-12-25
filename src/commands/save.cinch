@@ -8,12 +8,10 @@ import data/string as string
 import function/combinators (fst)
 
 import commands/describe as describe
-import commands/find as find
 import commands/read as read
 import commands/read (Rows, Asked)
 import commands/session (Failure, Session)
 import commands/session as session
-import commands/text as text
 import commands/text (Opened)
 import console (print)
 import files as files
@@ -36,35 +34,26 @@ run given = case given.words of
   [] -> Err (session/failure "save needs the ID of a message, and perhaps the names of some of its attachments")
   id : names -> session/with-index (\database here -> do
     one <-? the-message database here id
-    found <- text/opened here one
-    inside <-? (case found of
-      Some inside -> Ok inside
-      None -> Err (session/failure "the file of that message isn't where it was"))
+    inside <-? read/present here one
     let
       parts = inside.body.attachments
       every = list/zip (body/attachment-names parts) parts
     wanted <-? wanted-of every names
     let folder = option/from "." (options/value "to" given)
-    target <-? about folder (files/whole folder)
-    _ <-? about target (files/make-folders 493 target)
+    target <-? session/about folder (files/whole folder)
+    _ <-? session/about target (files/make-folders 493 target)
     paths <-? each-ok (\(name, part) -> do
       let contents = mime/contents inside.source part
-      about (folders/below target name) (write-new 1000 target name 1 contents)) wanted
+      session/about (folders/below target name) (write-new 1000 target name 1 contents)) wanted
     print (concat-all (map (\one -> string/concat one "\n") paths))
     Ok ())
-
--- | Say which file couldn't be written.
-about: forall a. String -> ([IO] Result String a) -> [IO] Result Failure a
-about name action = do
-  outcome <- action
-  map-err (\why -> session/failure (concat-all [name, ": ", why])) outcome
 
 -- | The one message that an ID stands for, or the newest of those with its Message-ID.
 the-message: Ref Database -> Session -> String -> [IO] Result Failure Summary
 the-message database here id = do
   picked <-? read/chosen database here [id]
   found <-? (case picked of
-    Rows (row : _) -> find/reading (lookup/summary database row)
+    Rows (row : _) -> session/checked (lookup/summary database row)
     _ -> Ok None)
   result/from-option (session/failure (concat-all ["no message has the ID ", id])) found
 
@@ -105,7 +94,7 @@ path given =
     rows <-? (case picked of
       Rows rows -> Ok rows
       Asked -> Err (session/failure (concat-all ["no message has the ID ", string/join given.words " "])))
-    found <-? find/reading (lookup/summaries database rows)
+    found <-? session/checked (lookup/summaries database rows)
     paths <-? each-ok (there-of here) found
     print (concat-all (map (\one -> string/concat one "\n") paths))
     Ok ())
@@ -119,4 +108,4 @@ there-of here one = do
     case details of
       Ok (Some _) -> Some name
       _ -> None) one.copies
-  result/from-option (session/failure "the file of that message isn't where it was") (list/head (option/cat-options found))
+  result/from-option session/moved (list/head (option/cat-options found))

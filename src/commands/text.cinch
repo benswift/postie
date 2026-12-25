@@ -5,6 +5,7 @@ import data/bytes as bytes
 import data/list as list
 import data/nat as nat
 import data/string as string
+import function/combinators (snd)
 import text/scan as scan
 
 import commands/describe as describe
@@ -106,9 +107,7 @@ tidy: List String -> List String
 tidy lines = list/reverse (without-gaps (list/reverse (without-gaps (single (map scan/string-rstrip lines)))))
 
 without-gaps: List String -> List String
-without-gaps lines = case lines of
-  one : rest | scan/string-strip one == "" -> without-gaps rest
-  _ -> lines
+without-gaps lines = snd (list/span (\one -> scan/string-strip one == "") lines)
 
 single: List String -> List String
 single lines = case lines of
