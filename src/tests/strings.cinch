@@ -1,0 +1,26 @@
+-- Helpers for text.
+import data/option as option
+import data/string as string
+import effect/test (Case, assert-eq)
+import effect/test as test
+
+import shows
+import strings as strings
+import tests/runner
+
+export cases
+
+cases: [IO] List Case
+cases =
+  [ test/Case "text" (\_ ->
+      [ assert-eq "after a beginning" (Some "lunch") (strings/after "Re: " "Re: lunch")
+      , assert-eq "after another one" None (strings/after "Re: " "lunch")
+      , assert-eq "before an ending" (Some "a") (strings/before ".txt" "a.txt")
+      , assert-eq "replacing" "- c -" (strings/replace "ab" "-" "ab c ab")
+      , assert-eq "replacing nothing" "" (strings/replace "ab" "-" "")
+      , assert-eq "numbers" ["0", "123456789012345678", "none", "none", "none"] (map (\text -> option/maybe "none" string/from-i64 (strings/number text)) ["0", "123456789012345678", "1234567890123456789", "", "1a"])
+      , assert-eq "cutting" [Some ("a", "b:c"), None] (map (strings/cut ":") ["a:b:c", "abc"])
+      , assert-eq "cutting outside quotes" (Some ("a\":\"b", "c")) (strings/cut-unquoted 58 "a\":\"b:c")
+      , assert-eq "splitting outside quotes" ["a\";\"", "", "b", ""] (strings/split-unquoted 59 "a\";\";;b;")
+      ])
+  ]

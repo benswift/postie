@@ -1,0 +1,185 @@
+-- What a message says, as a reader wants it: what its sender wrote, with the quotes left out
+-- and counted.
+import algebra/semigroup
+import data/list as list
+import data/nat as nat
+import data/string as string
+import text/scan as scan
+
+import commands/describe as describe
+import commands/session (Session)
+import files as files
+import index/lookup (Summary, Copy)
+import index/words as words
+import index/words (Folding)
+import mail/body as body
+import mail/body (Body)
+import mail/line as line
+import mail/line (Line)
+import mail/message as message
+import mail/message (Message)
+import mail/quote as quote
+import mail/quote (Passage, Written, Signature, Quote)
+import visible as visible
+
+export Opened (..), opened, Reading (..), reading, common-end, without-end, Phrase (..), is-in, line-with
+
+-- | A message's file and what it holds.
+data Opened = { source: Bytes, message: Message, body: Body }
+
+-- | Read a message from the first of its files that's still there.
+opened: Session -> Summary -> [IO] Option Opened
+opened session one = first-opened (map (\copy -> describe/path-of session copy) one.copies)
+
+first-opened: List String -> [IO] Option Opened
+first-opened paths = case paths of
+  [] -> None
+  path : rest -> do
+    contents <- files/read path
+    case contents of
+      Err _ -> first-opened rest
+      Ok source -> do
+        found <- message/read source
+        inside <- body/read source found
+        Some (Opened { source, message = found, body = inside })
+
+-- | Lines to show, and how many quoted ones aren't among them.
+data Reading = { lines: List String, left-out: Nat }
+
+-- | The text of a message. Without its quotes, those that the sender wrote below still show
+-- how they end, so that it's clear what an answer is to.
+reading: (quotes: Bool) -> Body -> Reading
+reading quotes inside =
+  let parts = list/concat-map (\one -> shown quotes (quote/passages one.nature (body/preferred one))) inside.sections
+  in Reading { lines = tidy (list/concat-map (\one -> one.lines) parts), left-out = list/foldl (\total one -> total + one.left-out) 0 parts }
+
+shown: Bool -> List Passage -> List Reading
+shown quotes passages = case passages of
+  [] -> []
+  one : rest ->
+    let here = case one of
+          Written lines -> whole lines
+          Signature lines -> whole lines
+          Quote _ _ ->
+            let
+              all = quoted-lines one
+              size = list/length-nat all
+              ending = if answers-follow rest then (if size <= most-context then all else ellipsis : list/drop (nat/saturating-sub size 2) all) else []
+            in if quotes then Reading { lines = "" : all <> [""], left-out = 0 }
+              else Reading { lines = "" : ending <> [""], left-out = nat/saturating-sub size (list/length-nat (list/filter (\each -> each /= ellipsis) ending)) }
+    in here : shown quotes rest
+
+whole: List Line -> Reading
+whole lines = Reading { lines = map (\one -> string/concat (deeper one.quotes) (visible/line one.text)) lines, left-out = 0 }
+
+ellipsis: String
+ellipsis = "> …"
+
+-- | The most lines of a quote to show in full above an answer.
+most-context: Nat
+most-context = 3
+
+-- | Whether the sender wrote something after a quote.
+answers-follow: List Passage -> Bool
+answers-follow passages = any (\one -> case one of
+  Written _ -> True
+  _ -> False) passages
+
+-- | The lines of a quote that say something, with a `>` before each for every message that
+-- it's quoted in.
+quoted-lines: Passage -> List String
+quoted-lines passage = case passage of
+  Written lines -> list/filter-map spoken lines
+  Signature lines -> list/filter-map spoken lines
+  Quote introduction inside -> map (string/concat "> ") (list/filter-map spoken introduction <> list/concat-map quoted-lines inside)
+
+spoken: Line -> Option String
+spoken one = if line/is-blank one then None else Some (string/concat (deeper one.quotes) (visible/line one.text))
+
+-- | The marks of quotes that weren't taken apart.
+deeper: String -> String
+deeper quotes = if quotes == "" then "" else string/concat (string/repeat (string/length quotes) ">") " "
+
+-- | Lines without empty ones at either end, and with one at most between others.
+tidy: List String -> List String
+tidy lines = list/reverse (without-gaps (list/reverse (without-gaps (single (map scan/string-rstrip lines)))))
+
+without-gaps: List String -> List String
+without-gaps lines = case lines of
+  one : rest | scan/string-strip one == "" -> without-gaps rest
+  _ -> lines
+
+single: List String -> List String
+single lines = case lines of
+  one : rest -> case rest of
+    two : _ | scan/string-strip one == "" && scan/string-strip two == "" -> single rest
+    _ -> one : single rest
+  [] -> []
+
+-- | How many lines at the end of a text another one has too. Fewer than three that say
+-- something don't count, and the first line never does.
+common-end: List String -> List String -> Nat
+common-end one other =
+  let same = shared (list/reverse (list/drop 1 one)) (list/reverse other)
+  in if list/length-nat (list/filter (\line -> line /= "") same) < 3 then 0 else list/length-nat same
+
+shared: List String -> List String -> List String
+shared one other = case (one, other) of
+  (left : lefts, right : rights) | left == right -> left : shared lefts rights
+  _ -> []
+
+without-end: Nat -> List String -> List String
+without-end size lines = list/reverse (without-gaps (list/drop size (list/reverse lines)))
+
+-- Finding words
+
+-- | Words that have to stand together, and whether the last may go on.
+data Phrase = { words: List String, more: Bool }
+
+is-in: Phrase -> List String -> Bool
+is-in phrase text = case text of
+  [] -> False
+  _ : rest -> begins phrase.words phrase.more text || is-in phrase rest
+
+begins: List String -> Bool -> List String -> Bool
+begins wanted more text = case wanted of
+  [] -> True
+  word : others -> case text of
+    [] -> False
+    one : rest -> if list/is-empty others && more then string/has-prefix word one else one == word && begins others more rest
+
+-- | The line that has the most of some phrases, cut to about 120 characters around the
+-- first of them.
+line-with: Folding -> List Phrase -> List String -> Option String
+line-with folding phrases lines =
+  let
+    counted = map (\one ->
+      let text = words/words folding one
+      in (list/length-nat (list/filter (\phrase -> is-in phrase text) phrases), one)) lines
+    (most, best) = list/foldl (\(most, best) (found, one) -> if found > most then (found, one) else (most, best)) (0, "") counted
+  in if most == 0 then None else Some (around folding phrases (scan/string-strip best))
+
+around: Folding -> List Phrase -> String -> String
+around folding phrases text =
+  if string/length text <= widest then text else
+    let
+      tokens = scan/string-words text
+      (before, after) = list/break (\token -> any (\phrase -> is-in (Phrase { words = list/take 1 phrase.words, more = phrase.more }) (words/words folding token)) phrases) tokens
+      lead = list/reverse (fitting (list/reverse before) 40)
+      tail = fitting after (nat/saturating-sub widest (string/length (string/join lead " ")))
+      start = if list/length-nat lead < list/length-nat before then "…" else ""
+      end = if list/length-nat tail < list/length-nat after then "…" else ""
+    in string/concat-all [start, string/join (lead <> tail) " ", end]
+
+widest: Nat
+widest = 120
+
+-- | As many of some words as fit in so many characters. A first one that's too long, such
+-- as a link, is cut.
+fitting: List String -> Nat -> List String
+fitting tokens room = case tokens of
+  [] -> []
+  one : rest ->
+    let size = string/length one + 1
+    in if size <= room then one : fitting rest (room - size)
+      else if room > 30 then [string/concat (string/slice one 0 room) "…"] else []

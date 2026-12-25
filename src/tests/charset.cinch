@@ -1,0 +1,118 @@
+-- Decoding text in named and unnamed character sets, on made-up bytes.
+import algebra/semigroup
+import data/bytes as bytes
+import data/list as list
+import data/string as string
+import effect/test (Case, Check, assert-eq)
+
+import mail/charset as charset
+import shows
+import tests/runner
+
+export cases
+
+-- | A charset, the bytes of a message and their text.
+data Example = { charset: String, raw: Bytes, text: String }
+
+cases: [IO] List Case
+cases = do
+  named <- examples
+    [ Example { charset = "us-ascii", raw = utf8 "plain", text = "plain" }
+    , Example { charset = "us-ascii", raw = latin "caf\u{e9}", text = "café" }
+    , Example { charset = "UTF-8", raw = utf8 "naïve ☃ 🎈", text = "naïve ☃ 🎈" }
+    , Example { charset = "utf-8", raw = latin "caf\u{e9}!", text = "caf\u{FFFD}!" }
+    , Example { charset = "iso-8859-1", raw = latin "d\u{e9}j\u{e0}", text = "déjà" }
+    , Example { charset = "ISO-8859-1", raw = bytes/from-list [147, 120, 148, 129], text = "“x”\u{FFFD}" }
+    , Example { charset = "windows-1252", raw = bytes/from-list [128, 49], text = "€1" }
+    , Example { charset = "\"latin1\"*fr", raw = latin "\u{e9}", text = "é" }
+    , Example { charset = "iso-8859-15", raw = bytes/from-list [164], text = "€" }
+    , Example { charset = "koi8-r", raw = bytes/from-list [240, 210, 201], text = "При" }
+    , Example { charset = "gb2312", raw = bytes/from-list [196, 227], text = "你" }
+    , Example { charset = "ks_c_5601-1987", raw = bytes/from-list [199, 209], text = "한" }
+    , Example { charset = "shift_jis", raw = bytes/from-list [130, 160], text = "あ" }
+    , Example { charset = "iso-2022-jp", raw = utf8 "\u{1b}$B$\"\u{1b}(B", text = "あ" }
+    , Example { charset = "utf-16le", raw = bytes/from-list [104, 0, 105, 0], text = "hi" }
+    , Example { charset = "utf-16", raw = bytes/from-list [255, 254, 104, 0], text = "h" }
+    , Example { charset = "gb18030", raw = bytes/from-list [65, 255, 66], text = "A\u{FFFD}B" }
+    , Example { charset = "euc-jp", raw = bytes/from-list [65, 164], text = "A\u{FFFD}" }
+    , Example { charset = "x-unknown", raw = latin "caf\u{e9}", text = "café" }
+    , Example { charset = "utf-8//IGNORE", raw = latin "caf\u{e9}", text = "café" }
+    , Example { charset = "", raw = utf8 "caf\u{e9}", text = "café" }
+    , Example { charset = "utf-8", raw = utf8 "\u{FEFF}a\u{0}b\u{0}", text = "ab" }
+    , Example { charset = "utf-8", raw = utf8 "a \u{96} b\u{85}\u{a0}c \u{81}d", text = "a – b…\u{a0}c \u{FFFD}d" }
+    , Example { charset = "utf-8", raw = bytes/new 0, text = "" }
+    , Example { charset = "koi8-r", raw = bytes/new 0, text = "" }
+    ]
+  guessed <- guesses
+    [ (utf8 "naïve", "naïve")
+    , (latin "na\u{ef}ve", "naïve")
+    , (bytes/from-list [99, 195, 169, 32, 233, 32, 147], "cé é “")
+    , (bytes/from-list [237, 160, 128], "í\u{a0}€")
+    , (bytes/from-list [226, 152], "â˜")
+    , (utf8 "\u{1b}$B$\"\u{1b}(B", "あ")
+    , (utf8 "a\u{0}b", "ab")
+    , (bytes/new 0, "")
+    ]
+  -- Longer than a chunk of iconv's output, and a megabyte.
+  long <- charset/decode "koi8-r" (filled 1000000 240)
+  wide <- charset/guess (filled 1000000 233)
+  [ checks "named charsets" named
+  , checks "unnamed charsets" guessed
+  , checks "long text"
+      [ assert-eq "through iconv" 2000000 (string/byte-length long)
+      , assert-eq "guessed" 2000000 (string/byte-length wide)
+      ]
+  ]
+
+examples: List Example -> [IO] List Check
+examples all = case all of
+  [] -> []
+  one : rest -> do
+    found <- charset/decode one.charset one.raw
+    others <- examples rest
+    assert-eq (one.charset <> " " <> one.text) one.text found : others
+
+guesses: List (Bytes, String) -> [IO] List Check
+guesses all = case all of
+  [] -> []
+  (raw, text) : rest -> do
+    found <- charset/guess raw
+    others <- guesses rest
+    assert-eq text text found : others
+
+utf8: String -> Bytes
+utf8 text = string/to-bytes text
+
+-- | The bytes of a string whose characters are all below U+0100, one byte each.
+latin: String -> Bytes
+latin text =
+  let
+    wide = string/to-bytes text
+    narrow = narrowed wide 0 []
+  in bytes/from-u8s narrow
+
+#[diverges]
+narrowed: Bytes -> I64 -> List U8 -> List U8
+narrowed wide at out =
+  let byte = charset/byte-at wide at
+  in if byte < 0 then list/reverse out
+    else if byte < 128 then narrowed wide (wrapping-add-i64 at 1) (wrapping-i64-to-u8 byte : out)
+    else
+      let
+        high = wrapping-mul-i64 (bit-and-i64 byte 31) 64
+        point = wrapping-add-i64 high (bit-and-i64 (charset/byte-at wide (wrapping-add-i64 at 1)) 63)
+      in narrowed wide (wrapping-add-i64 at 2) (wrapping-i64-to-u8 point : out)
+
+filled: Nat -> InRange 0 255 Nat -> Bytes
+filled size byte =
+  let
+    out = bytes/new size
+    _ = fill out 0 byte
+  in out
+
+fill: Bytes -> Nat -> InRange 0 255 Nat -> Unit
+fill out at byte =
+  if at < bytes/len out then
+    let _ = bytes/set out at byte
+    in fill out (at + 1) byte
+  else ()

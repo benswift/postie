@@ -1,0 +1,160 @@
+-- Date headers.
+import algebra/semigroup
+import data/list as list
+import data/machine
+import data/nat as nat
+import data/option as option
+import data/string as string
+import data/time/date as date
+import effect/test (Case, Check, assert-eq)
+import effect/test as test
+import effect/test/property as property
+
+import mail/date as mail-date
+import shows
+import tests/runner
+
+export cases
+
+cases: [IO] List Case
+cases =
+  [ test/Case "usual dates" (\_ -> map checked usual)
+  , test/Case "odd dates with a plain meaning" (\_ -> map checked odd)
+  , test/Case "what is no date" (\_ -> map unread nonsense)
+  , test/Case "any time, written out" (\_ -> [laws])
+  ]
+
+checked: (String, I64) -> Check
+checked (written, seconds) = assert-eq written (Some seconds) (mail-date/read (string/to-bytes written))
+
+unread: String -> Check
+unread written = assert-eq written None (mail-date/read (string/to-bytes written))
+
+-- | 24 December 2026, 10:00 UTC.
+ten: I64
+ten = 1798106400
+
+-- | So many minutes after `ten`.
+after: I64 -> I64
+after minutes = wrapping-add-i64 ten (wrapping-mul-i64 minutes 60)
+
+usual: List (String, I64)
+usual =
+  [ ("Thu, 24 Dec 2026 10:00:00 +0000", ten)
+  , ("24 Dec 2026 10:00:00 +1100", after (-660))
+  , ("24 Dec 2026 10:00:00 -0500", after 300)
+  , ("Thu, 24 Dec 26 10:00 EST", after 300)
+  , ("Thu Dec 24 10:00:00 2026", ten)
+  , ("Dec 24 10:00 2026", ten)
+  , ("2026-12-24 10:00:00", ten)
+  , ("24 Dec 2026", after (-600))
+  , ("Dec 24, 2026", after (-600))
+  , ("Thu, 24 December 2026 10:00:00", ten)
+  , ("24-Dec-2026 10:00:00 +0000", ten)
+  , ("2026/12/24 10:00", ten)
+  , ("12/24/2026 10:00", ten)
+  , ("24/12/2026 10:00", ten)
+  , ("Mon, 24 Dec 2026 10:00:00 +0000", ten)
+  , ("Thursday, December 24, 2026 10:00 AM", ten)
+  , ("  Thu,   24   Dec   2026   10:00:00   +1000  ", after (-600))
+  , ("Thu, 24 Dec 2026 10:00:00 +1000 (AEST)", after (-600))
+  , ("24 Dec 2026 10:00:00 (+0500)", ten)
+  , ("24 Dec 2026 +1000 10:00:00", after (-600))
+  , ("24 Dec 10:00:00 2026 +0200", after (-120))
+  , ("Thu, 24 Dec 2026 10:00:00 GMT+10", ten)
+  , ("Thu, 24 Dec 2026 10:00:00 +9999", ten)
+  , ("Thu, 24 Dec 2026 10:00:00 100", ten)
+  , ("24 Dec 2026 10:00:00 AEDT", ten)
+  , ("24 Dec 2026 10:00:00 EDT", after 240)
+  , ("24 Dec 2026 10:00:00 CST", after 360)
+  , ("24 Dec 2026 10:00:00 MST", after 420)
+  , ("24 Dec 2026 10:00:00 PST", after 480)
+  , ("24 Dec 2026 10:00:00 PST +1000", after 480)
+  , ("24 Dec 2026 10:00:00 UT", ten)
+  , ("24 Dec 2026 10:00:00 Z", ten)
+  , ("24 Dec 2026 10:00:00 A", after (-60))
+  , ("24 Dec 2026 10:00:00 K", after (-600))
+  , ("24 Dec 2026 10:00:00 N", after 60)
+  , ("24 Dec 2026 10:00:00 Y", after 720)
+  , ("Thu, 24 Dec 2026 10 +0000", after (-600))
+  , ("Thu, 24 Dec 2026 10.00.00 +0000", after (-600))
+  , ("24 Dec 2026 1:02:03 +0000", 1798074123)
+  , ("24 Dec 49 10:00:00 +0000", 2523952800)
+  , ("24 Dec 70 10:00:00", 30880800)
+  , ("24 Dec 99 10:00:00", 946029600)
+  , ("24 Dec 3000 10:00:00", 32534560800)
+  , ("1 Jan 1970 00:00:00 +0000", 0)
+  ]
+
+odd: List (String, I64)
+odd =
+  [ ("2026-12-24T10:00:00Z", ten)
+  , ("2026-12-24T10:00:00+10:00", after (-600))
+  , ("2026-12-24", after (-600))
+  , ("Thu,24Dec2026 10:00:00 +0000", ten)
+  , ("Thu, 24 Dec 2026 10:00:00 +10:00", after (-600))
+  , ("24 Dec 2026 10:00:00 PM", after 720)
+  , ("24 Dec 2026 12:00:00 am", after (-600))
+  , ("24 Dec 2026 10:00:60 +0000", after 1)
+  ]
+
+nonsense: List String
+nonsense =
+  [ ""
+  , "nonsense"
+  , "1798106400"
+  , "24 Dec 10:00:00"
+  , "Dec 2026"
+  , "24 2026"
+  , "Thu, 24 Dec 2026 25:00:00 +0000"
+  , "31 Feb 2026 10:00:00 +0000"
+  , "29 Feb 2025 10:00:00"
+  , "24.12.2026 10:00"
+  , "24 Dec 126 10:00:00"
+  , "24 Dec 1969 10:00:00 +0000"
+  , "1 Jan 1970 00:00:00 +1000"
+  , "24 Dec 20261224 10:00:00"
+  , "jeu., 24 d\u{e9}c. 2026"
+  , "((((((((( 24 Dec 2026"
+  , string/repeat 100000 "1 "
+  ]
+
+-- | A time written as RFC 5322 says is read back.
+laws: Check
+laws =
+  let times = property/gen-pair (property/gen-nat 40000)
+        (property/gen-triple (property/gen-nat 23) (property/gen-nat 59) (property/gen-nat 59))
+  in case property/prop-check times reads-back of
+    Ok _ -> test/assert "any time is read back" True
+    Err failure -> case property/prop-failure-shrunk failure of
+      (days, _) -> assert-eq "a counterexample, in days" 0 days
+
+reads-back: (Nat, (Nat, (Nat, Nat))) -> Bool
+reads-back (days, (hour, (minute, second))) =
+  let
+    day-number = option/from 0 (nat/checked-to-i64 days)
+    h = option/from 0 (nat/checked-to-i64 hour)
+    m = option/from 0 (nat/checked-to-i64 minute)
+    s = option/from 0 (nat/checked-to-i64 second)
+  in case date/from-epoch-days day-number of
+    None -> True
+    Some day ->
+      let
+        written = string/concat-all
+          [ digits (date/day day), " ", month-name (date/month day), " ", digits (date/year day), " "
+          , digits h, ":", digits m, ":", digits s, " +0000"
+          ]
+        in-day = wrapping-add-i64 (wrapping-mul-i64 h 3600) (wrapping-add-i64 (wrapping-mul-i64 m 60) s)
+        expected = wrapping-add-i64 (wrapping-mul-i64 day-number 86400) in-day
+      in mail-date/read (string/to-bytes written) == Some expected
+
+digits: I64 -> String
+digits value = string/from-i64 value
+
+month-name: I64 -> String
+month-name month =
+  let names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+  in option/from "?" (list/head (list/drop (nat-of month) names))
+
+nat-of: I64 -> Nat
+nat-of value = if value <= 1 then 0 else 1 + nat-of (wrapping-sub-i64 value 1)

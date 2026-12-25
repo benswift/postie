@@ -1,0 +1,445 @@
+-- Mailboxes in the value of a To, Cc, Bcc, From or Reply-To header.
+--
+-- A value is cut into tokens, and the tokens into addresses by their punctuation. What
+-- can't be an address is passed over. Groups are flattened.
+import algebra/semigroup
+import data/bytes as bytes
+import data/bytes-builder (BytesBuilder)
+import data/bytes-builder as builder
+import data/list as list
+import data/machine
+import data/nat as nat
+import data/option as option
+import data/string as string
+import text/scan as scan
+
+import cursor as cursor
+import mail/charset (byte-at)
+import mail/charset as charset
+import mail/encoded as encoded
+import shows
+
+export Address (..), read, show-address
+
+data Address =
+  { name: Option String
+  , email: String
+  -- ^ empty if somebody named a person, and nobody knows the address
+  }
+  deriving (Eq, Show)
+
+data Kind
+  | Atom
+  | Quoted
+  | Comment
+  | Mark I64
+  -- ^ one of `<>,;:@.`
+
+-- | A token between two offsets, and the number of spaces before it.
+data Token = { kind: Kind, from: Nat, to: Nat, gap: I64 }
+
+-- | Every address in a value, in order. Quotes around the whole of it are a mistake that
+-- some mailers make.
+read: Bytes -> [IO] List Address
+read value = case tokens value 0 0 [] of
+  [only] | is-string only ->
+    let inside = cursor/slice value (only.from + 1) (nat/saturating-sub only.to 1)
+    in decoded inside (gathered (tokens inside 0 0 []))
+  every -> decoded value (gathered every)
+
+is-string: Token -> Bool
+is-string token = case token.kind of
+  Quoted -> True
+  _ -> False
+
+tokens: Bytes -> Nat -> I64 -> List Token -> List Token
+tokens source at gap found =
+  if at < bytes/len source then
+      let
+        byte = cursor/byte-at source at
+        next = at + 1
+      in if is-space byte then tokens source next (wrapping-add-i64 gap 1) found
+        else
+          let
+            close = if byte == 34 then quote-end source next else 0
+            -- A quote that nothing closes is left out.
+          in if byte == 34 && close >= bytes/len source then tokens source next gap found
+            else
+              let
+                kind = kind-of byte
+                measured = case kind of
+                  Quoted -> close + 1
+                  Comment -> comment-stop source next
+                  Mark _ -> next
+                  Atom -> atom-stop source at byte
+                after = cursor/later next measured
+              in tokens source after 0 (Token { kind, from = at, to = after, gap } : found)
+    else list/reverse found
+
+comment-stop: Bytes -> Nat -> Nat
+comment-stop source at = encoded/comment-end source at 1
+
+-- | Where an atom ends. An encoded word is part of one, whatever it holds.
+atom-stop: Bytes -> Nat -> I64 -> Nat
+atom-stop source at byte =
+  atom-end source (if byte == 61 then encoded/word-end source at else at)
+
+#[inline(never)]
+kind-of: I64 -> Kind
+kind-of byte =
+  if byte == 34 then Quoted
+  else if byte == 40 then Comment
+  else if is-mark byte then Mark byte
+  else Atom
+
+is-space: I64 -> Bool
+is-space byte = case byte of
+  0 -> True
+  9 -> True
+  10 -> True
+  13 -> True
+  32 -> True
+  _ -> False
+
+-- | One of `<>,;:@.`
+is-mark: I64 -> Bool
+is-mark byte = case byte of
+  44 -> True
+  46 -> True
+  58 -> True
+  59 -> True
+  60 -> True
+  62 -> True
+  64 -> True
+  _ -> False
+
+-- | An escaped byte stays in the atom, so that an escaped quote starts no string.
+atom-end: Bytes -> Nat -> Nat
+atom-end source at =
+  let stop = cursor/run is-atom source at
+  in if stop < bytes/len source && cursor/byte-at source stop == 92 then
+      let past = cursor/later (at + 1) (stop + 2)
+      in atom-end source past
+    else stop
+
+-- | A byte that an atom holds, apart from the backslash.
+is-atom: I64 -> Bool
+is-atom byte = case byte of
+  34 -> False
+  40 -> False
+  92 -> False
+  _ -> not (is-space byte || is-mark byte)
+
+-- | The quote that closes a string, or the end of the bytes.
+quote-end: Bytes -> Nat -> Nat
+quote-end source at =
+  let stop = cursor/run is-quoted source at
+  in if stop < bytes/len source then
+      if cursor/byte-at source stop == 34 then stop
+      else
+        let past = cursor/later (at + 1) (stop + 2)
+        in quote-end source past
+    else bytes/len source
+
+is-quoted: I64 -> Bool
+is-quoted byte = not (byte == 34 || byte == 92)
+
+-- | Tokens that are to become addresses, once their text is decoded.
+data Group
+  | Bare (List (List Token))
+  -- ^ segments without angle brackets, in order
+  | Angled (List Token) (List Token)
+  -- ^ a name, and what stands between the brackets after it
+
+-- | An open angle bracket: the name before it, and what is inside so far, latest first.
+-- A route starts with `@`.
+data Bracket = { phrase: List Token, inside: List Token, route: Bool }
+
+gathered: List Token -> List Group
+gathered all = gather all [] [] None []
+
+-- | Sort tokens into groups. `segment` holds the tokens since the last comma and
+-- `earlier` the segments before it that had no address, which may turn out to be the
+-- start of a name such as `Doe, John`. Both, and `groups`, are latest first.
+gather: List Token -> List Token -> List (List Token, Token) -> Option Bracket -> List Group -> List Group
+gather rest segment earlier bracket groups = case rest of
+  [] ->
+    let last-ones = Bare (list/reverse (segments segment earlier))
+    in list/reverse (last-ones : closed-bracket bracket groups)
+  token : after ->
+    let
+      -- A route holds commas, and otherwise a comma shows that the `>` is missing. The
+      -- token that shows it is then read as if the bracket had been closed.
+      broken = case bracket of
+        None -> False
+        Some open -> case token.kind of
+          Mark byte -> byte == 60 || (not open.route && (byte == 44 || byte == 59))
+          _ -> False
+      still = if broken then None else bracket
+      done = if broken then closed-bracket bracket groups else groups
+    in case still of
+      Some open -> case token.kind of
+        Mark 62 -> gather after segment earlier None (closed-bracket still done)
+        Comment -> gather after segment earlier still done
+        _ ->
+          let route = if list/is-empty open.inside then is-mark-token 64 token else open.route
+          in gather after segment earlier (Some ({ ..open, inside = token : open.inside, route })) done
+      None -> case token.kind of
+        Mark 60 ->
+          let phrase = list/reverse (list/concat (segment : map with-comma earlier))
+          in gather after [] [] (Some (Bracket { phrase, inside = [], route = False })) done
+        Mark 44 ->
+          if any (is-mark-token 64) segment then gather after [] [] None (flushed segment earlier done)
+          -- A segment without a word, as between `>` and `,`, starts no name.
+          else if all is-comment segment then gather after [] earlier None done
+          else gather after [] ((segment, token) : earlier) None done
+        Mark 59 -> gather after [] [] None (flushed segment earlier done)
+        -- What stands before a colon is the name of a group.
+        Mark 58 -> gather after [] [] None (flushed [] earlier done)
+        _ -> gather after (token : segment) earlier None done
+
+closed-bracket: Option Bracket -> List Group -> List Group
+closed-bracket bracket groups = case bracket of
+  None -> groups
+  Some open -> Angled open.phrase (list/reverse open.inside) : groups
+
+-- | Take the earlier segments, and this one, as addresses without brackets.
+flushed: List Token -> List (List Token, Token) -> List Group -> List Group
+flushed segment earlier groups = Bare (list/reverse (segments segment earlier)) : groups
+
+decoded: Bytes -> List Group -> [IO] List Address
+decoded source all = case all of
+  [] -> []
+  group : rest -> do
+    here <- (case group of
+      Bare parts -> bare-all source parts
+      Angled phrase inside -> angled source phrase inside)
+    others <- decoded source rest
+    here <> others
+
+-- | Every segment in order of position, latest first.
+segments: List Token -> List (List Token, Token) -> List (List Token)
+segments segment earlier = segment : map (\pair -> first-of pair) earlier
+
+first-of: (List Token, Token) -> List Token
+first-of pair = case pair of
+  (segment, _) -> segment
+
+-- | An earlier segment behind the comma that ended it, latest first.
+with-comma: (List Token, Token) -> List Token
+with-comma pair = case pair of
+  (segment, comma) -> comma : segment
+
+is-mark-token: I64 -> Token -> Bool
+is-mark-token wanted token = case token.kind of
+  Mark byte -> byte == wanted
+  _ -> False
+
+angled: Bytes -> List Token -> List Token -> [IO] List Address
+angled source phrase inside = do
+  email <- address-text source (without-route inside inside)
+  if not (usable email) then [] else do
+    name <- phrase-text source (without-comments (list/reverse (without-comments (list/reverse phrase))))
+    [Address { name, email }]
+
+-- | A phrase without the comments that it starts with.
+without-comments: List Token -> List Token
+without-comments phrase = case phrase of
+  token : rest | is-comment token -> without-comments rest
+  _ -> phrase
+
+-- | What follows the last colon of a route.
+without-route: List Token -> List Token -> List Token
+without-route rest kept = case rest of
+  [] -> kept
+  token : after -> without-route after (if is-mark-token 58 token then after else kept)
+
+usable: String -> Bool
+usable email =
+  not (email == "") && not (scan/string-starts-with "@" email) && not (scan/string-ends-with "@" email)
+
+-- | The tokens of an address, joined without spaces.
+address-text: Bytes -> List Token -> [IO] String
+address-text source all = case all of
+  first : rest | adjacent first.to rest ->
+    -- Most addresses are written without spaces or comments, so one copy does.
+    charset/guess (cursor/slice source first.from (end-of first rest))
+  _ -> charset/guess (builder/finish (concatenated source all (builder/new ())))
+
+-- | Whether each token starts where the one before it ends.
+adjacent: Nat -> List Token -> Bool
+adjacent end rest = case rest of
+  [] -> True
+  token : after -> token.from == end && adjacent token.to after
+
+end-of: Token -> List Token -> Nat
+end-of last rest = case rest of
+  [] -> last.to
+  token : after -> end-of token after
+
+concatenated: Bytes -> List Token -> BytesBuilder %1 -> BytesBuilder
+concatenated source all out = case all of
+  [] -> out
+  token : rest -> concatenated source rest (cursor/push source token.from token.to out)
+
+-- | A display name: the tokens as they were spaced, without quotes.
+phrase-text: Bytes -> List Token -> [IO] Option String
+phrase-text source all = do
+  found <- encoded/text (builder/finish (spaced source all True (builder/new ())))
+  present (scan/string-strip found)
+
+present: String -> Option String
+present name = if name == "" then None else Some name
+
+spaced: Bytes -> List Token -> Bool -> BytesBuilder %1 -> BytesBuilder
+spaced source all first out = case all of
+  [] -> out
+  token : rest ->
+    let
+      apart = if first then out else builder/push-repeat out 32 token.gap
+      next = case token.kind of
+        Quoted -> inside-of source token apart
+        _ -> cursor/push source token.from token.to apart
+    in spaced source rest False next
+
+-- | The inside of a quoted string or a comment, without its escapes and its closing mark.
+unquoted: Bytes -> I64 -> I64 -> Bool -> BytesBuilder %1 -> BytesBuilder
+unquoted source at end literal out =
+  if 0 <= at && at < bytes/len-i64 source && at < end then
+      let
+        byte = byte-at source at
+        next = wrapping-add-i64 at 1
+      in if not literal && next == end && (byte == 34 || byte == 41) then out
+        else if not literal && byte == 92 && next < end then unquoted source next end True out
+        else unquoted source next end False (builder/push-u8 out (wrapping-i64-to-u8 byte))
+    else out
+
+-- | `unquoted` for the inside of a token.
+inside-of: Bytes -> Token -> BytesBuilder %1 -> BytesBuilder
+inside-of source token out =
+  unquoted source (wrapping-add-i64 (signed token.from) 1) (signed token.to) False out
+
+signed: Nat -> I64
+signed at = option/from 0 (nat/checked-to-i64 at)
+
+bare-all: Bytes -> List (List Token) -> [IO] List Address
+bare-all source all = case all of
+  [] -> []
+  segment : rest -> do
+    here <- bare source (list/reverse segment)
+    others <- bare-all source rest
+    here <> others
+
+-- | The addresses of a segment without angle brackets. A single word is a local
+-- address, but several words without an `@` are nothing.
+bare: Bytes -> List Token -> [IO] List Address
+bare source segment =
+  let words = grouped (list/filter (\token -> not (is-comment token)) segment) [] [] False
+  in if any has-at words then addressed source (list/filter is-comment segment) words []
+    else case words of
+      [only] -> case only of
+        token : _ -> case token.kind of
+          Atom -> do
+            email <- address-text source only
+            if scan/string-starts-with "=?" email then [] else do
+              name <- comment-name source (after token.from (list/filter is-comment segment))
+              [Address { name, email }]
+          _ -> []
+        [] -> []
+      _ -> []
+
+is-comment: Token -> Bool
+is-comment token = case token.kind of
+  Comment -> True
+  _ -> False
+
+has-at: List Token -> Bool
+has-at word = any (is-mark-token 64) word
+
+-- | Cut tokens into words. An `@` joins what is on both sides of it, spaced or not,
+-- and so does a dot after one.
+grouped: List Token -> List Token -> List (List Token) -> Bool -> List (List Token)
+grouped rest word done at-seen = case rest of
+  [] -> list/reverse (closed word done)
+  token : after ->
+    let
+      joins = case word of
+        [] -> True
+        previous : _ ->
+          token.gap == 0 || is-mark-token 64 token || is-mark-token 64 previous
+            || (at-seen && (is-mark-token 46 token || is-mark-token 46 previous))
+    in if joins then grouped after (token : word) done (at-seen || is-mark-token 64 token)
+      else grouped after [token] (closed word done) False
+
+closed: List Token -> List (List Token) -> List (List Token)
+closed word done = if list/is-empty word then done else list/reverse word : done
+
+-- | An address for each word with an `@`. The words before it name it, or else the
+-- first comment between it and the next word.
+addressed: Bytes -> List Token -> List (List Token) -> List (List Token) -> [IO] List Address
+addressed source comments words before = case words of
+  [] -> []
+  word : rest ->
+    if not (has-at word) then addressed source comments rest (word : before)
+    else do
+      let
+        later = after (last-start word) comments
+        next = case rest of
+          following : _ -> Some (start-of following)
+          [] -> None
+      email <- address-text source word
+      here <- (if not (usable email) then [] else do
+        phrase <- phrase-text source (list/concat (list/reverse before))
+        name <- (case phrase of
+          Some _ -> phrase
+          None -> comment-name source (within next later))
+        [Address { name, email }])
+      others <- addressed source later rest []
+      here <> others
+
+start-of: List Token -> Nat
+start-of word = case word of
+  token : _ -> token.from
+  [] -> 0
+
+last-start: List Token -> Nat
+last-start word = start-of (list/reverse word)
+
+-- | The comments, which are in order, that start after an offset.
+after: Nat -> List Token -> List Token
+after at comments = case comments of
+  token : rest | token.from <= at -> after at rest
+  _ -> comments
+
+-- | The comments that come before an offset, if there is one.
+within: Option Nat -> List Token -> List Token
+within end comments = case (end, comments) of
+  (Some limit, token : _) | token.from > limit -> []
+  _ -> comments
+
+comment-name: Bytes -> List Token -> [IO] Option String
+comment-name source comments = case comments of
+  [] -> None
+  token : _ -> do
+    let inside = inside-of source token (builder/new ())
+    found <- encoded/text (builder/finish inside)
+    present (scan/string-strip found)
+
+-- | `Name <a@b>`, with quotes around a name that could pass for more than one address.
+show-address: Address -> String
+show-address address = case address.name of
+  Some name | address.email == "" -> name
+  Some name | name /= "" -> string/concat-all [in-quotes name, " <", address.email, ">"]
+  _ -> address.email
+
+in-quotes: String -> String
+in-quotes name =
+  if any (\letter -> list/elem letter [',', '"', '@']) (string/unpack name)
+    then string/concat-all ["\"", string/pack (escaped (string/unpack name)), "\""]
+    else name
+
+escaped: List Char -> List Char
+escaped letters = case letters of
+  [] -> []
+  letter : rest ->
+    if letter == '"' || letter == '\\' then '\\' : letter : escaped rest else letter : escaped rest

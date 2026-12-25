@@ -1,0 +1,80 @@
+-- Links as their sender wrote them. Microsoft's mail servers wrap each link in one to
+-- themselves, which is long and hides where it leads.
+import data/bytes as bytes
+import data/bytes-builder as builder
+import data/bytes-builder (BytesBuilder)
+import data/machine
+import data/nat as nat
+import data/option as option
+import data/string as string
+
+import cursor
+import mail/encoded as encoded
+
+export unwrapped
+
+-- | A text, or a link by itself, with every wrapped link in it as it was.
+unwrapped: String -> String
+unwrapped text =
+  let source = string/to-bytes text
+  in if cursor/find-bytes host source 0 >= bytes/len source then text
+    else option/from text (string/from-bytes (builder/finish (copied source 0 0 (builder/new ()))))
+
+host: Bytes
+host = string/to-bytes ".safelinks.protection.outlook.com/"
+
+-- | Copy a text from `kept` on, looking for wrapped links from `at` on.
+copied: Bytes -> Nat -> Nat -> BytesBuilder %1 -> BytesBuilder
+copied source kept at out =
+  if at < bytes/len source then
+      let
+        found = cursor/find-bytes host source at
+        next = found + 1
+        end = cursor/run is-url source next
+        start = beginning source found
+      in if found >= bytes/len source then cursor/push source kept (bytes/len source) out
+        else case target (cursor/slice source found end) of
+          Some inside | start >= kept -> copied source end end (builder/push-bytes (cursor/push source kept start out) inside)
+          _ -> copied source kept end out
+    else cursor/push source kept (bytes/len source) out
+
+-- | What can be part of a link: all but spaces, quotes and brackets.
+is-url: I64 -> Bool
+is-url byte = byte > 32 && byte /= 34 && byte /= 39 && byte /= 41 && byte /= 60 && byte /= 62 && byte /= 93
+
+-- | Where a link starts, given an offset in its host's name.
+beginning: Bytes -> Nat -> Nat
+beginning source at =
+  let
+    name = back source at
+    scheme = string/to-bytes "https://"
+    from = nat/saturating-sub name (bytes/len scheme)
+  in if cursor/text source from name == "https://" then from else name
+
+-- | Where the run of letters and digits before an offset begins.
+back: Bytes -> Nat -> Nat
+back source at =
+  if at > 0 then
+      let
+        before = at - 1
+        byte = cursor/byte-at source before
+      in if (byte >= 48 && byte <= 57) || (byte >= 97 && byte <= 122) || (byte >= 65 && byte <= 90) then back source before else at
+    else at
+
+-- | The link in the parameter `url` of another.
+target: Bytes -> Option Bytes
+target link =
+  let
+    size = bytes/len link
+    question = cursor/find 63 link 0
+    direct = question + 1
+    first = if starts-url link direct then direct else cursor/find-bytes (string/to-bytes "&url=") link question + 1
+    from = first + 4
+    end = cursor/find 38 link from
+  in if question >= size || from >= size then None
+    else
+      let inside = encoded/percent-decoded (cursor/slice link from end)
+      in if option/is-some (string/from-bytes inside) && bytes/len inside > 0 then Some inside else None
+
+starts-url: Bytes -> Nat -> Bool
+starts-url link at = cursor/text link at (at + 4) == "url="

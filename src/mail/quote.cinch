@@ -1,0 +1,399 @@
+-- What the sender of a message wrote, and what the message quotes.
+--
+-- Mail programs mark quotes in many ways, or not at all, so this goes by how the lines
+-- look. Whatever isn't clearly a quote is the sender's own.
+import algebra/semigroup
+import data/bytes as bytes
+import data/list as list
+import data/nat as nat
+import data/option as option
+import data/string as string
+import text/scan as scan
+
+import cursor
+import strings
+import mail/line (Line, Mark, Unmarked, Introduction, Headers, Signed)
+import mail/line as line
+
+export Passage (..), Nature (..), nature, is-forward, passages
+
+data Passage
+  | Written (List Line)
+  | Signature (List Line)
+  | Quote (List Line) (List Passage)
+  -- ^ the lines that say who wrote it and when, and then what it says
+
+-- | What a message is, as far as its headers tell.
+data Nature
+  | Reply
+  | Forward
+  | Other
+
+is-forward: Nature -> Bool
+is-forward found = case found of
+  Forward -> True
+  Reply -> False
+  Other -> False
+
+-- | What a message with this subject is, if it names one that it answers or not.
+#[inline(never)]
+nature: String -> (answers: Bool) -> Nature
+nature subject answers =
+  let prefix = subject-prefix subject
+  in if list/elem prefix forward-prefixes then Forward
+    else if answers || list/elem prefix reply-prefixes then Reply
+    else Other
+
+forward-prefixes: List String
+forward-prefixes = ["fwd", "fw", "wg", "tr", "rv", "vb", "enc", "i", "pd"]
+
+reply-prefixes: List String
+reply-prefixes = ["re", "aw", "sv", "vs", "antw", "ref", "rif", "odp"]
+
+-- | What comes before the first colon of a subject, without a tag in brackets in front of it
+-- or a number after it.
+subject-prefix: String -> String
+subject-prefix subject =
+  let
+    raw = string/to-bytes (scan/string-downcase-ascii subject)
+    start = after-tags raw 0
+    stop = cursor/run is-letter raw start
+    after = cursor/run is-count raw stop
+  in if cursor/byte-at raw after == 58 then cursor/text raw start stop else ""
+
+after-tags: Bytes -> Nat -> Nat
+after-tags raw at =
+  if at < bytes/len raw then
+      let
+        next = at + 1
+        close = cursor/find 93 raw next
+        past = close + 1
+      in if is-space (cursor/byte-at raw at) then after-tags raw next
+        else if cursor/byte-at raw at == 91 && close < bytes/len raw then after-tags raw past
+        else at
+    else at
+
+is-letter: I64 -> Bool
+is-letter byte = byte >= 97 && byte <= 122
+
+is-count: I64 -> Bool
+is-count byte = byte == 32 || byte == 91 || byte == 93 || byte == 40 || byte == 41 || is-digit byte
+
+is-digit: I64 -> Bool
+is-digit byte = byte >= 48 && byte <= 57
+
+is-space: I64 -> Bool
+is-space byte = byte <= 32
+
+-- | The passages of a text, in order.
+passages: Nature -> List Line -> List Passage
+passages nature lines = case nature of
+  Forward -> [Written lines]
+  _ -> level deepest nature lines
+
+-- | Quotes that are nested deeper stay part of the one around them.
+deepest: Nat
+deepest = 60
+
+-- | Lines that have been read but not yet put in a passage, latest first: those outside
+-- quotes, and those of a quote with the empty lines that may still belong to it.
+data Pending = { outside: List Line, quote: Option Block, found: List Passage }
+
+data Block = { kind: String, introduction: List Line, lines: List Line, gap: List Line }
+
+level: Nat -> Nature -> List Line -> List Passage
+level depth nature lines = step depth nature lines (Pending { outside = [], quote = None, found = [] })
+
+step: Nat -> Nature -> List Line -> Pending -> List Passage
+step depth nature lines pending = case lines of
+  [] -> list/reverse (finished (ended depth pending)).found
+  one : rest -> case pending.quote of
+    Some block | line/is-blank one && one.quotes == "" ->
+      step depth nature rest { ..pending, quote = Some ({ ..block, gap = one : block.gap }) }
+    Some block | kind-of one == block.kind ->
+      step depth nature rest { ..pending, quote = Some ({ ..block, lines = one : block.gap <> block.lines, gap = [] }) }
+    _ ->
+      let before = ended depth pending
+      in if depth == 0 then list/reverse (finished ({ ..before, outside = list/reverse lines <> before.outside })).found
+        else if begins-forward one then list/reverse (Written lines : (finished before).found)
+        else case (if is-history nature then headers lines else None) of
+          Some (heads, after) ->
+            let
+              deeper = depth - 1
+              (separators, outside) = separated before.outside
+            in list/reverse (Quote (separators <> heads) (level deeper Reply after) : (finished ({ ..before, outside })).found)
+          None -> case quoted nature one before.outside of
+            Some (introduction, outside) ->
+              step depth nature rest
+                { ..finished { ..before, outside }, quote = Some (Block { kind = kind-of one, introduction, lines = [one], gap = [] }) }
+            None -> step depth nature rest { ..before, outside = one : before.outside }
+
+-- | The outermost quote around a line.
+kind-of: Line -> String
+kind-of one = scan/string-take 1 one.quotes
+
+is-history: Nature -> Bool
+is-history nature = case nature of
+  Reply -> True
+  Forward -> False
+  Other -> False
+
+-- | Put the lines outside quotes in passages.
+finished: Pending -> Pending
+finished pending = { ..pending, outside = [], found = list/reverse (signed (list/reverse pending.outside)) <> pending.found }
+
+-- | Close a quote. The empty lines after it are outside.
+ended: Nat -> Pending -> Pending
+ended depth pending = case pending.quote of
+  None -> pending
+  Some block ->
+    let
+      inside = map unquoted (list/reverse block.lines)
+      passage = Quote block.introduction (if depth == 0 then [Written inside] else let deeper = depth - 1 in level deeper Reply inside)
+    in { ..pending, outside = block.gap, quote = None, found = passage : pending.found }
+
+unquoted: Line -> Line
+unquoted one = Line { ..one, quotes = scan/string-drop 1 one.quotes }
+
+-- | Whether a quote starts with a line: what introduces it, and what comes before that,
+-- latest first.
+quoted: Nature -> Line -> List Line -> Option (List Line, List Line)
+quoted nature one outside =
+  if one.quotes == "" then None else
+    let (introduction, before) = introduced outside
+    in if list/is-empty introduction && (kind-of one /= ">" || not (is-history nature)) then None
+      else Some (introduction, before)
+
+-- Introductions
+
+-- | The lines that introduce a quote, taken from the end of those before it.
+introduced: List Line -> (List Line, List Line)
+introduced outside =
+  let (gap, before) = list/span line/is-blank outside
+  in case before of
+    last : _ ->
+      if is-introduction last then
+          let (marked, others) = list/span (\one -> is-introduction one || line/is-blank one) before
+          in (list/reverse marked, others)
+        else if list/length-nat gap > 2 then ([], outside)
+        else
+          let
+            (paragraph, _) = list/span (\one -> not (line/is-blank one)) (list/take 4 before)
+            counts = list/take (list/length-nat paragraph) [1, 2, 3, 4]
+            enough whole count = is-attribution whole (joined (list/reverse (list/take count paragraph)))
+          in case option/or-else (list/find (enough True) counts) (list/find (enough False) counts) of
+            Some count -> (list/reverse (list/take count before), list/drop count before)
+            None -> ([], outside)
+    [] -> ([], outside)
+
+is-introduction: Line -> Bool
+is-introduction one = one.mark == Introduction
+
+joined: List Line -> String
+joined lines = string/join (map (\one -> scan/string-strip one.text) lines) " "
+
+-- | Whether a text is one like `On 3 March, Zoe wrote:`. One that counts as `whole` starts
+-- like that too, and others may lack their beginning. A colon and a number aren't enough,
+-- because `On question 2:` is the sender's own.
+is-attribution: Bool -> String -> Bool
+is-attribution whole text =
+  string/byte-length text < 500 && case option/or-else (strings/before ":" text) (strings/before "\u{ff1a}" text) of
+    None -> False
+    Some said -> says-who whole (scan/string-strip (strings/replace "\u{a0}" " " (scan/string-downcase-ascii said)))
+
+says-who: Bool -> String -> Bool
+says-who whole plain =
+  let
+    raw = string/to-bytes plain
+    wrote = any (\verb -> scan/string-ends-with verb plain) verbs
+    says-so = wrote || scan/string-ends-with " said" plain || any (\verb -> scan/string-contains verb plain) verbs-before-names
+    has-address = scan/string-contains "@" plain
+    names-one = has-address && scan/string-contains "<" plain
+  in if whole then any (\opening -> scan/string-starts-with opening plain) openings && has-digits 1 raw 0 && (says-so || names-one)
+    else wrote || has-address && says-so || names-one && has-digits 4 raw 0
+
+-- | Whether a text has so many digits in a row, from an offset on.
+has-digits: (count: Nat) -> Bytes -> Nat -> Bool
+has-digits count raw at =
+  at < bytes/len raw && (cursor/run is-digit raw at >= at + count || has-digits count raw (at + 1))
+
+openings: List String
+openings =
+  ["on ", "am ", "le ", "el ", "il ", "op ", "den ", "em ", "at ", "dne ", "w dniu ", "på ", "in message ", "quoting ", "\u{e0} "]
+
+verbs: List String
+verbs =
+  [ "wrote", "writes", "schrieb", "a écrit", "escribió", "ha scritto", "skrev", "schreef", "escreveu", "napsal", "napisał"
+  , "kirjoitti" ]
+
+verbs-before-names: List String
+verbs-before-names = ["schrieb ", "skrev ", "schreef ", "quoting "]
+
+-- | Whether what follows a line is a message that the sender passes on.
+begins-forward: Line -> Bool
+begins-forward one = case strings/first-byte one.text of
+  (byte, _) -> (byte == 45 || byte == 66 || byte == 98) && passes-on (strings/lowered (scan/string-strip one.text))
+
+passes-on: String -> Bool
+passes-on plain =
+  (scan/string-starts-with "-" plain || scan/string-starts-with "begin " plain)
+    && any (\words -> scan/string-contains words plain)
+      [ "forwarded message", "weitergeleitete nachricht", "message transf", "mensaje reenviado", "messaggio inoltrato"
+      , "doorgestuurd bericht", "mensagem encaminhada" ]
+
+-- | Lines such as `-----Original Message-----` or a row of underscores at the end of others,
+-- which are latest first.
+separated: List Line -> (List Line, List Line)
+separated outside =
+  let
+    (gap, before) = list/span line/is-blank outside
+    (separators, others) = list/span is-separator before
+  in if list/is-empty separators then ([], outside) else (list/reverse separators, others)
+
+is-separator: Line -> Bool
+is-separator one =
+  let
+    raw = string/to-bytes (scan/string-strip one.text)
+    size = bytes/len raw
+  in size >= 5 && (cursor/run is-rule raw 0 >= size || cursor/text raw 0 3 == "---" && cursor/text raw (size - 3) size == "---")
+
+is-rule: I64 -> Bool
+is-rule byte = byte == 45 || byte == 95 || byte == 42 || byte == 61
+
+-- | The headers of an earlier message at the start of some lines, and the lines after them.
+headers: List Line -> Option (List Line, List Line)
+headers lines = case lines of
+  [] -> None
+  one : _ ->
+    if one.mark == Headers then
+        let (heads, after) = list/span (\each -> each.mark == Headers || line/is-blank each) lines
+        in Some (heads, after)
+      else if label one /= Some From then None
+      else
+        let
+          (paragraph, _) = list/span (\each -> not (line/is-blank each)) (list/take 60 lines)
+          labels = map label paragraph
+          size = option/from 0 (last-label labels 1 None)
+        in if list/elem (Some Date) labels && (list/elem (Some To) labels || list/elem (Some Subject) labels)
+          then Some (list/take size lines, list/drop size lines) else None
+
+-- | The place of the last line with a label, counting from one.
+last-label: List (Option Label) -> Nat -> Option Nat -> Option Nat
+last-label labels at found = case labels of
+  [] -> found
+  one : rest -> last-label rest (at + 1) (if option/is-some one then Some at else found)
+
+data Label
+  | From
+  | Date
+  | To
+  | Subject
+  | Another
+  deriving (Eq)
+
+-- | Which header a line looks like, in the languages that mail programs write them in.
+#[inline(never)]
+label: Line -> Option Label
+label one = case strings/first-byte one.text of
+  (first, start) ->
+    if first == 0 then None else
+      let
+        size = string/byte-length-i64 one.text
+        reach = wrapping-add-i64 start 24
+        colon = string/find-byte-from one.text start (if size < reach then size else reach) 58
+      in if 0 <= start && start < colon then header-of (trimmed (string/slice-bytes one.text (nat/from-i64 start) (nat/from-i64 colon))) else None
+
+-- | A header's name without the asterisks that make it bold in plain text.
+trimmed: String -> String
+trimmed text = scan/string-strip (if scan/string-contains "*" text then strings/replace "*" "" text else text)
+
+#[inline(never)]
+header-of: String -> Option Label
+header-of name = case name of
+  "From" -> Some From
+  "Von" -> Some From
+  "De" -> Some From
+  "Da" -> Some From
+  "Van" -> Some From
+  "Från" -> Some From
+  "Fra" -> Some From
+  "Od" -> Some From
+  "Sent" -> Some Date
+  "Date" -> Some Date
+  "Gesendet" -> Some Date
+  "Datum" -> Some Date
+  "Envoyé" -> Some Date
+  "Enviado" -> Some Date
+  "Enviado el" -> Some Date
+  "Fecha" -> Some Date
+  "Enviada em" -> Some Date
+  "Data" -> Some Date
+  "Inviato" -> Some Date
+  "Verzonden" -> Some Date
+  "Skickat" -> Some Date
+  "Sendt" -> Some Date
+  "To" -> Some To
+  "An" -> Some To
+  "À" -> Some To
+  "Para" -> Some To
+  "A" -> Some To
+  "Aan" -> Some To
+  "Till" -> Some To
+  "Til" -> Some To
+  "Subject" -> Some Subject
+  "Betreff" -> Some Subject
+  "Objet" -> Some Subject
+  "Asunto" -> Some Subject
+  "Assunto" -> Some Subject
+  "Oggetto" -> Some Subject
+  "Onderwerp" -> Some Subject
+  "Ämne" -> Some Subject
+  "Emne" -> Some Subject
+  "Cc" -> Some Another
+  "CC" -> Some Another
+  "Bcc" -> Some Another
+  "Kopie" -> Some Another
+  "Reply-To" -> Some Another
+  "Organization" -> Some Another
+  "Organisation" -> Some Another
+  "Importance" -> Some Another
+  "Attachments" -> Some Another
+  "When" -> Some Another
+  "Where" -> Some Another
+  _ -> None
+
+-- Signatures
+
+-- | Lines outside quotes, with the signatures among them apart.
+signed: List Line -> List Passage
+signed lines =
+  let (outside, others) = list/break (\one -> one.mark == Signed) lines
+  in case others of
+    [] -> closed outside
+    _ ->
+      let (signs, rest) = list/span (\one -> one.mark == Signed || line/is-blank one) others
+      in written outside <> [Signature signs] <> closed rest
+
+-- | Lines that may end in a signature without a mark.
+closed: List Line -> List Passage
+closed lines = case list/break is-dashes (list/reverse lines) of
+  (after, dashes : before) | list/length-nat after <= longest-signature -> written (list/reverse before) <> [Signature (dashes : list/reverse after)]
+  _ ->
+    let
+      (gap, others) = list/span line/is-blank (list/reverse lines)
+      (footer, before) = list/span is-footer others
+    in if list/is-empty footer then written lines else written (list/reverse before) <> [Signature (list/reverse (gap <> footer))]
+
+longest-signature: Nat
+longest-signature = 20
+
+written: List Line -> List Passage
+written lines = if list/all line/is-blank lines then [] else [Written lines]
+
+is-dashes: Line -> Bool
+is-dashes one = one.text == "-- " || one.text == "--"
+
+is-footer: Line -> Bool
+is-footer one =
+  list/any (\beginning -> scan/string-starts-with beginning one.text)
+    ["Sent from my ", "Sent from Outlook", "Sent from Mail for ", "Get Outlook for ", "Sent via "]

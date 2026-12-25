@@ -1,0 +1,5 @@
+-- The version of the programs.
+export version
+
+version: String
+version = "0.1.0"

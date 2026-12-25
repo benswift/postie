@@ -1,0 +1,50 @@
+-- What the library's `data/list` lacks.
+import data/list as list
+import data/ordering (Ordering, EQ, GT, LT)
+import data/set as set
+
+export each, each-ok, in-groups, order, below, unique
+
+-- | Do something with each item, in order. The library's `map` only takes functions
+-- without effects.
+each: forall a b. (a -> [IO] b) -> List a -> [IO] List b
+each act items = case items of
+  [] -> []
+  item : rest -> do
+    first <- act item
+    others <- each act rest
+    first : others
+
+-- | The same, up to the first item that goes wrong.
+each-ok: forall a b e. (a -> [IO] Result e b) -> List a -> [IO] Result e (List b)
+each-ok act items = case items of
+  [] -> Ok []
+  item : rest -> do
+    first <-? act item
+    others <-? each-ok act rest
+    Ok (first : others)
+
+-- | What `list/sort-by` wants to know of two things.
+order: forall a. (comparable: Ord a) => a -> a -> Ordering
+order one other = if one < other then LT else if one > other then GT else EQ
+
+-- | The numbers from zero up to one, without it.
+below: Nat -> List Nat
+below end = map (\(place, _) -> place) (list/indexed (list/replicate end ()))
+
+-- | Items in groups of a certain size, in no particular order. One group can be smaller.
+in-groups: forall a. Nat -> List a -> List (List a)
+in-groups size items = grouped size items 0 [] []
+
+grouped: forall a. Nat -> List a -> Nat -> List a -> List (List a) -> List (List a)
+grouped size items filled group groups = case items of
+  [] -> if filled == 0 then groups else group : groups
+  item : rest ->
+    if filled >= size then grouped size rest 1 [item] (group : groups)
+    else grouped size rest (filled + 1) (item : group) groups
+
+-- | The items without repetitions, each where it comes first.
+unique: forall a. (comparable: Ord a) => List a -> List a
+unique items =
+  let (found, _) = list/foldl (\(before, known) one -> if set/member one known then (before, known) else (one : before, set/insert one known)) ([], set/empty) items
+  in list/reverse found

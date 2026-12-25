@@ -1,0 +1,125 @@
+-- How queries are understood, and what's said about those that aren't.
+import algebra/semigroup
+import data/option as option
+import data/time/zone as zone
+import effect/test (Case, Check, assert-eq)
+
+import index/words as words
+import index/words (Folding)
+import query/moment (Context)
+import query/parse as parse
+import query/token as token
+import query/tree as tree
+import shows
+import tests/runner
+
+export cases
+
+cases: [IO] List Case
+cases =
+  let
+    folding = words/load
+    context = Context { now = 1797210000, zone = zone/utc }
+    says text expected = assert-eq text expected (case parse/parse folding context text of
+      Ok found -> tree/written found.search
+      Err mistake -> option/from mistake.problem mistake.instead)
+    problem text expected = assert-eq text expected (case parse/parse folding context text of
+      Ok found -> tree/written found.search
+      Err mistake -> mistake.problem)
+    understood = map (\(text, expected) -> problem text expected)
+  in
+    [ checks "words and operators" (understood
+        [ ("budget report", "budget report")
+        , ("\"budget report\"", "\"budget report\"")
+        , ("“budget report”", "\"budget report\"")
+        , ("rep*", "rep*")
+        , ("from:alice OR from:bob after:2026-10-01", "(from:alice OR from:bob) after:2026-10-01")
+        , ("tea OR coffee AND milk OR water", "(tea OR coffee) (milk OR water)")
+        , ("(tea milk) OR coffee", "((tea milk) OR coffee)")
+        , ("(tea milk) (coffee (cake jam))", "tea milk coffee cake jam")
+        , ("-tea -(coffee milk) NOT water", "-tea -(coffee milk) -water")
+        , ("from:(alice OR bob)", "(from:alice OR from:bob)")
+        , ("-from:(alice bob) subject:(budget \"big plan\")", "-(from:alice from:bob) subject:budget subject:\"big plan\"")
+        , ("", "")
+        , ("*", "")
+        , ("tea & biscuits - now", "tea biscuits now")
+        , ("https://example.org/a?b=c", "\"https://example.org/a?b=c\"")
+        , ("10:30 re: note", "\"10:30\" re note")
+        , ("<a1.b2@example.org>", "id:a1.b2@example.org")
+        , ("co-design", "co-design")
+        , ("\"or\"", "\"or\"")
+        ])
+    , checks "fields" (understood
+        [ ("from:me to:alice@Example.ORG cc:@example.org with:\"Alice Baker\"", "from:me to:alice@example.org cc:@example.org with:\"Alice Baker\"")
+        , ("From:\"Alice Baker <alice@example.org>\"", "from:alice@example.org")
+        , ("subject:\"Re: budget: draft\"", "subject:\"Re: budget: draft\"")
+        , ("filename:plan* has:attachments", "filename:plan* has:attachment")
+        , ("is:starred is:unread is:answered -is:read", "is:flagged is:unread is:answered -is:read")
+        , ("in:inbox in:/work/INBOX/ in:\"Sent Items\" in:anywhere account:work", "in:inbox in:work/INBOX in:\"Sent Items\" in:anywhere account:work")
+        , ("after:2026/10/1 before:20261031", "after:2026-10-01 before:2026-10-31")
+        , ("after:today before:yesterday", "after:2026-12-14 before:2026-12-13")
+        , ("newer_than:7d older_than:1Y", "newer_than:7d older_than:1y")
+        , ("id:7kq2m rfc822msgid:<x@y> msgid:x@y thread:7kq2m", "id:7kq2m id:x@y id:x@y thread:7kq2m")
+        ])
+    , checks "what to write instead"
+        [ says "date:3w.." "newer_than:3w"
+        , says "date:2026-10-01.. budget" "after:2026-10-01 budget"
+        , says "date:2026-10-01..2026-10-31" "after:2026-10-01 before:2026-11-01"
+        , says "date:..2026-10-31" "before:2026-11-01"
+        , says "date:2w..1w" "newer_than:2w older_than:1w"
+        , says "date:2026-10" "after:2026-10-01 before:2026-11-01"
+        , says "date:2025..2026" "after:2025-01-01 before:2027-01-01"
+        , says "date:20261001..now" "after:2026-10-01"
+        , says "maildir:/work/INBOX flag:unread" "in:work/INBOX is:unread"
+        , says "maildir:/work/*" "account:work"
+        , says "\"maildir:/work/Sent Items\"" "in:\"work/Sent Items\""
+        , says "\"subject: plan\"" "\"subject: plan\""
+        , says "maildir:\"/work/Sent Items\"" "in:\"work/Sent Items\""
+        , says "subject:/budget.*2026/ from:bob" "subject:budget subject:2026 from:bob"
+        , says "subject:\"/budget|big plan/\"" "(subject:budget OR (subject:big subject:plan))"
+        , says "subject:/budget|big plan/ from:bob" "(subject:budget OR (subject:big subject:plan)) from:bob"
+        , says "f:alice and s:budget or t:bob" "from:alice subject:budget OR to:bob"
+        , says "not from:alice" "-from:alice"
+        , says "msgid:x@y or i:z@y" "msgid:x@y OR id:z@y"
+        , says "form:charles subjct:tea" "from:charles subject:tea"
+        , says "contact:alice flag:attach" "with:alice has:attachment"
+        , says "after:7d" "newer_than:7d"
+        , says "after:2026-10" "after:2026-10-01"
+        , says "newer_than:2026-10-01" "after:2026-10-01"
+        , says "newer_than:\"2 weeks\"" "newer_than:2w"
+        , says "note:this" "\"note:this\""
+        , says "bud*t" "bud*"
+        , says "*port" "port"
+        , says "filename:*.pdf" "filename:pdf"
+        , says "from:ali*" "from:ali"
+        , says "is:unreplied" "-is:answered"
+        , says "until:2026-10-31" "before:2026-11-01"
+        ]
+    , checks "mistakes"
+        [ problem "after:2026-13-01" "after:2026-13-01 isn't a date: write one such as after:2026-10-01"
+        , problem "newer_than:soon" "newer_than:soon isn't an age: write one such as newer_than:7d, with h, d, w, m or y"
+        , problem "is:happy" "is:happy isn't known: is: takes unread, read, flagged or answered"
+        , problem "from: alice" "from: needs a value right after the colon"
+        , problem "(tea OR coffee" "a bracket isn't closed"
+        , problem "tea)" "there's a closing bracket without an opening one"
+        , problem "OR tea" "OR has to stand between two things to search for"
+        , problem "tea OR OR milk" "OR has to stand between two things to search for"
+        , problem "tea OR" "OR has nothing after it"
+        , problem "\"tea" "there's no closing quote after \"tea"
+        , problem "subject:\"!\"" "there's no word to search for in \"!\""
+        , problem "form:charles" "form: isn't a search word. Did you mean from:? For the words themselves, put quotes around them"
+        ]
+    , checks "arguments of a command"
+        [ assert-eq "one" "from:alice budget" (token/joined ["from:alice budget"])
+        , assert-eq "several" "from:\"alice baker\" subject:(budget report) in:\"Sent Items\" tea OR \"x y\"" (token/joined ["from:alice baker", "subject:budget report", "in:Sent Items", "tea", "OR", "\"x y\""])
+        ]
+    , checks "which queries need brackets to be clear"
+        [ assert-eq "mixed" [True, True, False, False, False] (map (mixes folding context)
+            ["a OR b c", "(a OR b c) d", "a OR b", "a b", "(a OR b) c"])
+        ]
+    ]
+
+mixes: Folding -> Context -> String -> Bool
+mixes folding context text = case parse/parse folding context text of
+  Ok found -> found.mixes
+  Err _ -> False

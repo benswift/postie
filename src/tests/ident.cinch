@@ -1,0 +1,34 @@
+-- Message IDs as people write them.
+import data/list as list
+import data/nat as nat
+import data/option as option
+import data/string as string
+import effect/test (Case, assert-eq)
+
+import index/ident as ident
+import lists
+import shows
+import tests/runner
+
+export cases
+
+cases: [IO] List Case
+cases =
+  [ checks "hashes" [assert-eq "of 62 bits" 4272809654360108001 (ident/hash (string/to-bytes "a@example.org"))]
+  , checks "IDs"
+      [ assert-eq "the lowest and the highest" ["2a00000000000", "9szzzzzzzzzzz"] [ident/written 0, ident/written 4611686018427387903]
+      , assert-eq "every number gives its own ID" [] (list/filter (\number -> whole number /= Some (number, number)) numbers)
+      , assert-eq "a beginning" (Some (0, 1099511627775)) (ident/range "2A000")
+      , assert-eq "the end of what begins so" (Some (4611684918915760128, 4611686018427387903)) (ident/range "9szzz")
+      , assert-eq "what isn't one" [None, None, None, None, None] (map ident/range ["2a0", "2222", "alice", "2a00000000000a", "2a0u"])
+      ]
+  ]
+
+whole: I64 -> Option (I64, I64)
+whole number = ident/range (ident/written number)
+
+numbers: List I64
+numbers = map (\at -> bit-and-i64 (wrapping-mul-i64 (wrapping-add-i64 (list-number at) 1) 7046029254386353131) 4611686018427387903) (below 300)
+
+list-number: Nat -> I64
+list-number at = option/from 0 (nat/checked-to-i64 at)

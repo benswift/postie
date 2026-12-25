@@ -1,0 +1,314 @@
+-- The tree of parts of a raw message.
+--
+-- A part keeps offsets into the message and is decoded only when asked for, so an
+-- attachment costs one scan for the line that ends it. Nothing fails. A multipart
+-- that lacks its closing line ends where its parent does, and one with no usable
+-- boundary is read as plain text.
+import algebra/semigroup
+import data/bytes as bytes
+import data/bytes-builder (BytesBuilder)
+import data/list as list
+import data/machine
+import data/nat as nat
+import data/option as option
+import data/string as string
+import text/scan as scan
+
+import cursor
+import mail/charset as charset
+import mail/encoded as encoded
+import mail/header as header
+import mail/header (Header)
+import mail/transfer as transfer
+import mail/transfer (Encoding)
+
+export Part (..), read, contents, text, parameter, is-message, is-multipart
+
+data Part =
+  { headers: List Header
+  , media: String
+  -- ^ the type and subtype in lower case, as in `text/plain`
+  , parameters: List (String, String)
+  -- ^ of Content-Type
+  , attached: Bool
+  -- ^ whether Content-Disposition says `attachment`
+  , name: Option String
+  -- ^ the file name, from Content-Disposition or else Content-Type
+  , description: Option String
+  , content-id: Option String
+  , encoding: Encoding
+  , from: Nat
+  -- ^ where the headers start in the message
+  , start: Nat
+  -- ^ where the body starts
+  , end: Nat
+  , children: List Part
+  -- ^ the parts of a multipart, or the one message that a `message/rfc822` holds
+  }
+
+-- | Parts nested deeper than this aren't looked into.
+deepest: Nat
+deepest = 100
+
+-- | No real message has more parts than this, and the rest are left out.
+most-parts: Nat
+most-parts = 10000
+
+-- | The parts of a raw message.
+read: Bytes -> [IO] Part
+read source = do
+  (part, _, _) <- entity source 0 [] deepest "text/plain" most-parts
+  part
+
+-- | A line that ends a part: which of the enclosing boundaries it belongs to,
+-- counting from the innermost, and where the next line starts.
+data Delimiter = { at: Nat, level: Nat, closing: Bool, next: Nat }
+
+-- | Read the part that starts at an offset, inside multiparts with these
+-- boundaries, innermost first, looking at most `levels` deeper. Also give the line
+-- that ended it, if one did, and how many more parts there's room for.
+#[decreases(levels, 2, 0)]
+entity: Bytes -> Nat -> List Bytes -> Nat -> String -> Nat -> [IO] (Part, Option Delimiter, Nat)
+entity source from stops levels otherwise room = do
+  let
+    cut = header-end source from stops
+    limit = case cut of
+      None -> bytes/len source
+      Some line -> before-break source from line.at
+    (headers, after) = header-block source from limit
+    -- Some programs start the text of a part right after its boundary, and some messages
+    -- are nothing but text.
+    is-text = list/is-empty headers && cursor/byte-at source from /= 10 && cursor/byte-at source from /= 13
+    body = if is-text && (not (list/is-empty stops) || (after >= limit && unbroken source from limit)) then from else after
+  (kind, kind-parameters) <- structured "content-type" headers
+  (disposition, disposition-parameters) <- structured "content-disposition" headers
+  description <- decoded "content-description" headers
+  let
+    media = media-type otherwise kind
+    name = case nonempty "filename" disposition-parameters of
+      Some found -> Some found
+      None -> nonempty "name" kind-parameters
+    shell = Part
+      { headers, media, parameters = kind-parameters, attached = disposition == "attachment", name, description
+      , content-id = map bare (last-header "content-id" headers), encoding = encoding-of headers
+      , from, start = body, end = limit, children = [] }
+    boundary = if levels > 0 && scan/string-starts-with "multipart/" media
+      then nonempty "boundary" kind-parameters else None
+    left = nat/saturating-sub room 1
+  case cut of
+    -- The header block ran into a boundary, so there's no body.
+    Some line -> (childless shell, Some line, left)
+    None -> case boundary of
+      Some mark -> multipart source shell (string/to-bytes mark) stops levels left
+      None ->
+        if media == "message/rfc822" && levels > 0 && left > 0 && transfer/is-identity shell.encoding then do
+            (inner, ended, remaining) <- entity source body stops (levels - 1) "text/plain" left
+            ({ ..shell, end = inner.end, children = [inner] }, ended, remaining)
+          else
+            let ended = seek source body stops
+            in ({ ..childless shell, end = end-before source body ended }, ended, left)
+
+-- | The headers that start at an offset, and where the body starts.
+header-block: Bytes -> Nat -> Nat -> (List Header, Nat)
+header-block source from limit =
+  case header/read source (signed from) (signed limit) of
+    (headers, body) -> (headers, option/from limit (nat/checked-from-i64 body))
+
+signed: Nat -> I64
+signed at = option/from 0 (nat/checked-to-i64 at)
+
+-- | A multipart without parts holds text that would otherwise be lost, unless its
+-- type says something by itself.
+childless: Part -> Part
+childless part =
+  if is-multipart part.media && not (list/elem part.media ["multipart/signed", "multipart/encrypted"]) then
+    { ..part, media = "text/plain" }
+  else part
+
+-- | Whether a type is one that holds a whole message.
+is-message: String -> Bool
+is-message media = list/elem media ["message/rfc822", "message/global", "message/news"]
+
+is-multipart: String -> Bool
+is-multipart = scan/string-starts-with "multipart/"
+
+#[decreases(levels, 1, 0)]
+multipart: Bytes -> Part -> Bytes -> List Bytes -> Nat -> Nat -> [IO] (Part, Option Delimiter, Nat)
+multipart source shell mark stops levels room = do
+  let
+    all = mark : stops
+    first = seek source shell.start all
+    otherwise = if shell.media == "multipart/digest" then "message/rfc822" else "text/plain"
+  (children, ended, left) <- siblings source first all levels otherwise room most-parts []
+  let end = end-before source shell.start ended
+  if list/is-empty children then
+      (childless { ..shell, end }, ended, left)
+    else ({ ..shell, end, children }, ended, left)
+
+-- | Read the parts that follow each delimiter of the innermost boundary, at most
+-- `quota` of them.
+#[decreases(levels, 0, quota)]
+siblings: Bytes -> Option Delimiter -> List Bytes -> Nat -> String -> Nat -> Nat -> List Part
+  -> [IO] (List Part, Option Delimiter, Nat)
+siblings source found all levels otherwise room quota children = case found of
+  None -> (list/reverse children, None, room)
+  Some line ->
+    if line.level > 0 then
+      (list/reverse children, Some ({ ..line, level = nat/saturating-sub line.level 1 }), room)
+    else if line.closing || room == 0 || quota == 0 || levels == 0 then
+      (list/reverse children, seek source line.next (list/drop 1 all), room)
+    else do
+      (child, ended, left) <- entity source line.next all (levels - 1) otherwise room
+      siblings source ended all levels otherwise left (quota - 1) (child : children)
+
+-- | The delimiter line among a part's headers, if one comes before the empty line.
+#[decreases(bytes/len source - at)]
+header-end: Bytes -> Nat -> List Bytes -> Option Delimiter
+header-end source at stops =
+  if at < bytes/len source then
+      if list/is-empty stops then None
+      else case delimiter source at stops of
+        Some line -> Some line
+        None ->
+          let first = cursor/byte-at source at
+          in if first == 10 || (first == 13 && cursor/byte-at source (at + 1) == 10) then None
+            else
+              let newline = cursor/find 10 source at
+                  next = newline + 1
+              in if newline >= bytes/len source then None else header-end source next stops
+    else None
+
+-- | Whether no two newlines meet before `limit`. It looks no further, which would
+-- cost the rest of the message for every part.
+#[decreases(bytes/len source - at)]
+unbroken: Bytes -> Nat -> Nat -> Bool
+unbroken source at limit =
+  if at < bytes/len source then
+      if at >= limit then True
+      else if cursor/byte-at source at == 10 && cursor/byte-at source (at + 1) == 10 then False
+      else unbroken source (at + 1) limit
+    else True
+
+-- | The first delimiter line at or after an offset where a line starts.
+seek: Bytes -> Nat -> List Bytes -> Option Delimiter
+seek source from stops =
+  if list/is-empty stops then None
+  else case delimiter source from stops of
+    Some line -> Some line
+    None -> search source from stops (string/to-bytes "\n--")
+
+#[decreases(bytes/len source - from)]
+search: Bytes -> Nat -> List Bytes -> Bytes -> Option Delimiter
+search source from stops mark =
+  if from < bytes/len source then
+      let found = cursor/find-bytes mark source from
+          next = found + 1
+      in if found >= bytes/len source then None
+        else case delimiter source next stops of
+          Some line -> Some line
+          None -> search source next stops mark
+    else None
+
+-- | The delimiter that the line at an offset is, if it is one.
+delimiter: Bytes -> Nat -> List Bytes -> Option Delimiter
+delimiter source at stops =
+  if cursor/byte-at source at /= 45 || cursor/byte-at source (at + 1) /= 45 then None
+  else delimiter-of source at stops 0
+
+delimiter-of: Bytes -> Nat -> List Bytes -> Nat -> Option Delimiter
+delimiter-of source at stops level = case stops of
+  [] -> None
+  mark : rest ->
+    let
+      start = at + 2
+      stop = start + bytes/len mark
+    in if not (starts-at source start mark) then delimiter-of source at rest (level + 1)
+      else
+        let
+          closing = cursor/byte-at source stop == 45 && cursor/byte-at source (stop + 1) == 45
+          tail = cursor/run is-blank source (if closing then stop + 2 else stop)
+        in if tail >= bytes/len source then Some (Delimiter { at, level, closing, next = tail })
+          else if cursor/byte-at source tail == 10 then Some (Delimiter { at, level, closing, next = tail + 1 })
+          else delimiter-of source at rest (level + 1)
+
+starts-at: Bytes -> Nat -> Bytes -> Bool
+starts-at source at mark = bytes/match-range source (signed at) mark 0 (bytes/len-i64 mark)
+
+is-blank: I64 -> Bool
+is-blank byte = byte == 32 || byte == 9 || byte == 13
+
+-- | Where a part ends: before the line break that comes before its delimiter.
+end-before: Bytes -> Nat -> Option Delimiter -> Nat
+end-before source from ended = case ended of
+  None -> bytes/len source
+  Some line -> before-break source from line.at
+
+before-break: Bytes -> Nat -> Nat -> Nat
+before-break source from at =
+  let
+    newline = if at > from && cursor/byte-at source (nat/saturating-sub at 1) == 10
+      then nat/saturating-sub at 1 else at
+  in if newline > from && newline < at && cursor/byte-at source (nat/saturating-sub newline 1) == 13
+    then nat/saturating-sub newline 1 else newline
+
+-- Headers
+
+last-header: String -> List Header -> Option String
+last-header wanted headers = case list/reverse (header/find-all wanted headers) of
+  [] -> None
+  value : _ -> string/from-bytes value
+
+structured: String -> List Header -> [IO] (String, List (String, String))
+structured wanted headers = case list/reverse (header/find-all wanted headers) of
+  [] -> ("", [])
+  value : _ -> encoded/parameters value
+
+-- | A header as text, with its encoded words read.
+decoded: String -> List Header -> [IO] Option String
+decoded wanted headers = case header/find wanted headers of
+  None -> None
+  Some value -> do
+    found <- encoded/text value
+    Some found
+
+media-type: String -> String -> String
+media-type otherwise kind =
+  if kind == "" then otherwise else case scan/string-split-on "/" kind of
+    [major, minor] | major /= "" && minor /= "" -> kind
+    _ -> "application/octet-stream"
+
+parameter: String -> Part -> Option String
+parameter wanted part = nonempty wanted part.parameters
+
+nonempty: String -> List (String, String) -> Option String
+nonempty wanted pairs = case list/find (\pair -> fst-of pair == wanted) pairs of
+  Some (_, value) | value /= "" -> Some value
+  _ -> None
+
+fst-of: (String, String) -> String
+fst-of (name, _) = name
+
+-- | A Content-ID without its angle brackets.
+bare: String -> String
+bare written =
+  let
+    trimmed = scan/string-strip written
+    opened = if scan/string-starts-with "<" trimmed then scan/string-drop 1 trimmed else trimmed
+  in case scan/string-index-of ">" opened of
+    Some at -> scan/string-take at opened
+    None -> opened
+
+encoding-of: List Header -> Encoding
+encoding-of headers = transfer/named (option/from "" (last-header "content-transfer-encoding" headers))
+
+-- Contents
+
+-- | A part's body after its transfer encoding, in its own character set.
+contents: Bytes -> Part -> Bytes
+contents source part = transfer/decode part.encoding source part.start part.end
+
+-- | A part's body as text, with lines that end in a newline alone.
+text: Bytes -> Part -> [IO] String
+text source part = do
+  found <- charset/decode (option/from "" (parameter "charset" part)) (contents source part)
+  transfer/unix-lines found

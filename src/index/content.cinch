@@ -1,0 +1,145 @@
+-- What the index stores of a message's text: the words that the sender wrote, those of the
+-- signatures, and those that the message quotes, each cut into pieces.
+import algebra/semigroup
+import data/bytes as bytes
+import data/bytes-builder as builder
+import data/list as list
+import data/option as option
+import data/string as string
+import text/scan as scan
+
+import index/among as among
+import index/piece as piece
+import index/piece (Stretch)
+import index/words as words
+import index/words (Folding)
+import mail/line (Line)
+import mail/quote as quote
+import mail/quote (Passage, Nature, Written, Signature, Quote)
+
+export Content (..), Quotation (..), nothing, add, read, quotes, pieces, Rest (..), rest
+
+data Content =
+  { written: List Stretch
+  , signed: List Stretch
+  , quoted: List Quotation
+  }
+
+-- | A message that this one quotes, without those that are quoted in it.
+data Quotation =
+  { introduction: Bytes
+  -- ^ the words that say who wrote it and when
+  , text: List Stretch
+  }
+
+-- | What a message quotes, with who wrote it.
+quotes: Content -> List Stretch
+quotes content = list/concat-map (\one -> piece/whole one.introduction : one.text) content.quoted
+
+-- | The hashes of what the sender wrote.
+pieces: Content -> List I64
+pieces content = hashes content.written
+
+-- | What the index has of a message besides its sender's words: the signatures, and quotes
+-- of what it hasn't got from another message.
+data Rest =
+  { words: Bytes
+  , loose: List I64
+  -- ^ the hashes of those quotes. The words follow from these and the message itself
+  }
+
+-- | Find that, given what other messages say.
+rest: List Bytes -> Content -> Rest
+rest others content =
+  if list/is-empty content.quoted then Rest { words = builder/finish (piece/push-all content.signed (builder/new ())), loose = [] } else
+    let
+      quoted = hashes (list/concat-map (\one -> one.text) content.quoted)
+      is-elsewhere = among/among quoted others
+      is-own = among/held (pieces content)
+    in Rest
+      { words = builder/finish (piece/push-all (content.signed <> list/concat-map (left is-elsewhere is-own) content.quoted) (builder/new ()))
+      , loose = list/filter (\one -> not (is-elsewhere one)) quoted
+      }
+
+-- | What's left of a quote with some known pieces, after who wrote it. That can go too if
+-- another message has the whole quote, because it's likely the one that is quoted. If this
+-- message happens to say the same itself, that shows nothing.
+left: (I64 -> Bool) -> (I64 -> Bool) -> Quotation -> List Stretch
+left is-elsewhere is-own one =
+  if holds is-elsewhere one.text then []
+  else piece/whole one.introduction : list/filter-map (new (\each -> is-elsewhere each || is-own each)) one.text
+
+-- | Whether a text has pieces, and all of them pass a test.
+holds: (I64 -> Bool) -> List Stretch -> Bool
+holds test text = case hashes text of
+  [] -> False
+  all -> not (any (\one -> not (test one)) all)
+
+nothing: Content
+nothing = Content { written = [], signed = [], quoted = [] }
+
+-- | What a text says that isn't in what came before it. Mail often has the same text twice,
+-- as it is and as HTML.
+add: Folding -> Nature -> List Line -> Content -> Content
+add folding nature lines before =
+  let here = read folding nature lines
+  in if list/is-empty before.written && list/is-empty before.signed && list/is-empty before.quoted then here else
+    let
+      is-written = among/held (hashes (before.written <> before.signed))
+      is-quoted = among/held (hashes (list/concat-map (\one -> one.text) before.quoted))
+      is-there one = list/is-empty (hashes one.text) || holds is-quoted one.text
+      more = list/filter (\one -> not (is-there one && is-introduced before one)) here.quoted
+    in Content
+      { written = before.written <> list/filter-map (new is-written) here.written
+      , signed = before.signed <> list/filter-map (new is-written) here.signed
+      , quoted = before.quoted <> map (\one -> if is-there one then one else Quotation { introduction = one.introduction, text = list/filter-map (new is-quoted) one.text }) more
+      }
+
+-- | Whether the quotes that are there already are introduced with the same words.
+is-introduced: Content -> Quotation -> Bool
+is-introduced before one =
+  let known = list/concat-map (\other -> words-in other.introduction) before.quoted
+  in list/all (\word -> list/elem word known) (words-in one.introduction)
+  where
+    words-in introduction = scan/string-words (option/from "" (string/from-bytes introduction))
+
+new: (I64 -> Bool) -> Stretch -> Option Stretch
+new is-known stretch =
+  let left = piece/unseen is-known stretch
+  in if list/is-empty left.pieces then None else Some left
+
+hashes: List Stretch -> List I64
+hashes stretches = list/concat-map (\one -> map (\each -> each.hash) one.pieces) stretches
+
+read: Folding -> Nature -> List Line -> Content
+read folding nature lines =
+  let passages = quote/passages nature lines
+  in Content
+    { written = list/filter-map (\one -> case one of
+        Written lines -> stretch folding lines
+        _ -> None) passages
+    , signed = list/filter-map (\one -> case one of
+        Signature lines -> stretch folding lines
+        _ -> None) passages
+    , quoted = list/concat-map (quotations folding) passages
+    }
+
+stretch: Folding -> List Line -> Option Stretch
+stretch folding lines =
+  let found = words-of folding lines
+  in if bytes/len found == 0 then None else Some (piece/whole found)
+
+words-of: Folding -> List Line -> Bytes
+words-of folding lines =
+  builder/finish (words/push-words folding (string/to-bytes (string/join (map (\one -> one.text) lines) "\n")) (builder/new ()))
+
+quotations: Folding -> Passage -> List Quotation
+quotations folding passage = case passage of
+  Written _ -> []
+  Signature _ -> []
+  Quote introduction inside ->
+    let text = list/filter-map (\one -> case one of
+          Written lines -> stretch folding lines
+          Signature lines -> stretch folding lines
+          Quote _ _ -> None) inside
+    in Quotation { introduction = words-of folding introduction, text } : list/concat-map (quotations folding) inside

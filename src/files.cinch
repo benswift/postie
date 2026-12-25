@@ -1,0 +1,269 @@
+-- Files and folders, where the library's `effect/fs` stops: listings with sizes and
+-- times, changes to folders, and the system's own words for what went wrong.
+import data/bytes as bytes
+import data/bytes/utf8 as utf8
+import data/list as list
+import data/nat as nat
+import data/option as option
+import data/path as path
+import data/result (map-err)
+import data/string as string
+import effect/env as env
+import effect/file as file
+import effect/fs as fs
+import text/scan as scan
+
+import buffer
+import cursor
+
+export Kind (..), Details (..), Entry (..), details, entries, names, head, alone, read, create
+export expanded, whole, private, make-folders, remove, rename
+
+data Kind
+  | Regular
+  | Folder
+  | Other
+  | Unnamed
+  -- ^ something in a folder whose name isn't text, so it can't be opened
+
+data Details =
+  { kind: Kind
+  , size: I64
+  , changed: I64
+  -- ^ when the file, its name or its permissions last changed, in nanoseconds since 1970
+  , written: I64
+  -- ^ when its content last changed, or so whoever changed it says
+  }
+
+data Entry = { name: String, details: Details }
+
+foreign import ccall "postie_details" details-raw: I64 -> I64 -> [IO] I32
+foreign import ccall "postie_next_entry" next-entry-raw: I64 -> I64 -> I64 -> [IO] I64
+foreign import ccall "postie_reason" reason-raw: [IO] I64
+foreign import ccall "opendir" open-raw: I64 -> [IO] I64
+foreign import ccall "closedir" close-raw: I64 -> [IO] I32
+foreign import ccall "mkdir" mkdir-raw: I64 -> I32 -> [IO] I32
+foreign import ccall "unlink" unlink-raw: I64 -> [IO] I32
+foreign import ccall "rename" rename-raw: I64 -> I64 -> [IO] I32
+foreign import ccall "postie_names" names-raw: I64 -> I64 -> I64 -> [IO] I64
+foreign import ccall "postie_head" head-raw: I64 -> I64 -> I64 -> [IO] I64
+foreign import ccall "postie_lock" lock-raw: I64 -> I32 -> [IO] I32
+foreign import ccall "postie_unlock" unlock-raw: I32 -> [IO] Unit
+
+-- | What a path leads to, if anything, or why there's no telling.
+details: String -> [IO] Result String (Option Details)
+details path = do
+  let
+    name = c-string path
+    slot = bytes/new 32
+  code <- hold name (hold slot (details-raw (bytes-data name) (bytes-data slot)))
+  if code == 1 then Ok None else do
+    _ <-? succeeded code
+    Ok (Some (details-in slot))
+
+-- | What the C library's functions mean by the number they return.
+succeeded: I32 -> [IO] Result String Unit
+succeeded code = if code == 0 then Ok () else do
+  why <- reason
+  Err why
+
+-- | The four numbers that C stored.
+details-in: { slot: Bytes | bytes/len slot == 32 } -> Details
+details-in slot =
+  Details
+    { kind = kind-of (wrapping-u64-to-i64 (bytes/load-le64 slot 0))
+    , size = wrapping-u64-to-i64 (bytes/load-le64 slot 8)
+    , changed = wrapping-u64-to-i64 (bytes/load-le64 slot 16)
+    , written = wrapping-u64-to-i64 (bytes/load-le64 slot 24)
+    }
+
+#[inline(never)]
+kind-of: I64 -> Kind
+kind-of code = if code == 1 then Regular else if code == 2 then Folder else Other
+
+reason: [IO] String
+reason = do
+  address <- reason-raw
+  text-from address
+
+-- | What a folder holds, in no particular order, or why it can't be read to its end. A
+-- name that isn't valid UTF-8 is left out.
+entries: String -> [IO] Result String (List Entry)
+entries path = do
+  let name = c-string path
+  folder <- hold name (open-raw (bytes-data name))
+  if folder == 0 then do
+      why <- reason
+      Err why
+    else do
+      found <- read-entries folder (bytes/new 1024) (bytes/new 32) []
+      _ <- close-raw folder
+      found
+
+#[diverges]
+read-entries: I64 -> Bytes -> { slot: Bytes | bytes/len slot == 32 } -> List Entry -> [IO] Result String (List Entry)
+read-entries folder name slot found = do
+  size <- hold name (hold slot (next-entry-raw folder (bytes-data name) (bytes-data slot)))
+  if size == 0 then Ok found
+    else if size < 0 then do
+      why <- reason
+      Err why
+    else case string/from-bytes-range name 0 (option/from 0 (nat/checked-from-i64 size)) of
+      None ->
+        let
+          written = cursor/slice name 0 (option/from 0 (nat/checked-from-i64 size))
+          shown = option/from "" (string/from-bytes (utf8/replace-invalid written))
+        in read-entries folder name slot (Entry { name = shown, details = { ..details-in slot, kind = Unnamed } } : found)
+      Some text -> read-entries folder name slot (Entry { name = text, details = details-in slot } : found)
+
+-- | Up to so many bytes from the start of a file, or none if it can't be read.
+head: Nat -> String -> [IO] Bytes
+head size path = do
+  let
+    name = c-string path
+    slot = bytes/new size
+  length <- hold name (hold slot (head-raw (bytes-data name) (bytes-data slot) (bytes/len-i64 slot)))
+  cursor/slice slot 0 (option/from 0 (nat/checked-from-i64 length))
+
+-- | The names of the files in a folder as C has them, with a zero byte after each. Hidden
+-- files are left out. This is much faster than `entries`, which looks at every file.
+names: String -> [IO] Result String (List Bytes)
+names path = do
+  let name = c-string path
+  folder <- hold name (open-raw (bytes-data name))
+  if folder == 0 then do
+      why <- reason
+      Err why
+    else do
+      found <- read-names folder []
+      _ <- close-raw folder
+      found
+
+#[diverges]
+read-names: I64 -> List Bytes -> [IO] Result String (List Bytes)
+read-names folder found = do
+  let slot = bytes/new 262144
+  size <- hold slot (names-raw folder (bytes-data slot) (bytes/len-i64 slot))
+  if size == 0 then Ok found
+    else if size < 0 then do
+      why <- reason
+      Err why
+    else read-names folder (cursor/slice slot 0 (option/from 0 (nat/checked-from-i64 size)) : found)
+
+-- | Do something while no other process does the same, going by the lock on a file. If one
+-- does already, this waits for it, or does nothing.
+alone: forall a. (waits: Bool) -> String -> (Unit -> [IO] a) -> [IO] Result String (Option a)
+alone waits path act = do
+  let name = c-string path
+  held <- hold name (lock-raw (bytes-data name) (if waits then 1 else 0))
+  if held == -2 then Ok None
+    else if held < 0 then do
+      why <- reason
+      Err why
+    else do
+      outcome <- act ()
+      unlock-raw held
+      Ok (Some outcome)
+
+-- | All that a file holds.
+read: String -> [IO] Result String Bytes
+read name = do
+  contents <- fs/read (path/from-string name)
+  map-err explained contents
+
+-- | Make a file that only its owner can read. If something has its name already, nothing
+-- happens and the answer is no.
+create: String -> Bytes -> [IO] Result String Bool
+create name contents = do
+  opened <- file/open-flags (path/from-string name) (bit-or-i64 (bit-or-i64 file/open-flag-write file/open-flag-create) file/open-flag-excl) 384
+  case opened of
+    Err fs/AlreadyExists -> Ok False
+    Err failure -> Err (explained failure)
+    Ok target -> do
+      _ <-? closing target contents
+      Ok True
+
+-- | Write all of something to an open file, and close that.
+closing: file/File -> Bytes -> [IO] Result String Unit
+closing target contents = do
+  written <- file/write target contents
+  closed <- file/close target
+  size <-? map-err explained written
+  _ <-? map-err explained closed
+  if wrapping-u64-to-i64 size == bytes/len-i64 contents then Ok () else Err "the disk is full"
+
+-- | A path with the home folder in place of a `~` at its start, for the likes of
+-- `--maildir=~/Mail`, which shells leave alone.
+expanded: String -> [IO] String
+expanded given = if given /= "~" && not (scan/string-starts-with "~/" given) then given else do
+  home <- env/lookup "HOME"
+  case home of
+    Ok (Some folder) -> string/concat folder (scan/string-drop 1 given)
+    _ -> given
+
+-- | A path from the top of the file system, without any `~`, `.` or `..`.
+whole: String -> [IO] Result String String
+whole given = do
+  name <- expanded given
+  if scan/string-starts-with "/" name then Ok (tidy name) else do
+    here <- file/fs-getwd
+    map-err explained (map (\start -> tidy (string/concat-all [path/to-string start, "/", name])) here)
+
+tidy: String -> String
+tidy given = path/to-string (path/normalize (path/from-string given))
+
+explained: fs/Error -> String
+explained failure = case failure of
+  fs/NotFound -> "No such file or directory"
+  fs/PermissionDenied -> "Permission denied"
+  fs/AlreadyExists -> "File exists"
+  fs/NotADirectory -> "Not a directory"
+  fs/IsADirectory -> "Is a directory"
+  fs/InvalidName -> "Invalid argument"
+  fs/IoError -> "Input/output error"
+
+-- | Permissions that let nobody but the owner use a folder.
+private: I32
+private = 448
+
+-- | Make a folder with some permissions, inside one that exists.
+make-folder: I32 -> String -> [IO] Result String Unit
+make-folder mode path = do
+  let name = c-string path
+  code <- hold name (mkdir-raw (bytes-data name) mode)
+  succeeded code
+
+-- | Make a folder and those around it, where they don't exist. Another program may make them
+-- at the same time.
+make-folders: I32 -> String -> [IO] Result String Unit
+make-folders mode path = make-through mode path (list/filter (\name -> name /= "") (scan/string-split-on "/" path)) ""
+
+make-through: I32 -> String -> List String -> String -> [IO] Result String Unit
+make-through mode path names made = case names of
+  [] -> Ok ()
+  name : rest -> do
+    let next = string/concat-all [if made == "" && not (scan/string-starts-with "/" path) then "" else string/concat made "/", name]
+    made-here <- make-folder mode next
+    there <-? details next
+    _ <-? (case there of
+      None -> made-here
+      Some found -> case found.kind of
+        Folder -> Ok ()
+        _ -> Err "Not a directory")
+    make-through mode path rest next
+
+-- | Remove a file or a link.
+remove: String -> [IO] Result String Unit
+remove path = do
+  let name = c-string path
+  code <- hold name (unlink-raw (bytes-data name))
+  succeeded code
+
+-- | Give a file another name, in place of any that has it.
+rename: String -> String -> [IO] Result String Unit
+rename old new = do
+  let
+    from = c-string old
+    to = c-string new
+  code <- hold from (hold to (rename-raw (bytes-data from) (bytes-data to)))
+  succeeded code

@@ -1,0 +1,135 @@
+-- Pages as lines of text.
+import algebra/semigroup
+import data/list as list
+import data/string as string
+import effect/test (Case, Check, assert-eq)
+import effect/test as test
+import text/show
+
+import lists
+import mail/html as html
+import mail/line (Line, Unmarked, Introduction, Headers, Signed)
+import shows
+import tests/runner
+
+export cases
+
+cases: [IO] List Case
+cases =
+  [ checks "the text of a page" (map same pages)
+  , checks "how a page is laid out" (map same layouts)
+  , checks "what mail programs mark" (map same marks)
+  , checks "links" (map same links)
+  , checks "pages that break the rules" (map same broken)
+  , checks "huge pages" huge
+  ]
+
+same: (String, List String) -> Check
+same (page, expected) = assert-eq page expected (shown page)
+
+-- | Each line after its quotes and its mark.
+shown: String -> List String
+shown page = map written (html/read page)
+
+written: Line -> String
+written line =
+  string/concat-all
+    [ line.quotes
+    , case line.mark of
+        Unmarked -> ""
+        Introduction -> "i "
+        Headers -> "h "
+        Signed -> "s "
+    , line.text
+    ]
+
+pages: List (String, List String)
+pages =
+  [ ("<p>par<b>agr</b>aph</p>", ["paragraph"])
+  , ("a1<br>a2<div>a3</div>a4<p>a5</p>a6", ["a1", "a2", "a3", "a4", "", "a5", "a6"])
+  , ("caf&eacute; &amp; na&#239;ve &#x263a; a&ampb &copy 2026", ["café & naïve ☺ a&b © 2026"])
+  , ("don&#146;t &#x96; &#8217; a&#0;b", ["don’t – ’ a\u{FFFD}b"])
+  , ("AT&T &zzz; &; &# &#x;", ["AT&T &zzz; &; &# &#x;"])
+  , ("<title>tt</title><script>if (a < b) '</p>'</script><STYLE>.c{}</Style>x", ["x"])
+  , ("a<!-- <p>hidden</p> -->b<!DOCTYPE html><?pi?><![if x]>c", ["abc"])
+  , ("1 < 2 > 0 <3", ["1 < 2 > 0 <3"])
+  , ("a &copy; b©c ©", ["a © b©c ©"])
+  , ("", [])
+  , (" \n ", [])
+  ]
+
+layouts: List (String, List String)
+layouts =
+  [ ("<p>One  two\n three</p>\n<p>four<br>five<br><br><br>six</p>", ["One two three", "", "four", "five", "", "six"])
+  , ("<body><h1>Head</h1><div>a</div><div>b</div></body>", ["Head", "", "a", "b"])
+  , ("x <b>bo</b><i>ld</i> y&nbsp;&nbsp;z", ["x bold y z"])
+  , ("<div>a</div><div><br></div><div>b<br></div><div>c</div>", ["a", "", "b", "c"])
+  , ("<p class=MsoNormal>a</p><p class=MsoNormal>b</p><p class=\"MsoNormal\">&nbsp;</p><p class=MsoNormal>&nbsp;c</p>", ["a", "b", "", "c"])
+  , ("<ul><li>one<li><p>two</p><ol><li>in</li><li>on<br>it</li></ol></li></ul>after", ["- one", "- two", "  1. in", "  2. on", "    it", "", "after"])
+  , ("<table><tr><td>a</td> <td>b</td></tr><tr><th>c</th><th>d</th></tr></table>", ["a  b", "c  d"])
+  , ("x<pre>  two\n    four\n\n\nsix</pre>y", ["x", "", "  two", "    four", "", "six", "", "y"])
+  , ("a<hr>b", ["a", "--------", "b"])
+  , ("<img src=a alt='A chart'> <img src=b alt=''><img src=c><img alt='Text\nDescription automatically generated'>", ["[A chart]"])
+  ]
+
+marks: List (String, List String)
+marks =
+  [ ("a<blockquote>b<blockquote type=cite>c</blockquote>d</blockquote>e", ["a", "|", "|b", "|>", "|>c", "|", "|d", "", "e"])
+  , ( "<div dir=ltr>Yes</div><br><div class=\"gmail_quote gmail_quote_container\"><div dir=ltr class=gmail_attr>On Monday Zoe wrote:<br></div><blockquote class=gmail_quote style=\"margin:0\"><div>No?</div></blockquote></div>"
+    , ["Yes", "", "i On Monday Zoe wrote:", ">", ">No?"] )
+  , ( "<div>Yes</div><div id=\"x_Signature\"><div><p>Sam</p></div>Baker</div><hr><div id=x_x_divRplyFwdMsg dir=ltr><b>From:</b> Zoe<br><b>Sent:</b> Monday</div>No?"
+    , ["Yes", "", "s Sam", "s Baker", "--------", "h From: Zoe", "h Sent: Monday", "No?"] )
+  , ("<div class=yahoo_quoted><div>On Monday</div>a</div>b", [">On Monday", ">a", "b"])
+  , ("<div class=gmail_signature><blockquote>a</div>b", ["|a", "b"])
+  ]
+
+links: List (String, List String)
+links =
+  [ ("see <a href=\"http://h.example/x?a=1&amp;b=2\">here</a>, <a href=http://h.example/y>there</a>.", ["see here <http://h.example/x?a=1&b=2>, there <http://h.example/y>."])
+  , ("<a href=#top>top</a> <a href='http://h.example/'><img src=a> </a><a href=\"javascript:x\"></a>", ["top"])
+  , ("<a href=u><img alt=Map></a>", ["[Map] <u>"])
+  , ("<a href=u>a<a href=v>b", ["a <u>b <v>"])
+  -- What the text says already
+  , ("<a href='https://www.h.example/a/'>H.example/a</a> <a href=\"mailto:a@h.example\">a@h.example</a> <a href=tel:123>call</a>", ["H.example/a a@h.example call"])
+  , ("<a href='mailto:a@h.example'>Ann</a> <a href='mailto: b@h.example'>b@h.example</a>", ["Ann <a@h.example> b@h.example"])
+  , ( "<a href='https://a.safelinks.protection.outlook.com/?url=https%3A%2F%2Fh.example%2Fa&amp;data=1'>https://h.example/a</a> or https://a.safelinks.protection.outlook.com/?url=https%3A%2F%2Fh.example%2Fb&amp;data=1"
+    , ["https://h.example/a or https://h.example/b"] )
+  , ("<a href=' http://h.example/a\n b c '>x<br>y</a>", ["x", "y <http://h.example/a%20b%20c>"])
+  ]
+
+broken: List (String, List String)
+broken =
+  [ ("<div><p><b>a<i>b", ["ab"])
+  , ("a<!-- b <p>c", ["a"])
+  , ("a <p class=x", ["a"])
+  , ("<a href=\"x>y</a> z", ["y <x> z"])
+  , ("a<script>b", ["a"])
+  , ("</ul></blockquote></a></pre></div>a", ["a"])
+  , ("a &", ["a &"])
+  , ("<div class=gmail_attr>a<blockquote>b</div>c", ["i a", "|", "|b", "c"])
+  ]
+
+-- | Pages that would overflow the stack or take quadratic time if something kept a
+-- tree or scanned again.
+huge: List Check
+huge =
+  [ whole "nested divisions" (repeated 100000 "<div>" <> "x") ["x"]
+  , whole "open and closed" (repeated 100000 "<b>" <> "x" <> repeated 100000 "</b>") ["x"]
+  , size "nested quotes" (repeated 100000 "<blockquote>x") 30000000
+  , size "nested lists" (repeated 100000 "<ul><li>x") 3000000
+  , whole "many attributes" ("<p " <> repeated 100000 "a=1 " <> ">x") ["x"]
+  , whole "many quotes left open" (repeated 100000 "<a x='" <> ">x") ["x"]
+  , size "many links" (repeated 50000 "<a href=u>x</a> ") 600000
+  , size "many references" (repeated 300000 "&amp;") 300001
+  , size "many angles" (repeated 300000 "<") 300001
+  , size "references between letters" (repeated 200000 "a&amp;") 400001
+  , size "tags between letters" (repeated 200000 "a<span>") 200001
+  , size "quotes closed too often" (repeated 100000 "<div>" <> repeated 100000 "</blockquote>") 1
+  ]
+  where
+    whole name page expected = assert-eq name expected (shown page)
+    size name page most =
+      test/assert name (string/byte-length (string/concat-all (list/concat-map (\line -> [line.quotes, line.text]) (html/read page))) < most)
+
+repeated: Nat -> String -> String
+repeated count part = string/concat-all (list/replicate count part)

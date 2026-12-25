@@ -1,0 +1,316 @@
+-- Invitations: what a calendar file says of a meeting.
+--
+-- A meeting's time is local to a zone that the file describes, so nothing here depends on
+-- the system's own table of zones unless the file names a zone without describing it.
+import algebra/semigroup
+import data/list as list
+import data/nat as nat
+import data/option as option
+import data/string as string
+import data/time/date as date
+import data/time/weekday (Weekday, Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday)
+import data/time/offset as offset
+import data/time/zone as zone
+import effect/time/zone (tzdb-lookup, tzdb-system)
+import text/scan as scan
+
+import lists
+import strings
+
+export Meeting (..), Method (..), When (..), Guest (..), Answer (..), read
+
+data Meeting =
+  { method: Method
+  , title: String
+  , start: When
+  , end: Option When
+  , repeats: Option String
+  -- ^ how, as in `weekly until 3 Dec 2026`
+  , place: String
+  , organiser: Option Guest
+  , guests: List Guest
+  }
+
+data Method
+  | Request
+  | Cancel
+  | Reply
+  deriving (Eq, Show)
+
+data When
+  | Moment I64
+  -- ^ seconds since 1970
+  | Local I64
+  -- ^ the same by a clock wherever the reader is
+  | Day I64
+  -- ^ days since 1970
+  deriving (Eq, Show)
+
+data Guest = { name: String, address: String, answer: Answer }
+  deriving (Eq, Show)
+
+data Answer
+  | Unanswered
+  | Accepted
+  | Declined
+  | Tentative
+  deriving (Eq, Show)
+
+-- | A line: a name, its parameters, and a value.
+data Property = { name: String, parameters: List (String, String), value: String }
+
+-- | The first meeting in a file.
+read: String -> [IO] Option Meeting
+read written = do
+  let
+    properties = list/filter-map property (unfolded (scan/string-split-on "\n" (strings/replace "\r" "" written)))
+    event = between "VEVENT" properties
+    zones = list/concat-map described (every-between "VTIMEZONE" properties)
+  if list/is-empty event then None else do
+    starts <- when zones "DTSTART" event
+    ends <- when zones "DTEND" event
+    case starts of
+      None -> None
+      Some start -> Some (Meeting
+        { method = case option/maybe "" scan/string-upcase-ascii (value "METHOD" properties) of
+            "CANCEL" -> Cancel
+            "REPLY" -> Reply
+            _ -> Request
+        , title = plain (option/from "" (value "SUMMARY" event))
+        , start
+        , end = option/or-else ends (after start (value "DURATION" event))
+        , repeats = option/maybe None repetition (value "RRULE" event)
+        , place = plain (option/from "" (value "LOCATION" event))
+        , organiser = map guest (list/find (\one -> one.name == "ORGANIZER") event)
+        , guests = map guest (list/filter (\one -> one.name == "ATTENDEE" && not (is-room one)) event)
+        })
+
+-- Lines
+
+-- | Join each line with those after it that start with a space or a tab.
+unfolded: List String -> List String
+unfolded lines = list/reverse (list/foldl (\before line -> case before of
+  last : rest | string/has-prefix " " line || string/has-prefix "\t" line -> string/concat last (string/slice-bytes line 1 (string/byte-length line)) : rest
+  _ -> line : before) [] lines)
+
+property: String -> Option Property
+property line = case strings/cut-unquoted 58 line of
+  None -> None
+  Some (front, value) -> case strings/split-unquoted 59 front of
+    [] -> None
+    name : parameters -> Some (Property
+      { name = scan/string-upcase-ascii name
+      , parameters = list/filter-map (\one -> map (\(key, said) -> (scan/string-upcase-ascii key, strings/replace "\"" "" said)) (strings/cut "=" one)) parameters
+      , value
+      })
+
+-- | The properties of the first component with a name.
+between: String -> List Property -> List Property
+between name properties = option/from [] (list/head (every-between name properties))
+
+every-between: String -> List Property -> List (List Property)
+every-between name properties = gathered name properties None []
+
+gathered: String -> List Property -> Option (List Property) -> List (List Property) -> List (List Property)
+gathered name properties open found = case properties of
+  [] -> list/reverse found
+  one : rest ->
+    let
+      begins = one.name == "BEGIN" && scan/string-upcase-ascii one.value == name
+      ends = one.name == "END" && scan/string-upcase-ascii one.value == name
+    in case open of
+      None -> gathered name rest (if begins then Some [] else None) found
+      Some inside ->
+        if ends then gathered name rest None (list/reverse inside : found)
+        else gathered name rest (Some (one : inside)) found
+
+value: String -> List Property -> Option String
+value name properties = map (\one -> one.value) (list/find (\one -> one.name == name) properties)
+
+-- | A text without its escapes, on one line.
+plain: String -> String
+plain written =
+  let undone = list/foldl (\text (escape, letter) -> strings/replace escape letter text) written [("\\n", " "), ("\\N", " "), ("\\,", ","), ("\\;", ";"), ("\\\\", "\\")]
+  in string/join (scan/string-words undone) " "
+
+-- People
+
+guest: Property -> Guest
+guest one =
+  let
+    bare = option/from one.value (option/or-else (strings/after "mailto:" one.value) (strings/after "MAILTO:" one.value))
+    address = scan/string-strip bare
+  in Guest
+    { name = option/from "" (list/lookup "CN" one.parameters), address
+    , answer = case option/maybe "" scan/string-upcase-ascii (list/lookup "PARTSTAT" one.parameters) of
+        "ACCEPTED" -> Accepted
+        "DECLINED" -> Declined
+        "TENTATIVE" -> Tentative
+        _ -> Unanswered
+    }
+
+is-room: Property -> Bool
+is-room one = case list/lookup "CUTYPE" one.parameters of
+  Some kind -> list/elem (scan/string-upcase-ascii kind) ["ROOM", "RESOURCE"]
+  None -> False
+
+-- Times
+
+-- | A time by a clock: days since 1970, and seconds into the day.
+data Clock = { day: I64, second: I64 }
+
+total: Clock -> I64
+total clock = wrapping-add-i64 (wrapping-mul-i64 clock.day 86400) clock.second
+
+-- | The date in `20261001T110000Z`, and the time if it has one.
+clock: String -> Option (Clock, Bool)
+clock written = do
+  year <-? strings/number (string/slice written 0 4)
+  month <-? strings/number (string/slice written 4 6)
+  day <-? strings/number (string/slice written 6 8)
+  found <-? date/date year month day
+  let
+    days = date/to-epoch-days found
+    timed = string/byte-length written >= 15 && string/slice written 8 9 == "T"
+  if not timed then Some (Clock { day = days, second = 0 }, False) else do
+    hour <-? strings/number (string/slice written 9 11)
+    minute <-? strings/number (string/slice written 11 13)
+    second <-? strings/number (string/slice written 13 15)
+    Some (Clock { day = days, second = wrapping-add-i64 (wrapping-mul-i64 (wrapping-add-i64 (wrapping-mul-i64 hour 60) minute) 60) second }, True)
+
+when: List Zone-rule -> String -> List Property -> [IO] Option When
+when zones name properties = case list/find (\one -> one.name == name) properties of
+  None -> None
+  Some found -> case clock (scan/string-strip found.value) of
+    None -> None
+    Some (at, False) -> Some (Day at.day)
+    Some (at, True) ->
+      if scan/string-ends-with "Z" (scan/string-strip found.value) then Some (Moment (total at))
+      else case list/lookup "TZID" found.parameters of
+        None -> Some (Local (total at))
+        Some zone-name -> case list/filter (\rule -> rule.zone == zone-name) zones of
+          [] -> elsewhere zone-name at
+          rules -> Some (Moment (wrapping-sub-i64 (total at) (offset-in rules at)))
+
+-- | A time in a zone that the file doesn't describe.
+elsewhere: String -> Clock -> [IO] Option When
+elsewhere name at = do
+  found <- tzdb-lookup tzdb-system name
+  case found of
+    Err _ -> Some (Local (total at))
+    Ok known ->
+      let
+        ahead seconds = offset/to-seconds (zone/offset-info-offset (zone/info-at-unix-seconds known seconds))
+        guess = wrapping-sub-i64 (total at) (ahead (total at))
+      in Some (Moment (wrapping-sub-i64 (total at) (ahead guess)))
+
+after: When -> Option String -> Option When
+after start written = case (start, written) of
+  (Moment at, Some text) -> map (\size -> Moment (wrapping-add-i64 at size)) (duration text)
+  (Local at, Some text) -> map (\size -> Local (wrapping-add-i64 at size)) (duration text)
+  _ -> None
+
+-- | The seconds in `PT1H30M` or `P1D`.
+duration: String -> Option I64
+duration written = case list/foldl counted (0, "") (string/unpack written) of
+  (found, _) -> if found > 0 then Some found else None
+
+-- | Take in a letter, given the seconds so far and the digits before it.
+counted: (I64, String) -> Char -> (I64, String)
+counted (seconds, digits) letter =
+  if letter >= '0' && letter <= '9' then (seconds, string/concat digits (string/pack [letter])) else
+    let size = option/from 0 (list/lookup letter [('W', 604800), ('D', 86400), ('H', 3600), ('M', 60), ('S', 1)])
+    in (wrapping-add-i64 seconds (wrapping-mul-i64 size (option/from 0 (strings/number digits))), "")
+
+-- Zones
+
+-- | When a zone's clocks change to an offset: at a time of day on a weekday of a month
+-- each year, or once.
+data Zone-rule = { zone: String, offset: I64, start: Clock, month: I64, week: I64, weekday: Option Weekday }
+
+described: List Property -> List Zone-rule
+described properties =
+  let name = option/from "" (value "TZID" properties)
+  in list/filter-map (rule name) (every-between "STANDARD" properties <> every-between "DAYLIGHT" properties)
+
+rule: String -> List Property -> Option Zone-rule
+rule zone properties = do
+  offset <-? option/maybe None seconds-ahead (value "TZOFFSETTO" properties)
+  (start, _) <-? option/maybe None clock (value "DTSTART" properties)
+  let
+    fields = parts (option/from "" (value "RRULE" properties))
+    month = option/from 0 (option/maybe None strings/number (list/lookup "BYMONTH" fields))
+    (week, day) = option/maybe (0, None) weekday-in (list/lookup "BYDAY" fields)
+  Some (Zone-rule { zone, offset, start, month, week, weekday = day })
+
+-- | The fields of `FREQ=YEARLY;BYDAY=1SU;BYMONTH=10`.
+parts: String -> List (String, String)
+parts written = list/filter-map (strings/cut "=") (scan/string-split-on ";" written)
+
+-- | The week and the day in `1SU` or `-1SU`.
+weekday-in: String -> (I64, Option Weekday)
+weekday-in written =
+  let
+    size = string/length written
+    count = string/slice written 0 (nat/saturating-sub size 2)
+    digits = option/from count (strings/after "-" (option/from count (strings/after "+" count)))
+    number = option/from 0 (strings/number digits)
+  in (if string/has-prefix "-" count then wrapping-sub-i64 0 number else number, list/lookup (string/slice written (nat/saturating-sub size 2) size) weekdays)
+
+weekdays: List (String, Weekday)
+weekdays = [("MO", Monday), ("TU", Tuesday), ("WE", Wednesday), ("TH", Thursday), ("FR", Friday), ("SA", Saturday), ("SU", Sunday)]
+
+-- | The seconds in `+1100` or `-0330`.
+seconds-ahead: String -> Option I64
+seconds-ahead written = do
+  hours <-? strings/number (string/slice written 1 3)
+  minutes <-? strings/number (string/slice written 3 5)
+  let size = wrapping-add-i64 (wrapping-mul-i64 hours 3600) (wrapping-mul-i64 minutes 60)
+  Some (if string/has-prefix "-" written then wrapping-sub-i64 0 size else size)
+
+-- | The offset by a zone's clocks: that of the last change in the same year, or else of the
+-- last one in the year before.
+offset-in: List Zone-rule -> Clock -> I64
+offset-in rules at =
+  let
+    year = option/maybe 1970 date/year (date/from-epoch-days at.day)
+    changes = list/sort-by (\(one, _) (other, _) -> order one other) (map (\one -> (change one year, one.offset)) rules)
+  in case list/last (list/filter (\(time, _) -> time <= total at) changes) of
+    Some (_, offset) -> offset
+    None -> option/maybe 0 (\(_, offset) -> offset) (list/last changes)
+
+-- | When a rule takes effect in a year.
+change: Zone-rule -> I64 -> I64
+change one year = option/from (total one.start) (do
+  first <-? date/date year one.month 1
+  day <-? one.weekday
+  found <-? date/nth-weekday-of-month (if one.week == 0 then 1 else one.week) day first
+  Some (total ({ ..one.start, day = date/to-epoch-days found })))
+
+-- | What a repetition rule says, in words.
+repetition: String -> Option String
+repetition written =
+  let
+    fields = parts (scan/string-upcase-ascii written)
+    interval = option/from "1" (list/lookup "INTERVAL" fields)
+    (alone, several) = case list/lookup "FREQ" fields of
+      Some "DAILY" -> ("daily", "days")
+      Some "WEEKLY" -> ("weekly", "weeks")
+      Some "MONTHLY" -> ("monthly", "months")
+      Some "YEARLY" -> ("yearly", "years")
+      _ -> ("", "")
+    often = if interval == "1" then alone else string/concat-all ["every ", interval, " ", several]
+    until = option/maybe None (\text -> map (\(at, _) -> string/concat " until " (day-text at.day)) (clock text)) (list/lookup "UNTIL" fields)
+    count = map (\times -> string/concat-all [", ", times, " times"]) (list/lookup "COUNT" fields)
+  in if alone == "" then None else Some (string/concat often (option/from "" (option/or-else until count)))
+
+day-text: I64 -> String
+day-text days = case date/from-epoch-days days of
+  None -> ""
+  Some found -> string/join [string/from-i64 (date/day found), option/from "" (list/nth (month-place (date/month found)) months), string/from-i64 (date/year found)] " "
+
+month-place: I64 -> Nat
+month-place month = option/from 0 (nat/checked-from-i64 (wrapping-sub-i64 month 1))
+
+months: List String
+months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]

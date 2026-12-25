@@ -1,0 +1,54 @@
+-- Words and folding.
+import data/string as string
+import effect/test (Case, Check, assert-eq)
+
+import index/words as words
+import index/words (Folding)
+import shows
+import tests/runner
+
+export cases
+
+cases: [IO] List Case
+cases =
+  let folding = words/load
+  in [ checks "words" (splitting folding), checks "folding" (folds folding) ]
+
+splitting: Folding -> List Check
+splitting folding =
+  [ into "Hello, World" ["hello", "world"]
+  , into "don't can\u{2019}t 'quoted' rock'n'roll" ["don", "t", "can", "t", "quoted", "rock", "n", "roll"]
+  , into "Zoe's Zoe\u{2019}s ZOE'S students' it's 's s" ["zoe", "zoe", "zoe", "students", "it", "s", "s"]
+  , into "R&D 3.14 1,234.56 10:30" ["r", "d", "3", "14", "1", "234", "56", "10", "30"]
+  , into "C++ C# f### g#### a+b +a" ["c++", "c#", "f###", "g", "a", "b", "a"]
+  , into "C++. (C++) c++d" ["c++", "c++", "c", "d"]
+  , into "Almond+ 65+ 5+ years: A+ É# Notepad++" ["almond", "65", "5", "years", "a+", "e#", "notepad"]
+  , into "foo_bar foo-bar foo/bar" ["foo", "bar", "foo", "bar", "foo", "bar"]
+  , into "joe@example.com" ["joe", "example", "com"]
+  , into "https://docs.example.org/d/1aB?x=y%20z" ["https", "docs", "example", "org", "d", "1ab", "x", "y", "z"]
+  , into "Budget%20%2D%20Plan%20A.pdf ?u=https%3A%2F%2Fexample.org%2F" ["budget", "plan", "a", "pdf", "u", "https", "example", "org", "2f"]
+  , into "100% 20%20 50%50 50%decrease 5%2 caf%C3%A9s" ["100", "20", "20", "50", "50", "50", "decrease", "5", "2", "caf", "c3", "a9s"]
+  , into "zero\u{200b}width soft\u{ad}hyphen \u{34f} \u{200c}\u{feff}" ["zerowidth", "softhyphen"]
+  , into "日本語テスト привет 한국어 ไทย" ["日", "本", "語", "テ", "ス", "ト", "привет", "한국어", "ไ", "ท", "ย"]
+  , into "½ x² №5 Zoom™" ["1", "2", "x2", "no", "5", "zoom", "tm"]
+  , into "Road\u{9f7}The ❶First ①One" ["road", "the", "first", "1", "one"]
+  , into "" []
+  , into " \t\n.,;" []
+  , into (string/repeat 64 "a") [string/repeat 64 "a"]
+  , into (string/repeat 65 "a") [string/repeat 64 "a"]
+  , into (string/concat "a" (string/repeat 40 "щ")) [string/concat "a" (string/repeat 31 "щ")]
+  ]
+  where into text expected = assert-eq text expected (words/words folding text)
+
+folds: Folding -> List Check
+folds folding =
+  [ becomes "Ångström NAÏVE" "angstrom naive"
+  , becomes "Ærø Đorđe" "aero dorde"
+  , becomes "Straße Œuvre Łódź" "strasse oeuvre lodz"
+  , becomes "Κόσμος Йод" "κοσμος иод"
+  , becomes "\u{fb01}ne e\u{301}" "fine e"
+  , becomes "𝐁𝐨𝐥𝐝 ＡＢＣ" "bold abc"
+  , becomes "한국어 É 日本" "한국어 e 日本"
+  , becomes "O\u{2019}Hara \u{2018}O\u{2bc}Hara\u{2019}" "o'hara 'o'hara'"
+  ]
+  where becomes text expected = assert-eq text expected (words/fold folding text)

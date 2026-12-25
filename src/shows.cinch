@@ -1,0 +1,24 @@
+-- `Show` for the library's containers, which it leaves out. Tests print what they
+-- expected and what they got, and `deriving (Show)` needs these for its fields.
+import data/string (concat-all, join)
+import text/show
+
+instance Show_Unit: Show Unit
+  show _ = "()"
+
+instance Show_List a: (item: Show a) => Show (List a)
+  show items = concat-all ["[", join (map show items) ", ", "]"]
+
+instance Show_Option a: (item: Show a) => Show (Option a)
+  show option = case option of
+    None -> "None"
+    Some item -> concat-all ["Some (", show item, ")"]
+
+instance Show_Result e a: (failure: Show e, value: Show a) => Show (Result e a)
+  show result = case result of
+    Err failure -> concat-all ["Err (", show failure, ")"]
+    Ok value -> concat-all ["Ok (", show value, ")"]
+
+instance Show_Pair a b: (first: Show a, second: Show b) => Show (a, b)
+  show pair = case pair of
+    (first, second) -> concat-all ["(", show first, ", ", show second, ")"]

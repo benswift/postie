@@ -1,0 +1,68 @@
+-- Dates and ages in queries.
+import data/list as list
+import data/nat as nat
+import data/option as option
+import data/string as string
+import data/time/date as date
+import data/time/date (Date)
+import data/time/zone (Zone)
+import text/scan as scan
+
+import local-time
+import strings
+
+export Context (..), day, start, ago, iso, next-day
+
+-- | When and where a query is asked.
+data Context = { now: I64, zone: Zone }
+
+-- | The day in `2026-10-01`, `2026/10/1` or `20261001`, or `today` or `yesterday`.
+day: Context -> String -> Option Date
+day context text = case text of
+  "today" -> Some (local-time/date-at context.zone context.now)
+  "yesterday" -> date/yesterday (local-time/date-at context.zone context.now)
+  _ ->
+    let parts = scan/string-split-on "-" (strings/replace "/" "-" text)
+    in case list/filter-map strings/number parts of
+      [year, month, number] | list/length-nat parts == 3 && string/byte-length text >= 8 -> date/date year month number
+      [_] | string/byte-length text == 8 -> compact text
+      _ -> None
+
+compact: String -> Option Date
+compact text = do
+  year <-? strings/number (string/slice text 0 4)
+  month <-? strings/number (string/slice text 4 6)
+  number <-? strings/number (string/slice text 6 8)
+  date/date year month number
+
+-- | When a day starts.
+start: Context -> Date -> I64
+start context one = local-time/midnight context.zone one
+
+-- | The time that's so long ago, as in `7d`: some hours, days, weeks, months or years.
+ago: Context -> String -> Option I64
+ago context text = do
+  let size = nat/saturating-sub (string/length text) 1
+  count <-? strings/number (string/slice text 0 size)
+  let
+    today = local-time/date-at context.zone context.now
+    in-day = wrapping-sub-i64 context.now (local-time/midnight context.zone today)
+    seconds each = wrapping-sub-i64 context.now (wrapping-mul-i64 count each)
+    calendar add = map (\there -> wrapping-add-i64 (local-time/midnight context.zone there) in-day) (add (wrapping-sub-i64 0 count) today)
+  if count > 100000 then None else case string/slice text size (size + 1) of
+    "h" -> Some (seconds 3600)
+    "d" -> Some (seconds 86400)
+    "w" -> Some (seconds 604800)
+    "m" -> calendar date/add-months-constrain
+    "y" -> calendar date/add-years-constrain
+    _ -> None
+
+next-day: Date -> Date
+next-day one = option/from one (date/tomorrow one)
+
+-- | A date as in `2026-10-01`.
+iso: Date -> String
+iso one = string/join [string/from-i64 (date/year one), two-digits (date/month one), two-digits (date/day one)] "-"
+
+two-digits: I64 -> String
+two-digits value = if value < 10 then string/concat "0" (string/from-i64 value) else string/from-i64 value

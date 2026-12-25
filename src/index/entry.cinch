@@ -1,0 +1,129 @@
+-- What the index stores about a message, worked out from the message alone.
+import algebra/semigroup
+import data/bytes as bytes
+import data/bytes-builder as builder
+import data/bytes-builder (BytesBuilder)
+import data/list as list
+import data/nat as nat
+import data/option as option
+import data/string as string
+import text/scan as scan
+
+import cursor
+import index/among as among
+import index/content as content
+import index/content (Content)
+import index/ident as ident
+import index/piece as piece
+import index/words as words
+import index/words (Folding)
+import lists
+import mail/address (Address)
+import mail/body as body
+import mail/calendar as calendar
+import mail/calendar (Meeting, Reply)
+import mail/flag as flag
+import mail/flag (Flags, Attached, Forward, Quoting, Invitation, Response)
+import mail/line as line
+import mail/line (Line)
+import mail/message as message
+import mail/message (Message)
+import mail/quote as quote
+
+export Entry (..), read, texts
+
+data Entry =
+  { hash: I64
+  -- ^ of its Message-ID, or of the whole file if it has none
+  , message-id: Option String
+  , digest: I64
+  -- ^ of all that's here. Files with the same one are copies of one message
+  , date: Option I64
+  , subject: String
+  , from: List Address
+  , to: List Address
+  , cc: List Address
+  , bcc: List Address
+  , files: List String
+  , flags: Flags
+  , names: List I64
+  -- ^ what it shares with other messages of its conversation: the hashes of its own
+  -- Message-ID, of those that it refers to, and of the start of its Thread-Index
+  , position: Option I64
+  -- ^ the hash of its whole Thread-Index
+  , parents: List I64
+  -- ^ the hash and the position of the message that it answers, in order
+  , content: Content
+  }
+
+read: Folding -> Bytes -> [IO] Entry
+read folding source = do
+  found <- message/read source
+  inside <- body/read source found
+  meetings <- each calendar/read inside.calendars
+  let
+    hash = case found.message-id of
+      Some name -> hash-text name
+      None -> ident/hash source
+    has-topic = bytes/len found.topic > 0
+    answers = bytes/len found.topic >= 27
+    spoken = list/foldl (\so-far one -> content/add folding one.nature one.page (content/add folding one.nature one.plain so-far)) content/nothing inside.sections
+    words-in = content/add folding found.nature (list/concat-map (option/maybe [] about) meetings) spoken
+    entry = Entry
+      { hash, message-id = found.message-id, digest = 0, date = found.date, subject = found.subject
+      , from = found.from, to = found.to, cc = found.cc, bcc = found.bcc
+      , files = body/attachment-names inside.attachments
+      , flags = flag/from-list
+          ((if list/is-empty inside.attachments then [] else [Attached])
+            <> (if quote/is-forward found.nature then [Forward] else [])
+            <> (if list/is-empty words-in.quoted then [] else [Quoting])
+            <> list/concat-map calendar-flags inside.calendars)
+      , names = list/sort (unique (hash : map hash-text found.references <> (if has-topic then [hash-topic (cursor/slice found.topic 0 22)] else [])))
+      , position = if has-topic then Some (hash-topic found.topic) else None
+      , parents = list/sort (list/filter (\one -> one /= hash) (option/maybe [] (\one -> [hash-text one]) found.parent
+          <> (if answers then [hash-topic (cursor/slice found.topic 0 (nat/saturating-sub (bytes/len found.topic) 5))] else [])))
+      , content = words-in
+      }
+  { ..entry, digest = digest entry }
+
+-- | What a meeting is and where, which the text of an invitation often leaves out.
+about: Meeting -> List Line
+about one = if one.method == Reply then [] else line/plain (string/join [one.title, one.place] "\n")
+
+hash-text: String -> I64
+hash-text text = ident/hash (string/to-bytes text)
+
+-- | A hash of a Thread-Index, which can't be that of a Message-ID by accident.
+hash-topic: Bytes -> I64
+hash-topic topic = ident/hash (cursor/joined [string/to-bytes "\u{0}", topic])
+
+calendar-flags: String -> List flag/Flag
+calendar-flags calendar =
+  if scan/string-contains "METHOD:REPLY" calendar then [Response]
+  else if scan/string-contains "BEGIN:VEVENT" calendar then [Invitation]
+  else []
+
+digest: Entry -> I64
+digest entry =
+  let
+    people list = string/join (map (\one -> string/concat-all [one.email, "\t", option/from "" one.name]) list) "\n"
+    headers = string/join
+      ([option/from "" entry.message-id, option/maybe "" string/from-i64 entry.date, entry.subject]
+        <> map people [entry.from, entry.to, entry.cc, entry.bcc] <> entry.files) "\u{0}"
+    parts = [entry.content.written, entry.content.signed, content/quotes entry.content]
+    text = list/concat-map (\one -> 0 : list/concat-map (\each -> map (\piece -> piece.hash) each.pieces) one) parts
+  in ident/hash (cursor/joined [string/to-bytes headers, among/packed text])
+
+-- | The words of each column of the full-text table, given those of the quotes that it
+-- should have.
+texts: Folding -> Entry -> Bytes -> List Bytes
+texts folding entry rest =
+  [ words-of folding [entry.subject]
+  , words-of folding (list/concat-map (\one -> [option/from "" one.name, one.email]) (entry.from <> entry.to <> entry.cc <> entry.bcc))
+  , builder/finish (piece/push-all entry.content.written (builder/new ()))
+  , rest
+  , words-of folding entry.files
+  ]
+
+words-of: Folding -> List String -> Bytes
+words-of folding parts = builder/finish (words/push-words folding (string/to-bytes (string/join parts "\n")) (builder/new ()))

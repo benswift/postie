@@ -1,0 +1,191 @@
+-- What the headers of a message say.
+import algebra/semigroup
+import data/bytes as bytes
+import data/list as list
+import data/machine
+import data/nat as nat
+import data/option as option
+import data/string as string
+import text/base64 as base64
+import text/scan as scan
+
+import cursor
+import lists
+import mail/address as address
+import mail/address (Address)
+import mail/date as date
+import mail/encoded as encoded
+import mail/header as header
+import mail/header (Header)
+import mail/mime as mime
+import mail/mime (Part)
+import mail/quote as quote
+import mail/quote (Nature)
+
+export Message (..), read, of-part, identified
+
+data Message =
+  { from: List Address
+  -- ^ or the Sender, for a message that lacks a From
+  , to: List Address
+  , cc: List Address
+  , bcc: List Address
+  , subject: String
+  , date: Option I64
+  -- ^ when it was sent, or when it arrived if that's a day or more before
+  , message-id: Option String
+  -- ^ without angle brackets
+  , references: List String
+  -- ^ the messages before it in its conversation, from References and In-Reply-To
+  , parent: Option String
+  -- ^ the one that it answers or passes on
+  , topic: Bytes
+  -- ^ Outlook's Thread-Index: 22 bytes for a conversation, and 5 more for each answer.
+  -- Empty if there is none
+  , nature: Nature
+  , root: Part
+  }
+
+-- | Read a raw message.
+read: Bytes -> [IO] Message
+read source = do
+  root <- mime/read source
+  of-part root
+
+-- | The message whose headers a part has.
+of-part: Part -> [IO] Message
+of-part root = do
+  let headers = root.headers
+  from <- addresses "from" headers
+  sender <- addresses "sender" headers
+  to <- addresses "to" headers
+  cc <- addresses "cc" headers
+  bcc <- addresses "bcc" headers
+  subject <- final-text "subject" headers
+  identifier <- final-text "message-id" headers
+  references <- first-text "references" headers
+  replied <- first-text "in-reply-to" headers
+  let
+    tidy = string/join (scan/string-words subject) " "
+    before = ids references
+    answered = ids replied
+  Message
+    { from = if list/is-empty from then sender else from, to, cc, bcc
+    , subject = tidy
+    , date = sent headers
+    , message-id = identified identifier
+    , references = unique (before <> answered)
+    , parent = option/or-else (list/head answered) (list/last before)
+    , topic = topic-of headers
+    , nature = quote/nature tidy (not (list/is-empty before && list/is-empty answered))
+    , root
+    }
+
+-- | The Date header, unless the message arrived more than a day before it.
+sent: List Header -> Option I64
+sent headers = case (last-date headers, received-by headers) of
+  (Some said, Some arrived) -> if said > wrapping-add-i64 arrived 86400 then Some arrived else Some said
+  (said, arrived) -> option/or-else said arrived
+
+topic-of: List Header -> Bytes
+topic-of headers = case last-of "thread-index" headers of
+  None -> bytes/new 0
+  Some value -> case base64/decode (string/concat-all (scan/string-words (option/from "" (string/from-bytes value)))) of
+    Ok found | bytes/len found >= 22 -> found
+    _ -> bytes/new 0
+
+-- | The Message-ID in a header, or in what somebody copied from one.
+identified: String -> Option String
+identified written = case ids written of
+  found : _ -> Some found
+  [] ->
+    let trimmed = scan/string-strip written
+    in if trimmed == "" || trimmed == "<>" then None else Some trimmed
+
+addresses: String -> List Header -> [IO] List Address
+addresses name headers = read-all (header/find-all name headers)
+
+read-all: List Bytes -> [IO] List Address
+read-all values = case values of
+  [] -> []
+  value : rest -> do
+    here <- address/read value
+    others <- read-all rest
+    here <> others
+
+last-of: String -> List Header -> Option Bytes
+last-of name headers = case list/reverse (header/find-all name headers) of
+  [] -> None
+  value : _ -> Some value
+
+-- | The decoded text of the last header with a name, or nothing.
+final-text: String -> List Header -> [IO] String
+final-text name headers = case last-of name headers of
+  None -> ""
+  Some value -> encoded/text value
+
+first-text: String -> List Header -> [IO] String
+first-text name headers = case header/find name headers of
+  None -> ""
+  Some value -> encoded/text value
+
+-- | The date after the last semicolon of the first Received header.
+received-by: List Header -> Option I64
+received-by headers = do
+  value <-? header/find "received" headers
+  text <-? string/from-bytes value
+  written <-? list/head (list/reverse (scan/string-split-on ";" text))
+  date/read (string/to-bytes written)
+
+last-date: List Header -> Option I64
+last-date headers = case last-of "date" headers of
+  None -> None
+  Some value -> date/read value
+
+-- | The contents of the angle brackets in a header, outside its comments.
+ids: String -> List String
+ids written = list/reverse (scan-ids (string/to-bytes written) True 0 [])
+
+#[decreases(bytes/len source - at)]
+scan-ids: Bytes -> Bool -> Nat -> List String -> List String
+scan-ids source comments at found =
+  if at < bytes/len source then
+      let
+        byte = cursor/byte-at source at
+        next = at + 1
+      in if byte == 40 && comments then
+          let close = cursor/find 41 source next
+              -- Without a `)` no later comment can close either, so stop looking.
+              closes = close < bytes/len source
+              past = if closes then close + 1 else next
+              after = cursor/later next past
+          in scan-ids source closes after found
+        else if byte == 60 then
+          let
+            bracket = id-end source next
+            stop = cursor/later next bracket
+            inside = scan/string-strip (cursor/text source next stop)
+            closed = cursor/byte-at source stop == 62
+            -- One that another `<` cuts short is left out.
+            kept = if inside == "" || cursor/byte-at source stop == 60 then found else inside : found
+          in if closed then
+              let after = stop + 1
+              in scan-ids source comments after kept
+            else scan-ids source comments stop kept
+        else scan-ids source comments next found
+    else found
+
+-- | Where the angle bracket is that ends an id. One that opens after an `@` is part of
+-- the id: some mailers write `<1234@<host@example.com>>`.
+id-end: Bytes -> Nat -> Nat
+id-end source at =
+  if at < bytes/len source then
+      let
+        stop = cursor/run is-inside source at
+        next = stop + 1
+        nested = cursor/byte-at source stop == 60 && cursor/byte-at source (nat/saturating-sub stop 1) == 64
+      in if nested then id-end source next else stop
+    else at
+
+is-inside: I64 -> Bool
+is-inside byte = byte /= 60 && byte /= 62

@@ -1,0 +1,171 @@
+-- What a maildir holds at the moment, and how that differs from what the index knows.
+import algebra/semigroup
+import data/bytes as bytes
+import data/list as list
+import data/option as option
+import data/string (concat-all)
+import data/string as string
+
+import cursor
+import files (Entry, Folder)
+import files as files
+import index/among as among
+import lists
+
+export Found (..), folders, fetched, below
+export Listing (..), listing, stamp
+export Difference (..), File (..), differences
+
+-- | Folders with messages in them, by their paths below the root, and what kept some from
+-- being read.
+data Found = { folders: List String, problems: List String }
+
+-- | Look for folders with a `cur` or a `new` in them.
+folders: String -> [IO] Found
+folders root = search root deepest ""
+
+-- | How far to go. A link to a folder around it could otherwise lead on for ever.
+deepest: Nat
+deepest = 32
+
+search: String -> Nat -> String -> [IO] Found
+search root depth path = do
+  listed <- files/entries (below root path)
+  case listed of
+    Err why -> Found { folders = [], problems = [concat-all [below root path, ": ", why]] }
+    Ok entries ->
+      let
+        inside = map (\entry -> entry.name) (list/filter is-folder entries)
+        others = list/sort (list/filter (\name -> not (list/elem name ["cur", "new", "tmp"]) && not (string/has-prefix "." name)) inside)
+        here = list/elem "cur" inside || list/elem "new" inside
+      in if depth == 0 then Found { folders = [], problems = [concat-all [below root path, ": too many levels of folders"]] }
+        else do
+          let deeper = depth - 1
+          found <- each (\name -> search root deeper (below path name)) others
+          Found
+            { folders = (if here then [path] else []) <> list/concat-map (\inner -> inner.folders) found
+            , problems = list/concat-map (\inner -> inner.problems) found
+            }
+
+is-folder: Entry -> Bool
+is-folder entry = case entry.details.kind of
+  Folder -> True
+  _ -> False
+
+-- | When mail was last fetched, in nanoseconds since 1970, or 0. mbsync keeps a file of its
+-- own beside `cur` and `new`, and replaces it each time that it has looked for mail, which
+-- changes the time of the folder.
+fetched: String -> List String -> [IO] I64
+fetched root paths = do
+  times <- each (\path -> do
+    found <- files/details (below root path)
+    case found of
+      Ok (Some known) -> known.written
+      _ -> 0) paths
+  list/foldl (\latest one -> if one > latest then one else latest) 0 times
+
+-- | The path of something in a folder. An empty path is where paths start.
+below: String -> String -> String
+below folder name = if folder == "" then name else if name == "" then folder else concat-all [folder, "/", name]
+
+-- | The names of a folder's files, and its stamp at the time.
+data Listing = { stamp: String, new: List Bytes, current: List Bytes }
+
+-- | List the messages of a folder. It's read again if it changes meanwhile, because a
+-- file that's renamed can be missing from a listing.
+listing: Nat -> String -> [IO] Result String Listing
+listing tries folder = do
+  before <-? stamp folder
+  -- Messages move from `new` to `cur`, so this order can find one twice, but can't miss it.
+  new <-? within (below folder "new")
+  current <-? within (below folder "cur")
+  after <-? stamp folder
+  if before == after then Ok (Listing { stamp = before, new, current })
+    else if tries == 0 then Ok (Listing { stamp = "", new, current })
+    else listing (tries - 1) folder
+
+within: String -> [IO] Result String (List Bytes)
+within path = do
+  there <-? files/details path
+  case there of
+    None -> Ok []
+    Some _ -> files/names path
+
+-- | The times when `new` and `cur` last changed, as text. While a folder's stamp stays
+-- the same, no message has come, gone or been renamed.
+stamp: String -> [IO] Result String String
+stamp folder = do
+  new <-? files/details (below folder "new")
+  current <-? files/details (below folder "cur")
+  Ok (string/join (map changed [new, current]) " ")
+
+changed: Option files/Details -> String
+changed found = case found of
+  None -> "-"
+  Some details -> string/from-i64 details.changed
+
+-- | A file of a folder: a hash of the folder and the name, and the name, as in
+-- `cur/1712.5_1.host:2,FS`.
+data File = { id: I64, name: String }
+  deriving (Eq, Show)
+
+-- | The files that the index lacks, and the hashes of those that it has and the folder
+-- lacks. A name that isn't text can't be read.
+data Difference = { fresh: List File, lost: List I64, unnamed: Nat }
+
+-- | Compare a listing with the hashes that the index has for a folder, given by its number.
+differences: I64 -> List I64 -> Listing -> Difference
+differences folder known listing =
+  let
+    is-known = among/held known
+    new = compare-all is-known (seed folder 110) "new/" listing.new nothing
+    all = compare-all is-known (seed folder 99) "cur/" listing.current new
+    is-there = among/held all.every
+  in Difference
+    { fresh = list/filter-map (\one -> one) all.others
+    , lost = if all.matched == list/length-nat known then [] else list/filter (\one -> not (is-there one)) known
+    , unnamed = list/length-nat (list/filter option/is-none all.others)
+    }
+
+data Compared = { every: List I64, matched: Nat, others: List (Option File) }
+
+nothing: Compared
+nothing = Compared { every = [], matched = 0, others = [] }
+
+compare-all: (I64 -> Bool) -> I64 -> String -> List Bytes -> Compared -> Compared
+compare-all is-known start place buffers so-far = case buffers of
+  [] -> so-far
+  one : rest -> compare-all is-known start place rest (compare-each is-known start place one 0 so-far)
+
+compare-each: (I64 -> Bool) -> I64 -> String -> Bytes -> Nat -> Compared -> Compared
+compare-each is-known start place names at so-far =
+  if at < bytes/len names then
+      let
+        end = cursor/find 0 names at
+        next = end + 1
+        id = mixed names at end start
+      in compare-each is-known start place names next (if is-known id
+        then Compared { every = id : so-far.every, matched = so-far.matched + 1, others = so-far.others }
+        else Compared { every = id : so-far.every, matched = so-far.matched, others = named id place names at end : so-far.others })
+    else so-far
+
+named: I64 -> String -> Bytes -> Nat -> Nat -> Option File
+named id place names from to = case string/from-bytes (cursor/slice names from to) of
+  None -> None
+  Some name -> Some (File { id, name = string/concat place name })
+
+-- | What a hash starts from: the offset basis of FNV-1a, a folder, and `n` or `c`.
+seed: I64 -> I64 -> I64
+seed folder place = stirred (stirred (-3750763034362895579) folder) place
+
+stirred: I64 -> I64 -> I64
+stirred hash value =
+  let mixed = wrapping-mul-i64 (bit-xor-i64 hash value) 1099511628211
+  in bit-xor-i64 mixed (wrapping-shr-i64 mixed 32)
+
+mixed: Bytes -> Nat -> Nat -> I64 -> I64
+mixed names at end hash =
+  if at < end && at < bytes/len names then
+      let next = at + 1
+      in mixed names next end (stirred hash (cursor/byte-at names at))
+    else hash

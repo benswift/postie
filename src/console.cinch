@@ -1,0 +1,26 @@
+-- The program's output.
+import buffer
+import data/bytes as bytes
+import data/string as string
+
+export print, complain
+
+foreign import ccall "write" write-raw: I32 -> I64 -> I64 -> [IO] I64
+
+-- | Write text as it is.
+print: String -> [IO] Unit
+print text = write 1 (string/to-bytes text) 0
+
+-- | Write a line for people alone, where results don't go.
+complain: String -> [IO] Unit
+complain line = write 2 (string/to-bytes (string/concat line "\n")) 0
+
+-- | Write what's left after an offset. There is nobody to tell if that fails.
+#[diverges]
+write: I32 -> Bytes -> I64 -> [IO] Unit
+write stream raw at =
+  let left = wrapping-sub-i64 (bytes/len-i64 raw) at
+  in if left > 0 then do
+      written <- hold raw (write-raw stream (wrapping-add-i64 (bytes-data raw) at) left)
+      if written > 0 then write stream raw (wrapping-add-i64 at written) else ()
+    else ()

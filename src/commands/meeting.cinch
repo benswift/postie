@@ -1,0 +1,152 @@
+-- Invitations: when and where a meeting is, and who has answered.
+import algebra/semigroup
+import data/json
+import data/list as list
+import data/option as option
+import data/string (concat-all)
+import data/string as string
+import data/time/zone as zone
+
+import commands/describe as describe
+import commands/session (Session)
+import commands/text as text
+import index/lookup as lookup
+import index/lookup (Summary)
+import index/sqlite
+import lists
+import local-time as local-time
+import mail/calendar as calendar
+import mail/calendar (Meeting, Guest, When, Answer, Method, Request, Cancel, Reply, Moment, Local, Day, Unanswered, Accepted, Declined, Tentative)
+import mail/flag as flag
+import mail/flag (Flags)
+import strings
+import visible as visible
+
+export first-meeting, Response, responses, unasked, lines, summed-up, fields
+
+first-meeting: List String -> [IO] Option Meeting
+first-meeting calendars = case calendars of
+  [] -> None
+  one : rest -> do
+    found <- calendar/read one
+    if option/is-some found then found else first-meeting rest
+
+-- | An answer that a calendar program sent, and the time that it's about.
+data Response = { about: When, guest: Guest }
+
+-- | The answers in a conversation, oldest first.
+responses: Ref Database -> Session -> List (I64, Flags) -> [IO] Result Error (List Response)
+responses database here members = do
+  found <-? each-ok (\(row, _) -> do
+    known <-? lookup/summary database row
+    case known of
+      None -> Ok []
+      Some one -> do
+        read <- text/opened here one
+        meeting <- (case read of
+          None -> None
+          Some inside -> first-meeting inside.body.calendars)
+        Ok (option/maybe [] (\each -> map (\guest -> Response { about = each.start, guest = from-sender one guest }) each.guests) meeting)) (list/filter (\(_, flags) -> flag/has flag/Response flags) members)
+  Ok (list/concat found)
+
+-- | A guest with the name of the sender, because many replies leave it out.
+from-sender: Summary -> Guest -> Guest
+from-sender one guest = if guest.name /= "" then guest else
+  { ..guest, name = option/from "" (map (\each -> each.name) (list/find (\each -> each.address == strings/lowered guest.address) one.from)) }
+
+-- | The guests of a meeting with their last answers, and those who answered without being
+-- asked. An answer about another time doesn't count: the meeting has moved since.
+answered: List Response -> Meeting -> List Guest
+answered given meeting =
+  let
+    here = list/foldl latest [] (list/filter-map (\one -> if one.about == meeting.start then Some one.guest else None) given)
+    asked = map (\one -> case list/find (is-same one) here of
+      Some reply -> Guest { ..one, answer = reply.answer }
+      None -> one) meeting.guests
+  in asked <> list/filter (\one -> not (any (is-same one) meeting.guests)) here
+
+latest: List Guest -> Guest -> List Guest
+latest so-far guest = list/filter (\one -> not (is-same guest one)) so-far <> [guest]
+
+is-same: Guest -> Guest -> Bool
+is-same one other = strings/lowered one.address == strings/lowered other.address
+
+-- | The answers that aren't about any of some meetings. The invitation can be missing from
+-- the mail of the one who sent it.
+unasked: List Response -> List Meeting -> List Guest
+unasked given meetings =
+  list/foldl latest [] (list/filter-map (\one -> if any (\each -> each.start == one.about) meetings then None else Some one.guest) given)
+
+-- | A meeting as `read` shows it.
+lines: Session -> List Response -> Meeting -> List String
+lines here given one =
+  let kind = case one.method of
+        Cancel -> "Cancelled meeting: "
+        Reply -> "Answer about a meeting: "
+        Request -> "Meeting: "
+  in [ concat-all [kind, visible/line one.title, ", ", span here one, option/maybe "" (string/concat ", ") one.repeats, if one.place == "" then "" else string/concat ", at " (visible/line one.place)] ]
+    <> option/maybe [] (\each -> [string/concat "Organiser: " (name each)]) one.organiser
+    <> summed-up (answered given one)
+
+-- | Who has said what, on a line for each answer.
+summed-up: List Guest -> List String
+summed-up guests = list/filter-map (\(answer, label) -> case list/filter (\one -> one.answer == answer) guests of
+  [] -> None
+  some -> Some (concat-all [label, ": ", string/join (map name some) ", "]))
+    [(Accepted, "Accepted"), (Tentative, "Tentative"), (Declined, "Declined"), (Unanswered, "No answer")]
+
+name: Guest -> String
+name one = visible/line (if one.name == "" then one.address else one.name)
+
+span: Session -> Meeting -> String
+span here one =
+  let start = moment here one.start
+  in case one.end of
+    Some end | end /= one.start ->
+      let
+        last = moment here end
+        same-day = string/slice start 0 14 == string/slice last 0 14
+      in case one.start of
+        Day _ -> if last-day end == Some one.start then start else concat-all [start, " to ", option/maybe last (moment here) (last-day end)]
+        _ -> concat-all [start, " to ", if same-day then string/slice last 15 (string/length last) else last]
+    _ -> start
+
+-- | A meeting of whole days ends before the day that it names.
+last-day: When -> Option When
+last-day end = case end of
+  Day day -> Some (Day (wrapping-sub-i64 day 1))
+  _ -> None
+
+moment: Session -> When -> String
+moment here one = case one of
+  Moment seconds -> local-time/formatted "%a %Y-%m-%d %H:%M" here.zone seconds
+  Local seconds -> concat-all [local-time/formatted "%a %Y-%m-%d %H:%M" zone/utc seconds, " by the organiser's clock"]
+  Day day -> local-time/formatted "%a %Y-%m-%d" zone/utc (wrapping-mul-i64 day 86400)
+
+-- JSON
+
+fields: Session -> List Response -> Meeting -> Json
+fields here given one = describe/object
+  [ ("method", JStr (case one.method of
+      Cancel -> "cancel"
+      Reply -> "reply"
+      Request -> "request"))
+  , ("title", JStr (visible/line one.title)), ("start", when here one.start), ("end", option/maybe JNull (when here) one.end)
+  , ("repeats", describe/thing one.repeats), ("place", JStr (visible/line one.place))
+  , ("organiser", option/maybe JNull person one.organiser)
+  , ("guests", describe/array (map person (answered given one)))
+  ]
+
+person: Guest -> Json
+person one = describe/object [("name", JStr (visible/line one.name)), ("address", JStr one.address), ("answer", JStr (case one.answer of
+  Unanswered -> "none"
+  Accepted -> "accepted"
+  Declined -> "declined"
+  Tentative -> "tentative"))]
+
+-- | A time with its offset, one without for a clock that isn't known, or a day.
+when: Session -> When -> Json
+when here one = JStr (case one of
+  Moment seconds -> local-time/formatted "%Y-%m-%dT%H:%M:%S%:z" here.zone seconds
+  Local seconds -> local-time/formatted "%Y-%m-%dT%H:%M:%S" zone/utc seconds
+  Day day -> local-time/formatted "%Y-%m-%d" zone/utc (wrapping-mul-i64 day 86400))

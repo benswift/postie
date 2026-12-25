@@ -1,0 +1,74 @@
+-- The SQLite binding, against a database in memory.
+import data/bytes as bytes
+import data/result (map-err)
+import data/string as string
+import effect/test (Case, Check, assert-eq)
+import effect/test as test
+
+import index/sqlite
+import index/sqlite as sqlite
+import shows
+import tests/runner
+
+export cases
+
+cases: [IO] List Case
+cases = do
+  results <- in-memory exercise
+  [checks "sqlite" results]
+
+-- | Run checks on an empty database, and report a failed call as a failed check.
+in-memory: (Ref Database -> [IO] Result Error (List Check)) -> [IO] List Check
+in-memory exercise = do
+  opened <- sqlite/open Create ":memory:"
+  case opened of
+    Err failure -> [test/assert (show-error failure) False]
+    Ok database -> do
+      outcome <- exercise database
+      sqlite/close database
+      case outcome of
+        Err failure -> [test/assert (show-error failure) False]
+        Ok found -> found
+
+data Note = { words: String, stars: Option I64 }
+  deriving (Eq, Show)
+
+exercise: Ref Database -> [IO] Result Error (List Check)
+exercise database = do
+  _ <-? script database "CREATE TABLE note (id INTEGER PRIMARY KEY, words TEXT, stars INTEGER)"
+  _ <-? run-each database "INSERT INTO note (words, stars) VALUES (?, ?)" [[Text "naïve", Integer 3], [Text "", Null]]
+  added <- last-row-id database
+  every <-? rows database "SELECT words, stars FROM note ORDER BY id" [] read-note
+  first <-? first-row database "SELECT words, stars FROM note WHERE stars = ?" [Integer 3] read-note
+  nobody <-? first-row database "SELECT words, stars FROM note WHERE stars = ?" [Integer 4] read-note
+  broken <- run database "INSERT INTO nowhere VALUES (1)" []
+  halfway <- run-each database "INSERT INTO note (id) VALUES (?)" [[Integer 7], [Integer 7], [Integer 8]]
+  each <-? each-first database "SELECT words FROM note WHERE id = ?" [[Integer 1], [Integer 9], [Integer 2]] (\row -> text row 0)
+  nested <-? rows database "SELECT id FROM note WHERE id > ? ORDER BY id" [Integer 1] (\row -> do
+    outer <- integer row 0
+    inner <- rows database "SELECT id FROM note WHERE id > ? ORDER BY id" [Integer outer] (\each -> integer each 0)
+    (outer, map-err show-error inner))
+  raw <-? first-row database "SELECT ?, ?, x''" [Blob (string/to-bytes "a\u{0}b"), Written (string/to-bytes "né")] (\row -> do
+    bytes <- blob row 0
+    words <- text row 1
+    empty <- blob row 2
+    ((bytes/len bytes, words), bytes/len empty))
+  let
+    naive = Note { words = "naïve", stars = Some 3 }
+    blank = Note { words = "", stars = None }
+  Ok [ assert-eq "the last row's number" 2 added
+     , assert-eq "every row in order" [naive, blank] every
+     , assert-eq "the first match" (Some naive) first
+     , assert-eq "no match" None nobody
+     , assert-eq "an error's explanation" (Err "no such table: nowhere") (map-err show-error broken)
+     , assert-eq "the first row for each of several" [Some "naïve", None, Some ""] each
+     , assert-eq "a statement inside itself" [(2, Ok [7]), (7, Ok [])] nested
+     , assert-eq "bytes" (Some ((3, "né"), 0)) raw
+     , assert-eq "an error on the way" (Err "UNIQUE constraint failed: note.id") (map-err show-error halfway)
+     ]
+
+read-note: Ref Row -> [IO] Note
+read-note row = do
+  words <- text row 0
+  stars <- optional-integer row 1
+  Note { words, stars }

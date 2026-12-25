@@ -1,0 +1,172 @@
+-- The words of a query, with their fields, quotes and brackets.
+import data/bytes as bytes
+import data/list as list
+import data/string as string
+import text/scan as scan
+
+import cursor
+import strings
+
+export Token (..), Word (..), tokens, joined, shown
+
+data Token
+  | Open
+  | Close
+  | Or
+  | And
+  | Minus
+  | Field String
+  -- ^ a field whose value is in brackets
+  | Plain Word
+
+data Word =
+  { field: String
+  -- ^ in lower case, or empty
+  , text: String
+  , quoted: Bool
+  }
+
+-- | The tokens of a query, or what's wrong with it.
+tokens: String -> Result String (List Token)
+tokens query = scanned (string/to-bytes (list/foldl (\text mark -> strings/replace mark "\"" text) query ["\u{201c}", "\u{201d}", "\u{201e}"])) 0 []
+
+#[decreases(bytes/len source - at)]
+scanned: Bytes -> Nat -> List Token -> Result String (List Token)
+scanned source at found =
+  if at < bytes/len source then
+      let
+        byte = cursor/byte-at source at
+        next = at + 1
+        following = cursor/byte-at source next
+      in if byte <= 32 then scanned source next found
+        else if byte == 40 then scanned source next (Open : found)
+        else if byte == 41 then scanned source next (Close : found)
+        else if byte == 45 && (following <= 32 || following == 41) then scanned source next found
+        else if byte == 45 then scanned source next (Minus : found)
+        else if byte == 34 then phrase source "" next found
+        else
+          let
+            stop = word-end source at next
+            end = cursor/later next stop
+            text = cursor/text source at end
+          in case named text of
+            Some (field, "") | cursor/byte-at source end == 40 -> scanned source end (Field field : found)
+            Some (field, "") | cursor/byte-at source end == 34 ->
+              let past = end + 1
+              in phrase source field past found
+            Some (field, value) -> scanned source end (Plain (Word { field, text = value, quoted = False }) : found)
+            None -> scanned source end (bare text : found)
+    else Ok (list/reverse found)
+
+-- | Where a word ends. A pattern such as `subject:/big plan/` goes on to the slash after it.
+word-end: Bytes -> Nat -> Nat -> Nat
+word-end source at next =
+  let
+    end = cursor/run is-word source next
+    slash = cursor/find 47 source end
+    following = cursor/byte-at source (slash + 1)
+    is-open = case named (cursor/text source at end) of
+      Some (field, value) -> string/has-prefix "/" value && not (string/has-suffix "/" value) && not (list/elem field folders)
+      None -> False
+  in if is-open && slash < bytes/len source && (following <= 32 || following == 41) then slash + 1 else end
+
+-- | The fields of other programs whose values are paths.
+folders: List String
+folders = ["in", "maildir", "m", "folder", "mailbox", "label", "l"]
+
+bare: String -> Token
+bare text = case text of
+  "OR" -> Or
+  "|" -> Or
+  "||" -> Or
+  "AND" -> And
+  "&&" -> And
+  "NOT" -> Minus
+  _ -> Plain (Word { field = "", text, quoted = False })
+
+-- | A phrase, from after its first quote. A `*` after it belongs to its last word.
+#[decreases(bytes/len source - at)]
+phrase: Bytes -> String -> Nat -> List Token -> Result String (List Token)
+phrase source field at found =
+  if at < bytes/len source then
+      let
+        end = cursor/find 34 source at
+        text = cursor/text source at end
+        starred = cursor/byte-at source (end + 1) == 42
+        (name, value) = if field == "" then fielded text else (field, text)
+        next = if starred then end + 2 else end + 1
+        past = cursor/later (at + 1) next
+      in if end >= bytes/len source then Err (string/concat-all ["there's no closing quote after \"", text])
+        else scanned source past (Plain (Word { field = name, text = if starred then string/concat value "*" else value, quoted = True }) : found)
+    else Err "there's no closing quote at the end"
+
+-- | A phrase with the field that mu lets people write inside the quotes. Other words with a
+-- colon there are text.
+fielded: String -> (String, String)
+fielded text = case named text of
+  Some (name, value) | list/elem name ["maildir", "msgid", "flag"] && value /= "" && not (string/has-prefix " " value) -> (name, value)
+  _ -> ("", text)
+
+-- | What a word can hold: all but spaces, quotes and brackets.
+is-word: I64 -> Bool
+is-word byte = byte > 32 && byte /= 34 && byte /= 40 && byte /= 41
+
+-- | A field and its value. The part before a colon is only a field if it's a word of
+-- letters, and what follows isn't what follows in a link.
+named: String -> Option (String, String)
+named text = case strings/cut ":" text of
+  Some (name, value) | is-name (string/to-bytes name) 0 && not (string/has-prefix "//" value) -> Some (scan/string-downcase-ascii name, value)
+  _ -> None
+
+is-name: Bytes -> Nat -> Bool
+is-name raw at =
+  if at < bytes/len raw then
+      let
+        byte = cursor/byte-at raw at
+        fits = (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || (at > 0 && (byte == 95 || byte == 45 || (byte >= 48 && byte <= 57)))
+      in fits && (at + 1 >= bytes/len raw || is-name raw (at + 1))
+    else False
+
+-- | One query from the arguments of a command. A shell takes the quotes off
+-- `from:"Alice Baker"`, so the words of such an argument are kept together, unless it's the
+-- only one and so all of the query.
+joined: List String -> String
+joined arguments = case arguments of
+  [only] -> only
+  _ -> string/join (map together arguments) " "
+
+together: String -> String
+together argument =
+  let bare = scan/string-strip argument
+  in if not (scan/string-contains " " bare) || any (\mark -> scan/string-contains mark bare) ["\"", "(", ")"] then argument else
+    case named bare of
+      Some (field, value) | value /= "" && not (string/has-prefix " " value) && not (scan/string-contains ":" value) ->
+        if field == "subject" || field == "filename" then string/concat-all [field, ":(", value, ")"]
+        else string/concat-all [field, ":\"", value, "\""]
+      _ -> argument
+
+-- | Tokens as somebody would write them.
+shown: List Token -> String
+shown tokens = case tokens of
+  [] -> ""
+  [last] -> token-shown last
+  one : rest ->
+    let gap = case (one, rest) of
+          (Open, _) -> ""
+          (Minus, _) -> ""
+          (Field _, _) -> ""
+          (_, Close : _) -> ""
+          _ -> " "
+    in string/concat-all [token-shown one, gap, shown rest]
+
+token-shown: Token -> String
+token-shown token = case token of
+  Open -> "("
+  Close -> ")"
+  Or -> "OR"
+  And -> "AND"
+  Minus -> "-"
+  Field name -> string/concat name ":"
+  Plain word -> string/concat-all
+    [ if word.field == "" then "" else string/concat word.field ":"
+    , if word.quoted then string/concat-all ["\"", word.text, "\""] else word.text ]

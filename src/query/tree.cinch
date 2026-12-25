@@ -1,0 +1,113 @@
+-- What a search asks for.
+import algebra/semigroup
+import data/list as list
+import data/string as string
+import text/scan as scan
+
+export Search (..), Term (..), Column (..), Header (..), Who (..), Quality (..), Location (..), written, quoted
+
+data Search
+  | All (List Search)
+  | Any (List Search)
+  | Not Search
+  | Has Term
+
+data Term
+  | Words Column String Bool
+  -- ^ some words one after another, and whether more letters may follow the last
+  | Person Header Who
+  | Attachment
+  | Is Quality
+  | In Location
+  | Account String
+  | Since I64 String
+  | Until I64 String
+  -- ^ sent at or after a time, or before it, and how that was written
+  | Message String
+  | Conversation String
+  -- ^ an ID or a Message-ID
+
+-- | Where words can be.
+data Column
+  | Anywhere
+  | Subject
+  | File
+
+data Header
+  | From
+  | To
+  | Cc
+  | With
+  deriving (Eq)
+
+data Who
+  | Me
+  | Address String
+  | Domain String
+  | Named String
+
+data Quality
+  | Unread
+  | Read
+  | Flagged
+  | Answered
+
+data Location
+  | Everywhere
+  | Folder String
+  -- ^ a kind of folder, or a name or a path
+
+-- | A query as somebody would write it, with the brackets that say how it was understood.
+written: Search -> String
+written query = case query of
+  All parts -> string/join (map within-all parts) " "
+  _ -> within-all query
+
+within-all: Search -> String
+within-all query = case query of
+  All parts -> string/concat-all ["(", string/join (map within-all parts) " ", ")"]
+  Any parts -> string/concat-all ["(", string/join (map within-all parts) " OR ", ")"]
+  Not inner -> string/concat "-" (within-all inner)
+  Has term -> term-written term
+
+term-written: Term -> String
+term-written term = case term of
+  Words column text more -> string/concat-all [column-written column, quoted text, if more then "*" else ""]
+  Person header who -> string/concat (header-written header) (case who of
+    Me -> "me"
+    Address one -> quoted one
+    Domain one -> string/concat "@" one
+    Named one -> quoted one)
+  Attachment -> "has:attachment"
+  Is quality -> case quality of
+    Unread -> "is:unread"
+    Read -> "is:read"
+    Flagged -> "is:flagged"
+    Answered -> "is:answered"
+  In place -> case place of
+    Everywhere -> "in:anywhere"
+    Folder name -> string/concat "in:" (quoted name)
+  Account name -> string/concat "account:" (quoted name)
+  Since _ said -> said
+  Until _ said -> said
+  Message name -> string/concat "id:" (quoted name)
+  Conversation name -> string/concat "thread:" (quoted name)
+
+column-written: Column -> String
+column-written column = case column of
+  Anywhere -> ""
+  Subject -> "subject:"
+  File -> "filename:"
+
+header-written: Header -> String
+header-written header = case header of
+  From -> "from:"
+  To -> "to:"
+  Cc -> "cc:"
+  With -> "with:"
+
+-- | A text with quotes around it if it would be read as something else without them.
+quoted: String -> String
+quoted text =
+  if any (\mark -> scan/string-contains mark text) [" ", "(", ")", ":"] || string/has-prefix "-" text || list/elem text ["OR", "AND", "NOT", "or", "and", "not"]
+    then string/concat-all ["\"", text, "\""] else text

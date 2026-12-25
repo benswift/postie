@@ -1,0 +1,95 @@
+-- What made-up messages hold: their texts, attachments and invitations.
+import algebra/semigroup
+import data/list as list
+import data/string as string
+import effect/test (Case, Check, assert-eq)
+
+import lists
+import mail/body as body
+import mail/body (Body)
+import mail/line (Line)
+import mail/message as message
+import shows
+import tests/runner
+
+export cases
+
+cases: [IO] List Case
+cases = do
+  texts <- each (\(written, expected) -> do
+    found <- read written
+    assert-eq written expected (list/concat-map (\one -> [written-lines (body/preferred one)]) found.sections)) shown
+  files <- each (\(written, expected) -> do
+    found <- read written
+    assert-eq written expected (body/attachment-names found.attachments)) attached
+  invited <- read (multi "alternative" [typed "text/plain" "Come", typed "text/calendar; method=REQUEST" "BEGIN:VCALENDAR"])
+  [ checks "the text to read" texts
+  , checks "attachments" files
+  , checks "invitations" [assert-eq "the calendar's part" ["BEGIN:VCALENDAR"] invited.calendars, assert-eq "no attachment" 0 (list/length-nat invited.attachments)]
+  ]
+
+read: String -> [IO] Body
+read written = do
+  let source = string/to-bytes written
+  found <- message/read source
+  body/read source found
+
+written-lines: List Line -> String
+written-lines lines = string/join (map (\one -> string/concat one.quotes one.text) lines) "|"
+
+typed: String -> String -> String
+typed kind text = string/concat-all ["Content-Type: ", kind, "\n\n", text]
+
+multi: String -> List String -> String
+multi kind parts =
+  string/concat-all
+    (["Content-Type: multipart/", kind, "; boundary=", kind, "\n\n"] <> list/concat-map (\part -> ["--", kind, "\n", part, "\n"]) parts <> ["--", kind, "--\n"])
+
+file: String -> String -> String
+file kind name = string/concat-all ["Content-Type: ", kind, "\nContent-Disposition: attachment; filename=\"", name, "\"\n\nx"]
+
+shown: List (String, List String)
+shown =
+  [ ("Subject: x\n\nOne\n> two\n", ["One|>two"])
+  , (multi "alternative" [typed "text/plain" "plain", typed "text/html" "<p>plain</p>"], ["plain"])
+  , (typed "text/html" "<style>p {}</style><p>See <a href=https://example.org/a>this</a></p>", ["See this <https://example.org/a>"])
+  -- One version that only stands in for the other
+  , (multi "alternative" [typed "text/plain" "", typed "text/html" "<p>rich</p>"], ["rich"])
+  , (multi "alternative" [typed "text/plain" "Your program can't show HTML.", typed "text/html" "<p>This is the text of the message.</p>"], ["This is the text of the message."])
+  , (multi "alternative" [typed "text/plain" "Hi!", typed "text/html" "<p>Hi! Here is the text that the other version lacks.</p>"], ["Hi! Here is the text that the other version lacks."])
+  , (multi "alternative" [typed "text/plain" "See the page", typed "text/html" ("<p>See <a href=https://example.org/" <> string/repeat 30 "long" <> ">the page</a>")], ["See the page"])
+  -- Several texts
+  , (multi "mixed" [typed "text/plain" "one", file "text/plain" "a.txt", typed "text/plain" "two"], ["one", "two"])
+  , (multi "mixed" [multi "alternative" [typed "text/plain" "one", multi "related" [typed "text/html" "<p>one", typed "image/png" "x"]], typed "text/plain" "foot"], ["one", "foot"])
+  , ( multi "mixed" [typed "text/plain" "outer", "Content-Type: message/rfc822\n\nSubject: Inner\nFrom: Zoe <zoe@example.org>\n\nwithin"]
+    , ["outer", "---------- Enclosed message ----------|From: Zoe <zoe@example.org>|Subject: Inner", "within"] )
+  -- A wrapped link, and a file that isn't the text that it's said to be
+  , ("Subject: x\n\nhttps://a.safelinks.protection.outlook.com/?url=https%3A%2F%2Fexample.org&data=1", ["https://example.org"])
+  , (typed "text/plain" ("%PDF " <> string/repeat 20 "\u{1}ab\u{2}cd "), [""])
+  , (typed "application/pdf" "x", [])
+  ]
+
+attached: List (String, List String)
+attached =
+  [ (multi "mixed" [typed "text/plain" "one", file "application/pdf" "plan.pdf", file "application/pdf" "Plan.pdf", typed "image/png" "x"], ["plan.pdf", "Plan (2).pdf", "unnamed.png"])
+  , (multi "mixed" [typed "text/plain" "one", file "text/csv" "../../a/.b.csv", file "x/y" "C:\\\\a\\\\-rf", file "x/y" "a\u{202E}b", file "application/zip" "/"], ["b.csv", "rf", "ab", "unnamed.zip"])
+  , (file "application/pdf" "a.pdf", ["a.pdf"])
+  -- A picture that the page shows isn't one, and another is
+  , ( multi "related"
+        [ typed "text/html" "<img src=\"cid:one%40x\"><img src='https://example.org/a.png'>"
+        , "Content-Type: image/png; name=one.png\nContent-ID: <one@x>\n\nx", "Content-Type: image/png; name=two.png\nContent-ID: <two@x>\n\nx" ]
+    , ["two.png"] )
+  , (multi "signed" [typed "text/plain" "one", file "application/pgp-signature" "signature.asc"], [])
+  , (multi "mixed" [typed "text/plain" "one", "Content-Type: text/plain; name=notes.txt\nContent-Disposition: inline\n\ntwo", typed "text/x-unknown" "x"], ["notes.txt"])
+  -- An enclosed message is one, and so are those that it has
+  , (multi "mixed" [typed "text/plain" "one", "Content-Type: message/rfc822\n\n" <> multi "alternative" [typed "text/plain" "two", file "application/pdf" "in.pdf"]], ["message.eml", "in.pdf"])
+  , ( multi "mixed"
+        [ "Content-Type: message/rfc822\n\nSubject: =?utf-8?q?R=C3=A9: 24/25?=\n\nx"
+        , "Content-Type: message/rfc822; name=\"Old plan\"\n\nSubject: Plan\n\nx"
+        , "Content-Type: message/rfc822\nContent-Disposition: attachment; filename=plan.EML\n\nx" ]
+    , ["Ré: 24-25.eml", "Old plan.eml", "plan.EML"] )
+  , (multi "report" [typed "text/plain" "It wasn't delivered", typed "message/delivery-status" "x", "Content-Type: message/rfc822\n\nSubject: Lost\n\nx"], [])
+  , (multi "digest" ["\nSubject: One\n\nx", "\nSubject: Two\n\nx"], [])
+  , (multi "mixed" [typed "text/plain" "one", "Content-Type: message/rfc822\nContent-Transfer-Encoding: base64\n\nU3ViamVjdDogeAoKeAo="], ["message.eml"])
+  , (file "application/pdf" (string/repeat 100 "né" <> ".pdf"), [string/concat (string/slice (string/repeat 100 "né") 0 45) ".pdf"])
+  ]

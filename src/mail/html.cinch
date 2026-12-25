@@ -1,0 +1,764 @@
+-- HTML as mail uses it: a page as the lines of text that a reader sees, for the index and
+-- for a terminal.
+--
+-- This walks the page once, one token at a time, and keeps no tree, so unclosed tags and
+-- deep nesting cost little. The library's tokeniser isn't used because it takes time
+-- quadratic in the number of a tag's attributes. Its table of character references is.
+import algebra/semigroup
+import data/bytes as bytes
+import data/bytes-builder as builder
+import data/bytes-builder (BytesBuilder)
+import data/bytes/search as search
+import data/bytes/utf8 as utf8
+import data/list as list
+import data/machine
+import data/nat as nat
+import data/nat (from-i64, to-i64)
+import data/option as option
+import data/string as string
+import text/html (token-reference)
+import text/scan as scan
+import text/show
+
+import cursor
+import mail/line (Line, Mark, Unmarked, Introduction, Headers, Signed)
+import mail/link as link
+import strings
+
+export read
+
+-- | What an element that can hold others changes for the text in it, and what to go back to
+-- when it closes.
+data Open = { division: Bool, quotes: String, mark: Mark }
+
+-- | What is known of a place in the page.
+data Place =
+  { quotes: String
+  , mark: Mark
+  , open: List Open
+  -- ^ the divisions and quotes around it, innermost first
+  , divisions: Nat
+  , blocks: Nat
+  -- ^ how many of those are divisions, and how many are quotes
+  , lists: List List-kind
+  , depth: Nat
+  -- ^ how many lists are open, which may be more than `lists` remembers
+  , pre: Nat
+  , link: Option Link
+  }
+
+data List-kind
+  | Bulleted
+  | Numbered Nat
+
+-- | An open link: where it leads, and how much text there was before it.
+data Link = { target: String, from: I64 }
+
+top: Place
+top = Place
+  { quotes = "", mark = Unmarked, open = [], divisions = 0, blocks = 0, lists = [], depth = 0, pre = 0
+  , link = None
+  }
+
+-- | What has to come before the next word: nothing, a space, the gap between two cells of
+-- a table, a new line, or an empty line and a new one. `marked` stands after a bullet,
+-- where new lines don't count. `spaced` is a new line that has a non-breaking space in it,
+-- which makes it an empty one if nothing follows.
+none: I64
+none = 0
+
+space: I64
+space = 1
+
+gap: I64
+gap = 2
+
+break: I64
+break = 3
+
+empty: I64
+empty = 4
+
+spaced: I64
+spaced = 5
+
+marked: I64
+marked = -1
+
+-- | The text of a page: paragraphs and lists laid out, a table's rows on a line each,
+-- images as their alternative text, and links with where they lead.
+read: String -> List Line
+read page =
+  let
+    source = string/to-bytes page
+    (_, text) = walk source 0 break top (builder/with-capacity (bytes/len-i64 source))
+  in begun (list/reverse (lines (builder/finish text) 1 []))
+
+-- | Lines from the first that isn't empty.
+begun: List Line -> List Line
+begun found = case found of
+  line : rest | line.text == "" -> begun rest
+  _ -> found
+
+-- | Whether a tag starts a new block of text.
+is-block: String -> Bool
+is-block name = case name of
+  "address" -> True
+  "article" -> True
+  "aside" -> True
+  "blockquote" -> True
+  "body" -> True
+  "br" -> True
+  "caption" -> True
+  "center" -> True
+  "dd" -> True
+  "div" -> True
+  "dl" -> True
+  "dt" -> True
+  "fieldset" -> True
+  "figcaption" -> True
+  "figure" -> True
+  "footer" -> True
+  "form" -> True
+  "h1" -> True
+  "h2" -> True
+  "h3" -> True
+  "h4" -> True
+  "h5" -> True
+  "h6" -> True
+  "head" -> True
+  "header" -> True
+  "hr" -> True
+  "html" -> True
+  "iframe" -> True
+  "li" -> True
+  "main" -> True
+  "nav" -> True
+  "noscript" -> True
+  "ol" -> True
+  "option" -> True
+  "p" -> True
+  "pre" -> True
+  "section" -> True
+  "svg" -> True
+  "select" -> True
+  "table" -> True
+  "tbody" -> True
+  "template" -> True
+  "td" -> True
+  "textarea" -> True
+  "tfoot" -> True
+  "th" -> True
+  "thead" -> True
+  "title" -> True
+  "tr" -> True
+  "ul" -> True
+  _ -> False
+
+-- Tokens
+
+data Token
+  | Plain
+  -- ^ text up to the next position, with no markup or reference in it
+  | Character Bytes
+  -- ^ what a character reference stands for
+  | Start String Nat Nat
+  -- ^ an opening tag's name in lower case, and where its attributes start and end
+  | Stop String
+  | Markup
+  -- ^ a comment, a declaration, or a script or style sheet with its contents
+
+-- | The token at a position, and the position after it.
+token-at: Bytes -> Nat -> (Token, Nat)
+token-at source at =
+  let first = cursor/byte-at source at
+  in if first == 60 then tag-at source at
+    else if first == 38 then reference-at source at
+    else (Plain, run-end source (at + 1))
+
+-- | Where the next `<` or `&` is, or the end. One search for both keeps a page of
+-- either alone from being searched over and over.
+run-end: Bytes -> Nat -> Nat
+run-end source from = case search/nibble-luts-ascii [60, 38] of
+  (low, high) ->
+    if from < bytes/len source then
+        let found = search/find-nibble-set-from source (to-i64 from) (bytes/len-i64 source) low high
+        in if 0 <= found then from-i64 found else bytes/len source
+      else bytes/len source
+
+reference-at: Bytes -> Nat -> (Token, Nat)
+reference-at source at = case token-reference source at False of
+  Some (end, raw) -> (Character raw, end)
+  None -> (Plain, at + 1)
+
+tag-at: Bytes -> Nat -> (Token, Nat)
+tag-at source at =
+  let second = cursor/byte-at source (at + 1)
+  in if is-letter second then opening source (at + 1)
+    else if second == 47 && is-letter (cursor/byte-at source (at + 2)) then closing source (at + 2)
+    else if second == 33 && cursor/byte-at source (at + 2) == 45 && cursor/byte-at source (at + 3) == 45 then
+      (Markup, after-comment source (at + 2))
+    else if second == 33 || second == 63 || second == 47 then (Markup, after-byte 62 source (at + 2))
+    else (Plain, at + 1)
+
+is-letter: I64 -> Bool
+is-letter c = (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+
+is-space: I64 -> Bool
+is-space c = c == 32 || c == 9 || c == 10 || c == 12 || c == 13
+
+-- | The position after the next such byte, or the end.
+after-byte: U8 -> Bytes -> Nat -> Nat
+after-byte wanted source from =
+  let found = cursor/find wanted source from
+  in if found < bytes/len source then found + 1 else found
+
+after-comment: Bytes -> Nat -> Nat
+after-comment source from =
+  let found = cursor/find-bytes comment-close source from
+  in if found < bytes/len source then found + 3 else found
+
+comment-close: Bytes
+comment-close = string/to-bytes "-->"
+
+opening: Bytes -> Nat -> (Token, Nat)
+opening source start =
+  let
+    name-stop = cursor/run is-name source start
+    name = tag-name source start name-stop
+    stop = tag-end source name-stop
+    size = bytes/len source
+    after = if stop < size then stop + 1 else size
+  in if name == "script" || name == "style" then (Markup, past-closing source after name)
+    else (Start name name-stop stop, after)
+
+closing: Bytes -> Nat -> (Token, Nat)
+closing source start =
+  let name-stop = cursor/run is-name source start
+  in (Stop (tag-name source start name-stop), after-byte 62 source name-stop)
+
+-- | Whether a byte can be part of a tag's name.
+is-name: I64 -> Bool
+is-name c = not (is-space c) && c /= 47 && c /= 62
+
+-- | A tag name in lower case. One longer than any that matters here is left empty.
+tag-name: Bytes -> Nat -> Nat -> String
+tag-name source start end =
+  if nat/saturating-sub end start > 16 then "" else strings/lowered (cursor/text source start end)
+
+text-of: Bytes -> String
+text-of raw = case string/from-bytes raw of
+  Some text -> text
+  None -> option/from "" (string/from-bytes (utf8/replace-invalid raw))
+
+-- | Where the tag that starts before `from` ends: its `>`, or the end of the page.
+-- A `>` inside a quoted value doesn't end it. This reads no attribute, which keeps
+-- it quick for the many tags whose attributes nothing asks for.
+#[decreases(bytes/len source - from)]
+tag-end: Bytes -> Nat -> Nat
+tag-end source from =
+  if from < bytes/len source then
+      let stop = cursor/run is-inert source from
+          quote = cursor/byte-at source stop
+      in if stop >= bytes/len source || quote == 62 then stop else
+        let after = stop + 1
+        in if not (follows-equals source stop) then tag-end source after else
+          let mark = if quote == 34 then 34 else 39
+              close = cursor/find mark source after
+          -- A quote that nothing closes would swallow the page, so it's passed over.
+          in if close >= bytes/len source then tag-end source after else
+            let beyond = close + 1
+            in tag-end source beyond
+    else from
+
+is-inert: I64 -> Bool
+is-inert c = c /= 62 && c /= 34 && c /= 39
+
+-- | Whether an `=`, and perhaps white space, comes before an offset.
+follows-equals: Bytes -> Nat -> Bool
+follows-equals source at =
+  if at > 0 then
+      let before = nat/saturating-sub at 1
+          c = cursor/byte-at source before
+      in c == 61 || (is-space c && before < at && follows-equals source before)
+    else False
+
+-- | The positions of one attribute. A value that's missing is empty.
+data Attribute = { name-start: Nat, name-stop: Nat, value-start: Nat, value-stop: Nat, next: Nat }
+
+-- | The attribute at or after a position, unless the tag ends first.
+attribute-at: Bytes -> Nat -> Option Attribute
+attribute-at source from =
+  let start = cursor/run is-blank source from
+  in if start >= bytes/len source || cursor/byte-at source start == 62 then None else
+    let
+      stop = cursor/run is-attribute-name source (start + 1)
+      equals = cursor/run is-space source stop
+    in if cursor/byte-at source equals /= 61 then
+        Some (Attribute { name-start = start, name-stop = stop, value-start = stop, value-stop = stop, next = stop })
+      else value-at source start stop (cursor/run is-space source (equals + 1))
+
+value-at: Bytes -> Nat -> Nat -> Nat -> Option Attribute
+value-at source start stop at =
+  let
+    quote = cursor/byte-at source at
+    size = bytes/len source
+    quoted = quote == 34 || quote == 39
+    close = if quoted then cursor/find (if quote == 34 then 34 else 39) source (at + 1) else size
+  in if quoted && close < size then
+      Some (Attribute { name-start = start, name-stop = stop, value-start = at + 1, value-stop = close, next = close + 1 })
+    else
+      -- Unquoted, or a quote that nothing closes, which would swallow the page.
+      let
+        begin = if quoted then at + 1 else at
+        end = cursor/run is-unquoted source begin
+      in Some (Attribute { name-start = start, name-stop = stop, value-start = begin, value-stop = end, next = end })
+
+is-blank: I64 -> Bool
+is-blank c = is-space c || c == 47
+
+is-attribute-name: I64 -> Bool
+is-attribute-name c = not (is-space c) && c /= 47 && c /= 62 && c /= 61
+
+is-unquoted: I64 -> Bool
+is-unquoted c = not (is-space c) && c /= 62
+
+-- | The position after the tag that closes a script or style sheet, or the end.
+#[decreases(bytes/len source - from)]
+past-closing: Bytes -> Nat -> String -> Nat
+past-closing source from name =
+  if from < bytes/len source then
+      let found = cursor/find 60 source from
+          start = found + 2
+          stop = start + string/byte-length name
+          next = found + 1
+      in if found >= bytes/len source then found
+        else if cursor/byte-at source (found + 1) == 47 && stop <= bytes/len source
+            && tag-name source start stop == name && cursor/run is-name source start == stop
+          then after-byte 62 source stop
+          else past-closing source next name
+    else from
+
+-- | The value of a tag's attribute, with its references decoded.
+#[decreases(bytes/len source - from)]
+attribute: Bytes -> Nat -> Nat -> String -> Option String
+attribute source from end wanted =
+  if from < bytes/len source then
+      case attribute-at source from of
+        None -> None
+        Some found ->
+          if found.name-start >= end then None
+          else if nat/saturating-sub found.name-stop found.name-start == string/byte-length wanted
+              && tag-name source found.name-start found.name-stop == wanted
+            then Some (decoded source found.value-start found.value-stop)
+            else
+              let after = found.next
+                  next = cursor/later (from + 1) after
+              in attribute source next end wanted
+    else None
+
+decoded: Bytes -> Nat -> Nat -> String
+decoded source start end =
+  text-of (builder/finish (decode-into source start end (builder/with-capacity 0)))
+
+#[decreases(bytes/len source - at)]
+decode-into: Bytes -> Nat -> Nat -> BytesBuilder %1 -> BytesBuilder
+decode-into source at end out =
+  if at < bytes/len source then
+      if at >= end then out
+      else if cursor/byte-at source at == 38 then
+        let
+          (token, after) = reference-at source at
+          next = cursor/later (at + 1) after
+        in case token of
+          Character raw -> decode-into source next end (builder/push-bytes out raw)
+          _ -> decode-into source next end (cursor/push source at next out)
+      else
+        -- The search stops at `end`. One that ran on would go through the rest of
+        -- the page for every attribute.
+        let
+          found = before 38 source (at + 1) end
+          stop = cursor/later (at + 1) found
+        in decode-into source stop end (cursor/push source at (smaller stop end) out)
+    else out
+
+-- | Where the next byte with a value is before `end`, or `end`.
+before: U8 -> Bytes -> Nat -> Nat -> Nat
+before wanted source from end =
+  if from < end && end <= bytes/len source then
+      let found = bytes/find-byte-from source (to-i64 from) (to-i64 end) wanted
+      in if 0 <= found then from-i64 found else end
+    else end
+
+-- Reading
+
+#[decreases(bytes/len source - at)]
+walk: Bytes -> Nat -> I64 -> Place -> BytesBuilder %1 -> (Place, BytesBuilder)
+walk source at owed place out =
+  if at < bytes/len source then
+      let
+        (token, after) = token-at source at
+        next = cursor/later (at + 1) after
+      in case token of
+        Plain -> case flow source at next owed place out of
+          (now, written) -> walk source next now place written
+        Character raw -> case flow raw 0 (bytes/len raw) owed place out of
+          (now, written) -> walk source next now place written
+        Start name from end ->
+          if name == "title" then
+              let
+                closed = past-closing source next name
+                past = cursor/later (at + 1) closed
+              in walk source past owed place out
+            else case started source name from end owed place out of
+              (now, inside, written) -> walk source next now inside written
+        Stop name -> case stopped name owed place out of
+          (now, outside, written) -> walk source next now outside written
+        Markup -> walk source next owed place out
+    else close-link place out
+
+-- | Write the text between two offsets. White space in it only separates words, unless the
+-- page says that it's laid out already.
+flow: Bytes -> Nat -> Nat -> I64 -> Place -> BytesBuilder %1 -> (I64, BytesBuilder)
+flow source at stop owed place out =
+  if place.pre > 0 then laid-out source at stop owed place out else flowing source at stop owed place out
+
+#[decreases(bytes/len source - at)]
+flowing: Bytes -> Nat -> Nat -> I64 -> Place -> BytesBuilder %1 -> (I64, BytesBuilder)
+flowing source at stop owed place out =
+  if at < bytes/len source then
+      if at >= stop then (owed, out) else
+        let c = cursor/byte-at source at
+        in if c <= 32 then
+            let past = cursor/run is-white source (at + 1)
+            in flowing source past stop (if owed == none then space else owed) place out
+          else if c == 194 && cursor/byte-at source (at + 1) == 160 then
+            flowing source (at + 2) stop (if owed == none then space else if owed == break then spaced else owed) place out
+          else
+            let
+              reached = option/from stop (nat/checked-from-i64 (stretch source (wrapping-add-i64 (to-i64 at) 1) False))
+              limit = smaller reached stop
+              end = cursor/later (at + 1) limit
+              parted = cursor/byte-at source (nat/saturating-sub end 1) == 32
+              written = cursor/push source at (if parted then nat/saturating-sub end 1 else end) (settle owed place out)
+            in flowing source end stop (if parted then space else none) place written
+    else (owed, out)
+
+-- | Where a stretch of words ends that have single spaces between them. `spaced` says
+-- whether a space came just before.
+stretch: Bytes -> I64 -> (spaced: Bool) -> I64
+stretch source at spaced =
+  if 0 <= at && at < bytes/len-i64 source then
+      let
+        c = bytes/get-u8-at source at
+        next = wrapping-add-i64 at 1
+      in if c > 32 && c /= 60 && c /= 38 && c /= 194 then stretch source next False
+        else if c == 32 && not spaced then stretch source next True
+        else at
+    else at
+
+is-white: I64 -> Bool
+is-white c = c <= 32
+
+#[decreases(bytes/len source - at)]
+laid-out: Bytes -> Nat -> Nat -> I64 -> Place -> BytesBuilder %1 -> (I64, BytesBuilder)
+laid-out source at stop owed place out =
+  if at < bytes/len source then
+      if at >= stop then (owed, out)
+      else if cursor/byte-at source at == 10 then laid-out source (at + 1) stop (new-line owed) place out
+      else
+        let
+          line = cursor/find 10 source at
+          limit = smaller line stop
+          end = cursor/later (at + 1) limit
+        in laid-out source end stop none place (cursor/push source at end (settle owed place out))
+    else (owed, out)
+
+-- | Write what has to come before a word.
+settle: I64 -> Place -> BytesBuilder %1 -> BytesBuilder
+settle owed place out =
+  if owed == none || owed == marked then out
+  else if owed == space then builder/push-u8 out 32
+  else if owed == gap then builder/push-repeat out 32 2
+  else indented place.depth (start-line (owed == empty) place out)
+
+-- | Start a line, after an empty one if it's asked for. `lines` reads what this writes in
+-- front of the text.
+start-line: Bool -> Place -> BytesBuilder %1 -> BytesBuilder
+start-line parted place out =
+  let quotes = string/to-bytes place.quotes
+  in start quotes (letter place.mark) (if parted then start quotes (letter Unmarked) out else out)
+
+start: Bytes -> U8 -> BytesBuilder %1 -> BytesBuilder
+start quotes mark out = builder/push-u8 (builder/push-bytes (builder/push-u8 out 10) quotes) mark
+
+indented: Nat -> BytesBuilder %1 -> BytesBuilder
+indented depth out = builder/push-repeat out 32 (if depth < 8 then to-i64 (depth * 2) else 16)
+
+letter: Mark -> U8
+letter mark = case mark of
+  Unmarked -> 117
+  Introduction -> 105
+  Headers -> 104
+  Signed -> 115
+
+#[inline(never)]
+mark-of: I64 -> Mark
+mark-of byte = if byte == 105 then Introduction else if byte == 104 then Headers else if byte == 115 then Signed else Unmarked
+
+-- | The lines that `start` marked, latest first.
+#[decreases(bytes/len text - at)]
+lines: Bytes -> Nat -> List Line -> List Line
+lines text at found =
+  if at < bytes/len text then
+      let
+        end = cursor/find 10 text at
+        next = end + 1
+        mark = cursor/run is-quote text at
+        line = Line { quotes = cursor/text text at mark, mark = mark-of (cursor/byte-at text mark), text = linked text (mark + 1) end }
+      in lines text next (line : found)
+    else found
+
+is-quote: I64 -> Bool
+is-quote c = c == 62 || c == 124
+
+smaller: Nat -> Nat -> Nat
+smaller left right = if left < right then left else right
+
+-- | Ask for a new line, or for an empty one if there's nothing on this one.
+new-line: I64 -> I64
+new-line owed = if owed == marked then marked else if owed >= break then empty else break
+
+-- | Ask for at least a new line, or an empty one.
+breaking: I64 -> I64 -> I64
+breaking wanted owed = if owed == marked then marked else if owed == spaced || owed > wanted then empty else wanted
+
+started: Bytes -> String -> Nat -> Nat -> I64 -> Place -> BytesBuilder %1 -> (I64, Place, BytesBuilder)
+started source name from end owed place out = case name of
+  "br" -> (new-line owed, place, out)
+  "a" -> open-link (option/from "" (attribute source from end "href")) owed place out
+  "img" -> image (option/from "" (attribute source from end "alt")) owed place out
+  "div" -> (breaking break owed, open True (meaning (named source from end)) place, out)
+  "blockquote" ->
+    let cites = attribute source from end "type" == Some "cite" || list/any is-citation (named source from end)
+    in (breaking empty owed, open False (if cites then Quotes ">" else Quotes "|") place, out)
+  "p" ->
+    let close = string/has-prefix "Mso" (option/from "" (attribute source from end "class"))
+    in (breaking (if close then break else empty) owed, place, out)
+  "ul" -> open-list Bulleted owed place out
+  "ol" -> open-list (Numbered 1) owed place out
+  "li" -> item owed place out
+  "pre" -> (breaking empty owed, { ..place, pre = place.pre + 1 }, out)
+  "hr" -> (break, place, builder/push-repeat (settle (breaking break owed) place out) 45 8)
+  "td" -> (cell owed, place, out)
+  "th" -> (cell owed, place, out)
+  _ -> (block name owed, place, out)
+
+stopped: String -> I64 -> Place -> BytesBuilder %1 -> (I64, Place, BytesBuilder)
+stopped name owed place out = case name of
+  "a" -> case close-link place out of
+    (outside, written) -> (owed, outside, written)
+  "div" -> (breaking break owed, close True place, out)
+  "blockquote" -> if place.blocks > 0 then (breaking empty owed, close False place, out) else (owed, place, out)
+  "p" -> (breaking break owed, place, out)
+  "ul" -> close-list owed place out
+  "ol" -> close-list owed place out
+  "pre" -> (breaking empty owed, { ..place, pre = nat/saturating-sub place.pre 1 }, out)
+  "br" -> (owed, place, out)
+  "td" -> (owed, place, out)
+  "th" -> (owed, place, out)
+  _ -> (block name owed, place, out)
+
+block: String -> I64 -> I64
+block name owed = case name of
+  "h1" -> breaking empty owed
+  "h2" -> breaking empty owed
+  "h3" -> breaking empty owed
+  "h4" -> breaking empty owed
+  "h5" -> breaking empty owed
+  "h6" -> breaking empty owed
+  "table" -> breaking empty owed
+  _ -> if is-block name then breaking break owed else owed
+
+cell: I64 -> I64
+cell owed = if owed == none || owed == space then gap else owed
+
+-- | Alternative text. Leave out what Office makes up when the writer gave none.
+image: String -> I64 -> Place -> BytesBuilder %1 -> (I64, Place, BytesBuilder)
+image description owed place out =
+  if scan/string-strip description == "" || scan/string-contains "automatically generated" description then (owed, place, out) else
+    let raw = string/to-bytes (string/concat-all ["[", scan/string-strip description, "]"])
+    in case flow raw 0 (bytes/len raw) owed place out of
+      (now, written) -> (now, place, written)
+
+-- Divisions and quotes
+
+-- | What the class or id of an element says of the text in it.
+data Meaning
+  | Nothing
+  | Marks Mark
+  | Quotes String
+
+-- | The names in the class and id of a tag, in lower case. Exchange puts `x_` in front of
+-- those in the messages that it quotes.
+named: Bytes -> Nat -> Nat -> List String
+named source from end =
+  if from >= end then [] else
+    map (\name -> unprefixed (string/to-bytes name) 0)
+      (scan/string-words (strings/lowered
+        (string/concat-all [option/from "" (attribute source from end "class"), " ", option/from "" (attribute source from end "id")])))
+
+unprefixed: Bytes -> Nat -> String
+unprefixed name at =
+  if at < bytes/len name then
+      let next = at + 2
+      in if cursor/byte-at name at == 120 && cursor/byte-at name (at + 1) == 95 then unprefixed name next
+        else cursor/text name at (bytes/len name)
+    else ""
+
+meaning: List String -> Meaning
+meaning names = option/from Nothing (list/find-map meant names)
+
+meant: String -> Option Meaning
+meant name = case name of
+  "gmail_attr" -> Some (Marks Introduction)
+  "moz-cite-prefix" -> Some (Marks Introduction)
+  "divrplyfwdmsg" -> Some (Marks Headers)
+  "gmail_signature" -> Some (Marks Signed)
+  "moz-signature" -> Some (Marks Signed)
+  "signature" -> Some (Marks Signed)
+  "applemailsignature" -> Some (Marks Signed)
+  "ms-outlook-mobile-signature" -> Some (Marks Signed)
+  "protonmail_signature_block" -> Some (Marks Signed)
+  "yahoo_quoted" -> Some (Quotes ">")
+  "protonmail_quote" -> Some (Quotes ">")
+  _ -> None
+
+is-citation: String -> Bool
+is-citation name = list/elem name ["gmail_quote", "protonmail_quote", "tutanota_quote", "cite"]
+
+open: Bool -> Meaning -> Place -> Place
+open division meaning place =
+  let
+    before = Open { division, quotes = place.quotes, mark = place.mark }
+    -- Quotes nested any deeper are lines like those around them.
+    inside = if string/byte-length place.quotes >= 100 then place else case meaning of
+      Nothing -> place
+      Marks mark -> { ..place, mark }
+      Quotes kind -> { ..place, quotes = string/concat place.quotes kind, mark = Unmarked }
+  in { ..inside, open = before : place.open
+    , divisions = if division then place.divisions + 1 else place.divisions
+    , blocks = if division then place.blocks else place.blocks + 1 }
+
+-- | Close the innermost division or quote, and all that's still open in it.
+close: Bool -> Place -> Place
+close division place =
+  if (if division then place.divisions else place.blocks) == 0 then place else leaving division place place.open
+
+leaving: Bool -> Place -> List Open -> Place
+leaving division place opened = case opened of
+  [] -> { ..place, open = [] }
+  one : rest ->
+    let outside = { ..place, open = rest, quotes = one.quotes, mark = one.mark
+          , divisions = if one.division then nat/saturating-sub place.divisions 1 else place.divisions
+          , blocks = if one.division then place.blocks else nat/saturating-sub place.blocks 1 }
+    in if one.division == division then outside else leaving division outside rest
+
+-- Lists
+
+open-list: List-kind -> I64 -> Place -> BytesBuilder %1 -> (I64, Place, BytesBuilder)
+open-list kind owed place out =
+  ( breaking (if place.depth == 0 then empty else break) owed
+  , { ..place, lists = if place.depth < 16 then kind : place.lists else place.lists, depth = place.depth + 1 }
+  , out
+  )
+
+close-list: I64 -> Place -> BytesBuilder %1 -> (I64, Place, BytesBuilder)
+close-list owed place out =
+  if place.depth == 0 then (owed, place, out) else
+    ( if owed == marked then break else breaking (if place.depth == 1 then empty else break) owed
+    , { ..place, lists = if place.depth <= 16 then list/drop 1 place.lists else place.lists, depth = nat/saturating-sub place.depth 1 }
+    , out
+    )
+
+-- | Start an item, with its bullet or number where the text of its other lines starts.
+item: I64 -> Place -> BytesBuilder %1 -> (I64, Place, BytesBuilder)
+item owed place out =
+  let
+    line = start-line (breaking break owed == empty) place out
+    margin = indented (nat/saturating-sub place.depth 1) line
+  in case place.lists of
+    Numbered number : outer ->
+      (marked, { ..place, lists = Numbered (number + 1) : outer }, builder/push-bytes margin (string/to-bytes (string/concat (show number) ". ")))
+    _ -> (marked, place, builder/push-bytes margin (string/to-bytes "- "))
+
+-- Links
+
+open-link: String -> I64 -> Place -> BytesBuilder %1 -> (I64, Place, BytesBuilder)
+open-link target owed place out = case close-link place out of
+  (outside, written) ->
+    if target == "" || string/has-prefix "#" target || string/has-prefix "javascript:" target then (owed, outside, written) else
+      let (from, same) = builder/len written
+      in (owed, { ..outside, link = Some (Link { target, from }) }, same)
+
+-- | Put where a link leads after its text, if it has any.
+close-link: Place -> BytesBuilder %1 -> (Place, BytesBuilder)
+close-link place out = case place.link of
+  None -> (place, out)
+  Some link ->
+    let
+      closed = { ..place, link = None }
+      (size, text) = builder/len out
+    in if size == link.from then (closed, text)
+      else (closed, builder/push-bytes text (cursor/joined [opens, string/to-bytes (spelled (link/unwrapped link.target)), closes]))
+
+-- | A target as browsers take it: without line breaks, and with `%20` for a space inside.
+spelled: String -> String
+spelled target =
+  let whole = list/foldl (\left mark -> strings/replace mark "" left) target ["\n", "\r", "\t"]
+  in strings/replace " " "%20" (strings/replace "mailto: " "mailto:" (scan/string-strip whole))
+
+-- | What stands around the target of a link until its line is done. These characters are
+-- among those that Unicode leaves for private use.
+opens: Bytes
+opens = string/to-bytes "\u{F0001}"
+
+closes: Bytes
+closes = string/to-bytes "\u{F0002}"
+
+-- | The text of a line, with the target of each link in angle brackets behind it, unless
+-- its text says the same.
+linked: Bytes -> Nat -> Nat -> String
+linked text from to =
+  let raw = cursor/slice text from to
+  in if cursor/find-bytes opens raw 0 >= bytes/len raw then link/unwrapped (text-of raw)
+    else string/concat-all (list/reverse (with-targets raw 0 []))
+
+with-targets: Bytes -> Nat -> List String -> List String
+with-targets raw at found =
+  if at < bytes/len raw then
+      let
+        start = cursor/find-bytes opens raw at
+        from = start + 4
+        stop = cursor/find-bytes closes raw from
+        next = stop + 4
+        said = link/unwrapped (cursor/text raw at start)
+      in if stop >= bytes/len raw then link/unwrapped (cursor/text raw at (bytes/len raw)) : found
+        else with-targets raw next (beside said (cursor/text raw from stop) : said : found)
+    else found
+
+-- | What to put after the text of a link.
+beside: String -> String -> String
+beside said target =
+  let
+    place = without-ends target
+    ending = strings/lowered (without-slash said)
+  in if string/has-prefix "tel:" target || scan/string-ends-with (strings/lowered place) ending then ""
+    else string/concat-all [" <", if string/has-prefix "mailto:" target then place else target, ">"]
+
+-- | The part of a link that somebody would write in a text.
+without-ends: String -> String
+without-ends target = without-slash (list/foldl (\left scheme -> option/from left (strings/after scheme left)) target ["mailto:", "https://", "http://", "www."])
+
+without-slash: String -> String
+without-slash text = option/from text (strings/before "/" text)

@@ -1,0 +1,49 @@
+[tools]
+rust = "1.100.1"
+python = "3.14"
+uv = "latest"
+shellcheck = "latest"
+
+[env]
+_.path = [
+  ".work/llvm/usr/lib/llvm-21/bin",
+  "/usr/lib/llvm-21/bin",
+  ".work/cinch/seed/target/release",
+]
+
+[tasks.setup]
+description = "Fetch and build the compiler and SQLite"
+run = "sh tools/setup.sh"
+
+[tasks.check]
+description = "Type-check every module"
+run = "sh tools/module.sh check $(find src -name '*.cinch' | sed 's|^src/||; s|\\.cinch$||' | grep -vE '^build/|^postie$')"
+
+[tasks.build]
+description = "Build the optimised program as .work/postie"
+run = "sh tools/build.sh postie"
+
+[tasks.install]
+description = "Build it, and install it in ~/.local/bin"
+run = [{ task = "build" }, "mkdir -p ~/.local/bin && install .work/postie ~/.local/bin/postie"]
+
+[tasks.test]
+description = "Test the modules, and then the program on made-up mail"
+run = [
+  "sh tools/module.sh test $(ls src/tests | sed -n 's/\\.cinch$//p' | grep -vE '^(runner|folder)$' | sed 's|^|tests/|')",
+  "sh tools/build.sh --quick postie .work/postie-test",
+  "cd tests && uv run pytest -q",
+]
+
+[tasks."test:memory"]
+description = "Run the same tests with memory overwritten when it's freed"
+env = { CINCH_RC_DEBUG = "1" }
+run = [{ task = "test" }]
+
+[tasks.lint]
+description = "Check the shell scripts, the Python code and the imports of the Cinch code"
+run = [
+  "shellcheck tools/*.sh",
+  "cd tests && uv run ruff check --config pyproject.toml . ../tools && uv run ruff format --config pyproject.toml --check . ../tools && uv run ty check .",
+  "uv run tools/imports.py",
+]

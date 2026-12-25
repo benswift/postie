@@ -1,0 +1,5 @@
+.work/
+/src/build/
+__pycache__/
+.hypothesis/
+.pytest_cache/

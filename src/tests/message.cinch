@@ -1,0 +1,103 @@
+-- What the headers of made-up messages mean.
+import algebra/semigroup
+import data/bytes as bytes
+import data/list as list
+import data/option as option
+import data/string as string
+import effect/test (Case, Check, assert-eq)
+
+import mail/message as message
+import mail/message (Message)
+import shows
+import tests/runner
+
+export cases
+
+cases: [IO] List Case
+cases = do
+  identified <- each id-of identifiers
+  referred <- each references-of references
+  dated <- each date-of dates
+  envelope <- envelopes
+  [ checks "message identifiers" identified
+  , checks "references" referred
+  , checks "dates" dated
+  , checks "the envelope" envelope
+  ]
+
+each: (String -> [IO] String) -> List (String, String) -> [IO] List Check
+each found table = case table of
+  [] -> []
+  (written, expected) : rest -> do
+    here <- found written
+    others <- each found rest
+    assert-eq written expected here : others
+
+read: String -> [IO] Message
+read written = message/read (string/to-bytes written)
+
+id-of: String -> [IO] String
+id-of header = do
+  found <- read (string/concat-all ["Message-ID: ", header, "\n\nx\n"])
+  option/from "none" found.message-id
+
+identifiers: List (String, String)
+identifiers =
+  [ ("<a@example.com>", "a@example.com")
+  , ("(note) <c@example.com> <d@example.com>", "c@example.com")
+  , ("<a b@example.com> (c)", "a b@example.com")
+  , ("<1234@<host@example.com>>", "1234@<host@example.com")
+  , ("=?utf-8?Q?<e=2Df@example.com>?=", "e-f@example.com")
+  , ("<01$a$b@machine@example.com>", "01$a$b@machine@example.com")
+  , ("bare@example.com", "bare@example.com")
+  , ("junk words", "junk words")
+  , ("<>", "none")
+  , ("", "none")
+  ]
+
+-- | The references and the parent of a message.
+references-of: String -> [IO] String
+references-of headers = do
+  found <- read (headers <> "\n\nx\n")
+  string/join found.references " " <> option/maybe "" (\one -> " / " <> one) found.parent
+
+references: List (String, String)
+references =
+  [ ("References: <r1@x> <r2@x>\n <r3@x>\nIn-Reply-To: <r4@x>", "r1@x r2@x r3@x r4@x / r4@x")
+  , ("References: <r1@x> <r2@x> <r1@x>\nIn-Reply-To: <r2@x>", "r1@x r2@x / r2@x")
+  , ("References: <r1@x> <r2@x>", "r1@x r2@x / r2@x")
+  , ("In-Reply-To: Message from x <q1@x> of Monday <q2@x>", "q1@x q2@x / q1@x")
+  , ("References: <a@x>\nReferences: <b@x>", "a@x / a@x")
+  , ("References: abc@x, <r1@x>, <r2@x> junk (<c@x>) <bad <r3@x> <> <r4@x", "r1@x r2@x r3@x r4@x / r4@x")
+  , ("References: <a@x>,<b@x>,<c@x>", "a@x b@x c@x / c@x")
+  , ("References: (((( <a@x> (( <b@x>", "a@x b@x / b@x")
+  , ("References: =?utf-8?Q?<a=2Db@x>_<c@x>?=\nIn-Reply-To: =?utf-8?Q?<d@x>?=", "a-b@x c@x d@x / d@x")
+  , ("References: <1@<h@x>> <2@<h@x>>", "1@<h@x 2@<h@x / 2@<h@x")
+  , ("Subject: none", "")
+  ]
+
+date-of: String -> [IO] String
+date-of headers = do
+  found <- read (headers <> "\n\nx\n")
+  option/maybe "none" string/from-i64 found.date
+
+dates: List (String, String)
+dates =
+  [ ("Date: Thu, 24 Dec 2026 10:00:00 +0000", "1798106400")
+  , ("Received: from a by b (c; d);\n  Thu, 24 Dec 2026 23:00:00 +1100\nReceived: from c by a; Thu, 24 Dec 2026 11:00:00 +0000", "1798113600")
+  -- The clock of whoever sent this one is wrong by a year.
+  , ("Received: from a by b; Thu, 24 Dec 2026 12:00:00 +0000\nDate: Fri, 24 Dec 2027 10:00:00 +0000", "1798113600")
+  , ("Received: from a by b; Thu, 24 Dec 2026 12:00:00 +0000\nDate: Fri, 25 Dec 2026 10:00:00 +0000", "1798192800")
+  , ("Received: from a by b\nDate: nonsense", "none")
+  ]
+
+envelopes: [IO] List Check
+envelopes = do
+  found <- read "From: A <a@x>\nTo: b@x\nTo: c@x\nSubject: first\nSubject:  =?utf-8?q?a___b?=\n  c\nThread-Index: AdwAAAAAAAAAAAAAAAAAAAAAAAAAAAAB\n AgMEBQ==\n\nbody\n"
+  other <- read "Sender: a@x\nThread-Index: Adw=\n\nbody\n"
+  [ assert-eq "every recipient header" 2 (list/length-nat found.to)
+  , assert-eq "the last subject, with single spaces" "a b c" found.subject
+  , assert-eq "an answer in Outlook's index" 28 (bytes/len found.topic)
+  , assert-eq "one that's cut short" 0 (bytes/len other.topic)
+  , assert-eq "a sender in place of an author" ["a@x"] (map (\one -> one.email) other.from)
+  ]

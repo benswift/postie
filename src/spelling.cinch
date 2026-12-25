@@ -1,0 +1,51 @@
+-- How alike two words are.
+import data/char as char
+import data/list as list
+import data/option as option
+import data/string as string
+
+import lists
+
+export closest, distance
+
+-- | The word that a mistyped one is most like, if one is close: the same letters in
+-- another order, or one or two of them wrong.
+closest: String -> List String -> Option String
+closest written words =
+  let
+    letters text = list/sort (map char/code (string/unpack text))
+    near word = distance written word <= (if string/byte-length word > 4 then 2 else 1)
+    others = list/filter (\one -> string/byte-length one > 2 && near one) words
+  in case list/find (\one -> letters one == letters written) words of
+    Some word -> Some word
+    None -> list/head (list/sort-by (\one two -> by-size (distance written one) (distance written two)) others)
+
+by-size: Nat -> Nat -> Ordering
+by-size one two = if one < two then LT else if one == two then EQ else GT
+
+-- | How many letters have to be added, taken out or changed to make one word of another.
+distance: String -> String -> Nat
+distance one two =
+  let letters = string/unpack two
+  in option/from 0 (list/last (list/foldl (row letters) (below (list/length-nat letters + 1)) (string/unpack one)))
+
+-- | The next row of the table that this is worked out with.
+row: List Char -> List Nat -> Char -> List Nat
+row letters before letter = case before of
+  [] -> []
+  first : rest -> list/reverse (cells letter letters first rest [first + 1])
+
+cells: Char -> List Char -> Nat -> List Nat -> List Nat -> List Nat
+cells letter letters corner above found = case letters of
+  [] -> found
+  one : others -> case above of
+    [] -> found
+    up : further ->
+      let
+        left = option/from 0 (list/head found)
+        changed = if one == letter then corner else corner + 1
+        least = smaller changed (smaller (up + 1) (left + 1))
+      in cells letter others up further (least : found)
+
+smaller: Nat -> Nat -> Nat
+smaller one two = if one < two then one else two

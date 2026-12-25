@@ -1,0 +1,86 @@
+-- The words of a command line: options such as `--json`, `--to=DIR`, `--to DIR` and
+-- `-n 50`, and the rest. A word such as `-draft` isn't an option: in a query it says what
+-- to leave out.
+import algebra/semigroup
+import data/list as list
+import data/option as option
+import data/string (concat-all)
+import data/string as string
+import text/scan as scan
+
+import cursor as cursor
+import spelling as spelling
+import strings
+
+export Given (..), read, has, value, number
+
+-- | What a command line gave: each option with its value, and the other words in order.
+data Given = { options: List (String, String), words: List String }
+
+-- | Sort the words of a command line, or say what's wrong with them. The lists hold the
+-- options that stand alone and those that take a value.
+read: String -> (alone: List String) -> (valued: List String) -> List String -> Result String Given
+read command alone valued words = sorted (concat-all [command, " takes ", listed (alone <> valued)]) alone valued words (Given { options = [], words = [] })
+
+listed: List String -> String
+listed names = if list/is-empty names then "no options" else string/join (map dashed names) ", "
+
+dashed: String -> String
+dashed name = if string/length name == 1 then string/concat "-" name else string/concat "--" name
+
+sorted: String -> List String -> List String -> List String -> Given -> Result String Given
+sorted known alone valued words given = case words of
+  [] -> Ok ({ ..given, words = list/reverse given.words })
+  "--" : rest -> Ok ({ ..given, words = list/append (list/reverse given.words) rest })
+  word : rest ->
+    let
+      (name, inline) = case strings/cut "=" word of
+        Some (front, back) | string/has-prefix "-" word -> (without-dashes front, Some back)
+        _ -> (without-dashes word, None)
+      is-long = string/has-prefix "--" word
+      is-short = string/has-prefix "-" word && string/length word == 2 && is-letter word
+      together = count-in word
+    in if option/is-some together && list/elem "n" valued then
+        sorted known alone valued rest { ..given, options = ("n", option/from "" together) : given.options }
+      else if not is-long && not is-short then sorted known alone valued rest { ..given, words = word : given.words }
+      else if list/elem name alone then case inline of
+        None -> sorted known alone valued rest { ..given, options = (name, "") : given.options }
+        Some _ -> Err (concat-all [dashed name, " takes no value"])
+      else if list/elem name valued then case inline of
+        Some text -> sorted known alone valued rest { ..given, options = (name, text) : given.options }
+        None -> case rest of
+          text : others -> sorted known alone valued others { ..given, options = (name, text) : given.options }
+          [] -> Err (concat-all [dashed name, " needs a value"])
+      else Err (concat-all ["there's no option ", dashed name, case spelling/closest name (alone <> valued) of
+        Some near -> concat-all [": did you mean ", dashed near, "?"]
+        None -> concat-all [": ", known]])
+
+without-dashes: String -> String
+without-dashes word = option/from word (option/or-else (strings/after "--" word) (strings/after "-" word))
+
+-- | Whether a dash has a letter after it. Nobody searches for one letter.
+is-letter: String -> Bool
+is-letter word =
+  let byte = cursor/byte-at (string/to-bytes (scan/string-downcase-ascii word)) 1
+  in byte >= 97 && byte <= 122
+
+-- | The number in `-n50`.
+count-in: String -> Option String
+count-in word = case strings/after "-n" word of
+  Some text | text /= "" && option/is-some (strings/number text) -> Some text
+  _ -> None
+
+has: String -> Given -> Bool
+has name given = any (\(other, _) -> other == name) given.options
+
+-- | The value of an option, the last one if it was given more than once.
+value: String -> Given -> Option String
+value name given = list/lookup name given.options
+
+-- | An option's value as a number above zero.
+number: String -> Given -> Result String (Option I64)
+number name given = case value name given of
+  None -> Ok None
+  Some text -> case strings/number text of
+    Some found | found > 0 -> Ok (Some found)
+    _ -> Err (concat-all [dashed name, " needs a number above zero, not ", text])

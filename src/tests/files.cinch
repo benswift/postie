@@ -1,0 +1,61 @@
+-- Listings and changes, in a temporary folder.
+import algebra/semigroup
+import data/list as list
+import data/result as result
+import data/string as string
+import effect/env as env
+import effect/test (Case, Check, assert-eq)
+
+import files (Regular, Folder, Other, Unnamed)
+import files as files
+import lists
+import shows
+import tests/folder
+import tests/runner
+
+export cases
+
+cases: [IO] List Case
+cases = do
+  results <- with-folder exercise
+  [checks "files and folders" results]
+
+exercise: String -> [IO] List Check
+exercise root = do
+  let within name = string/concat-all [root, "/", name]
+  made <- files/make-folders files/private (within "folder/deeper")
+  again <- files/make-folders files/private (within "folder/deeper")
+  written <- write (within "message") "hello"
+  listed <- files/entries root
+  named <- files/names root
+  kept <- files/create (within "message") (string/to-bytes "other")
+  moved <- files/details (within "message")
+  locked <- files/alone True (within "lock") (\_ -> files/details (within "folder"))
+  removed <- files/remove (within "message")
+  gone <- files/names (within "message")
+  nothing <- files/details (within "nothing/deeper")
+  tilde <- each files/expanded ["~/Mail", "~", "~sam/Mail", "a/~/b"]
+  found <- env/get-or "HOME" ""
+  let home = result/from "" found
+  written <>
+    [ assert-eq "changes that work" (list/replicate 3 (Ok ())) [made, again, removed]
+    , assert-eq "a listing" (Ok ["folder folder", "message file 5"]) (map summary listed)
+    , assert-eq "names alone" (Ok [Some "message\u{0}"]) (map (map string/from-bytes) named)
+    , assert-eq "a file that's there stays" (Ok False) kept
+    , assert-eq "a file's details" (Ok (Some "file 5")) (map (map kind-and-size) moved)
+    , assert-eq "what's done alone" (Ok (Some (Ok (Some "folder")))) (map (map (map (map kind-and-size))) locked)
+    , assert-eq "a folder that's gone" (Err "No such file or directory") (map (map string/from-bytes) gone)
+    , assert-eq "paths in the home folder" [string/concat home "/Mail", home, "~sam/Mail", "a/~/b"] tilde
+    , assert-eq "details of nothing" (Ok None) (map (map kind-and-size) nothing)
+    ]
+
+summary: List files/Entry -> List String
+summary entries =
+  list/sort (map (\entry -> string/concat-all [entry.name, " ", kind-and-size entry.details]) entries)
+
+kind-and-size: files/Details -> String
+kind-and-size found = case found.kind of
+  Regular -> string/concat-all ["file ", string/from-i64 found.size]
+  Folder -> "folder"
+  Other -> "other"
+  Unnamed -> "unnamed"

@@ -1,0 +1,16 @@
+-- Running test cases and reporting them.
+import data/string as string
+import effect/test as test
+
+export run-cases, checks
+
+-- | Run cases, print what happened and give the process its exit code.
+run-cases: List test/Case -> [IO] Int
+run-cases cases = do
+  report <- test/run-suite cases
+  ioWrite (string/to-bytes (test/render-report report))
+  if test/report-ok report then 0 else 1
+
+-- | A case whose checks were worked out beforehand, by code with effects.
+checks: String -> List test/Check -> test/Case
+checks name results = test/Case name (\_ -> results)

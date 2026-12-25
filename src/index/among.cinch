@@ -1,0 +1,141 @@
+-- Which numbers of a list occur in buffers full of numbers. The numbers are hashes, so
+-- their bits can be used as they are.
+--
+-- The list goes into a table once, and each buffer is read once from its start to its end.
+-- That matters for long conversations, where each new message is compared with all others.
+import data/bytes as bytes
+import data/bytes-builder as builder
+import data/bytes-builder (BytesBuilder)
+import data/list as list
+import data/machine
+import data/nat (to-i64)
+
+export among, held, packed, unpacked
+
+-- | Numbers in a buffer, four bytes each. They have to be from 0 up to what that holds.
+packed: List I64 -> Bytes
+packed numbers = builder/finish (push-all numbers (builder/new ()))
+
+push-all: List I64 -> BytesBuilder %1 -> BytesBuilder
+push-all numbers out = case numbers of
+  [] -> out
+  one : rest -> push-all rest (builder/push-u32-le out (wrapping-i64-to-u32 one))
+
+-- | The numbers in a buffer.
+unpacked: Bytes -> List I64
+unpacked buffer =
+  let size = bytes/len buffer
+  in if size >= 4 then
+      let end = size - 4
+      in read-from buffer end (to-i64 end) (wrapping-shr-i64 (bytes/len-i64 buffer) 2) 0
+    else []
+
+read-from: (end + 4 <= bytes/len buffer) => (buffer: Bytes) -> (end: Nat) -> (last: { r: I64 | r == end }) -> (total: I64) -> I64 -> List I64
+read-from buffer end last total count =
+  let at = wrapping-shl-i64 count 2
+  in if 0 <= count && count < total && 0 <= at && at <= last
+    then u32-to-i64 (bytes/load-le32-at buffer at) : read-from buffer end last total (wrapping-add-i64 count 1)
+    else []
+
+-- | Whether a number of the list is in one of the buffers. Ask for those in the list only.
+among: List I64 -> List Bytes -> (I64 -> Bool)
+among numbers buffers =
+  let
+    slots = room 16 (list/length-nat numbers * 2) 40
+    table = bytes/new (slots * 8)
+    marks = bytes/new slots
+    size = bytes/len table
+  in if size >= 8 then
+      let
+        limit = size - 8
+        top = to-i64 limit
+        _ = fill table limit top numbers
+        _ = mark-all table limit top marks buffers
+      in \number -> is-marked marks (probe table limit top (first-slot top number) 0 (filled number))
+    else \_ -> False
+
+-- | A list of numbers, to ask what's in it.
+held: List I64 -> (I64 -> Bool)
+held numbers =
+  let
+    slots = room 16 (list/length-nat numbers * 2) 40
+    table = bytes/new (slots * 8)
+    size = bytes/len table
+  in if size >= 8 then
+      let
+        limit = size - 8
+        top = to-i64 limit
+        _ = fill table limit top numbers
+      in \number -> is-there table limit top (probe table limit top (first-slot top number) 0 (filled number))
+    else \_ -> False
+
+-- | A power of two that's at least as large as what's wanted.
+room: Nat -> Nat -> Nat -> Nat
+room slots wanted tries =
+  if slots >= wanted then slots else if tries > 0 then
+      let fewer = tries - 1
+      in room (slots * 2) wanted fewer
+    else slots
+
+-- | Zero stands for an empty slot, so it counts as one.
+filled: I64 -> I64
+filled number = if number == 0 then 1 else number
+
+-- | Where a number belongs, as an offset into the table. The offset of the last slot has
+-- the bits that an offset can have.
+first-slot: I64 -> I64 -> I64
+first-slot top number = bit-and-i64 (wrapping-shl-i64 (filled number) 3) top
+
+-- | The offset of the slot with a number, or else of the empty one where it would go.
+probe: (limit + 8 <= bytes/len table) => (table: Bytes) -> (limit: Nat) -> (top: { r: I64 | r == limit }) -> I64 -> I64 -> I64 -> I64
+probe table limit top at tries number =
+  if 0 <= tries && tries < top && 0 <= at && at <= top then
+      let found = wrapping-u64-to-i64 (bytes/load-le64-at table at)
+      in if found == number || found == 0 then at
+        else probe table limit top (if at == top then 0 else wrapping-add-i64 at 8) (wrapping-add-i64 tries 1) number
+    else -1
+
+fill: (limit + 8 <= bytes/len table) => (table: Bytes) -> (limit: Nat) -> (top: { r: I64 | r == limit }) -> List I64 -> Unit
+fill table limit top numbers = case numbers of
+  [] -> ()
+  one : rest ->
+    let
+      at = probe table limit top (first-slot top one) 0 (filled one)
+      _ = if 0 <= at && at <= top then bytes/store-le64-at table at (wrapping-i64-to-u64 (filled one)) else ()
+    in fill table limit top rest
+
+is-there: (limit + 8 <= bytes/len table) => (table: Bytes) -> (limit: Nat) -> (top: { r: I64 | r == limit }) -> I64 -> Bool
+is-there table limit top at = 0 <= at && at <= top && bytes/load-le64-at table at /= 0
+
+is-marked: Bytes -> I64 -> Bool
+is-marked marks at =
+  let slot = wrapping-shr-i64 at 3
+  in 0 <= slot && slot < bytes/len-i64 marks && bytes/get-u8-at marks slot == 1
+
+mark-all: (limit + 8 <= bytes/len table) => (table: Bytes) -> (limit: Nat) -> (top: { r: I64 | r == limit }) -> Bytes -> List Bytes -> Unit
+mark-all table limit top marks buffers = case buffers of
+  [] -> ()
+  one : rest ->
+    let
+      size = bytes/len one
+      _ = if size >= 4 then
+          let end = size - 4
+          in mark-each table limit top marks one end (to-i64 end) (wrapping-shr-i64 (bytes/len-i64 one) 2) 0
+        else ()
+    in mark-all table limit top marks rest
+
+mark-each: (limit + 8 <= bytes/len table, end + 4 <= bytes/len buffer) =>
+  (table: Bytes) -> (limit: Nat) -> (top: { r: I64 | r == limit }) -> Bytes
+  -> (buffer: Bytes) -> (end: Nat) -> (last: { r: I64 | r == end }) -> (total: I64) -> I64 -> Unit
+mark-each table limit top marks buffer end last total count =
+  let at = wrapping-shl-i64 count 2
+  in if 0 <= count && count < total && 0 <= at && at <= last then
+      let
+        number = u32-to-i64 (bytes/load-le32-at buffer at)
+        slot = probe table limit top (first-slot top number) 0 (filled number)
+        _ = if is-there table limit top slot then mark marks (wrapping-shr-i64 slot 3) else ()
+      in mark-each table limit top marks buffer end last total (wrapping-add-i64 count 1)
+    else ()
+
+mark: Bytes -> I64 -> Unit
+mark marks slot = if 0 <= slot && slot < bytes/len-i64 marks then bytes/set-u8-at marks slot 1 else ()

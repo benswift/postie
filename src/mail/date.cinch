@@ -1,0 +1,310 @@
+-- The time of a Date header.
+--
+-- A day, a month's name and a year are enough, in any order. What is left out is
+-- zero, and what means nothing is passed over.
+import data/bytes as bytes
+import data/list as list
+import data/machine
+import data/nat as nat
+import data/option as option
+import data/string as string
+import data/time/date as date
+import text/scan as scan
+
+import cursor as cursor
+import mail/charset (byte-at)
+
+export read
+
+-- | What has been found so far.
+data Found =
+  { year: Option I64
+  , month: Option I64
+  , day: Option I64
+  , time: Option (I64, I64, I64)
+  , after-noon: Option Bool
+  , zone: Option I64
+  -- ^ seconds east of Greenwich
+  }
+
+-- | Longer than any date, and short enough that the words of a broken one don't matter.
+longest: Nat
+longest = 200
+
+-- | Seconds since 1970. There is none before then.
+read: Bytes -> Option I64
+read header = moment (parts header)
+
+parts: Bytes -> Found
+parts header =
+  let
+    size = bytes/len header
+    end = if size > longest then longest else size
+    nothing = Found { year = None, month = None, day = None, time = None, after-noon = None, zone = None }
+  in list/foldl word nothing (words header 0 end 0 [])
+
+-- | The words of a date, without comments. Spaces and commas separate them.
+words: Bytes -> Nat -> Nat -> I64 -> List String -> List String
+words header at end depth found =
+  if at < end then
+      let
+        byte = cursor/byte-at header at
+        next = at + 1
+      in if byte == 40 then words header next end (wrapping-add-i64 depth 1) found
+        else if byte == 41 then words header next end (if depth > 0 then wrapping-sub-i64 depth 1 else 0) found
+        else if depth > 0 || separates byte then words header next end depth found
+        else
+          let
+            run = cursor/run is-worded header next
+            stop = if run < end then run else end
+            text = cursor/text header at stop
+          in words header stop end depth (text : found)
+    else list/reverse found
+
+separates: I64 -> Bool
+separates byte = byte <= 32 || byte == 44 || byte >= 127
+
+is-worded: I64 -> Bool
+is-worded byte = not (separates byte || byte == 40)
+
+word: Found -> String -> Found
+word found text =
+  let
+    raw = string/to-bytes text
+    first = cursor/byte-at raw 0
+    size = bytes/len raw
+  in if first == 43 || first == 45 then signed found raw
+    else if is-digit first then
+      if cursor/byte-at raw (digits-end raw 0) == 58 then clock found raw
+      else if scan/string-contains "/" text then numbered found (scan/string-split-on "/" text)
+      else if scan/string-contains "-" text then dashed found text
+      else if digits-end raw 0 == size then count found (value-of raw 0 0) size
+      else run-together found raw
+    else named found text
+
+-- | A date written without spaces, as in `24Dec2026`.
+run-together: Found -> Bytes -> Found
+run-together found raw =
+  let
+    size = bytes/len raw
+    day-end = digits-end raw 0
+    month-end = cursor/run is-letter raw day-end
+    month = month-named (cursor/text raw day-end month-end)
+  in if option/is-none month || not (digits-end raw month-end == size) then found
+    else
+      let
+        dated = count { ..found, month } (value-of raw 0 0) day-end
+        width = if month-end < size then size - month-end else 0
+      in if width == 0 then dated else count dated (value-of raw month-end 0) width
+
+is-letter: I64 -> Bool
+is-letter byte = (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)
+
+-- | A numeric zone such as `+1000` or `+10:00`.
+signed: Found -> Bytes -> Found
+signed found raw =
+  let
+    size = bytes/len raw
+    hours = two-digits raw 1
+    colon = size == 6 && cursor/byte-at raw 3 == 58
+    minutes = two-digits raw (if colon then 4 else 3)
+    east = wrapping-mul-i64 (wrapping-add-i64 (wrapping-mul-i64 hours 60) minutes) 60
+  in if (size == 5 || colon) && hours >= 0 && hours < 24 && minutes >= 0 && minutes < 60
+    then in-zone found (if cursor/byte-at raw 0 == 45 then wrapping-neg-i64 east else east)
+    else found
+
+-- | The first zone counts.
+in-zone: Found -> I64 -> Found
+in-zone found east = case found.zone of
+  Some _ -> found
+  None -> { ..found, zone = Some east }
+
+two-digits: Bytes -> Nat -> I64
+two-digits raw at =
+  let
+    tens = cursor/byte-at raw at
+    ones = cursor/byte-at raw (at + 1)
+  in if is-digit tens && is-digit ones then
+      wrapping-add-i64 (wrapping-mul-i64 (wrapping-sub-i64 tens 48) 10) (wrapping-sub-i64 ones 48)
+    else -1
+
+is-digit: I64 -> Bool
+is-digit byte = byte >= 48 && byte <= 57
+
+digits-end: Bytes -> Nat -> Nat
+digits-end raw at = cursor/run is-digit raw at
+
+-- | The number that starts at an offset. It stops growing at a million.
+value-of: Bytes -> Nat -> I64 -> I64
+value-of raw at so-far = digits-value raw (option/from 0 (nat/checked-to-i64 at)) so-far
+
+digits-value: Bytes -> I64 -> I64 -> I64
+digits-value raw at so-far =
+  if 0 <= at && at < bytes/len-i64 raw then
+      let
+        byte = byte-at raw at
+        next = wrapping-add-i64 at 1
+      in if not (is-digit byte) || so-far >= 1000000 then so-far
+        else digits-value raw next (wrapping-add-i64 (wrapping-mul-i64 so-far 10) (wrapping-sub-i64 byte 48))
+    else so-far
+
+-- | `10:00` or `10:00:00`.
+clock: Found -> Bytes -> Found
+clock found raw =
+  let
+    first = digits-end raw 0
+    second = digits-end raw (first + 1)
+    hour = value-of raw 0 0
+    minute = value-of raw (first + 1) 0
+    seconds = if cursor/byte-at raw second == 58 then value-of raw (second + 1) 0 else 0
+  in case found.time of
+    Some _ -> found
+    None -> if second > first + 1 then { ..found, time = Some (hour, minute, seconds) } else found
+
+-- | A number by itself: the day if it can be and there's none yet, or else the year.
+count: Found -> I64 -> Nat -> Found
+count found value width =
+  if width <= 2 && value >= 1 && value <= 31 && option/is-none found.day then { ..found, day = Some value }
+  else if option/is-none found.year then
+    if width == 4 then { ..found, year = Some value }
+    else if width <= 2 then { ..found, year = Some (century value) }
+    else found
+  else found
+
+century: I64 -> I64
+century value = wrapping-add-i64 value (if value < 70 then 2000 else 1900)
+
+-- | `2026/12/24`, `12/24/2026` or `24/12/2026`.
+numbered: Found -> List String -> Found
+numbered found parts = case parts of
+  [a, b, c] -> case (number a, number b, number c) of
+    (Some first, Some second, Some third) ->
+      if string/length a == 4 then { ..found, year = Some first, month = Some second, day = Some third }
+      else
+        let year = if string/length c <= 2 then century third else third
+        in if first > 12 then { ..found, year = Some year, month = Some second, day = Some first }
+          else { ..found, year = Some year, month = Some first, day = Some second }
+    _ -> found
+  _ -> found
+
+number: String -> Option I64
+number text =
+  let raw = string/to-bytes text
+  in if bytes/len raw > 0 && digits-end raw 0 == bytes/len raw then Some (value-of raw 0 0) else None
+
+-- | `24-Dec-2026`, or `2026-12-24` with perhaps `T10:00:00` and a zone.
+dashed: Found -> String -> Found
+dashed found text = case scan/string-split-on "-" text of
+  [a, b, c] | string/length a <= 2 && option/is-some (month-named b) ->
+    let dated = { ..found, day = number a, month = month-named b }
+    in case number c of
+      Some year -> count dated year (string/byte-length c)
+      None -> dated
+  year : month : rest | string/length year == 4 -> iso found year month (string/join rest "-")
+  _ -> found
+
+iso: Found -> String -> String -> String -> Found
+iso found year month rest =
+  let
+    raw = string/to-bytes rest
+    after-day = digits-end raw 0
+    day = value-of raw 0 0
+    dated = case (number year, number month) of
+      (Some y, Some m) | after-day > 0 -> { ..found, year = Some y, month = Some m, day = Some day }
+      _ -> found
+  in if cursor/byte-at raw after-day == 84 then
+      let
+        timed = cursor/slice raw (after-day + 1) (bytes/len raw)
+        mark = cursor/run is-before-zone timed 0
+      in if mark >= bytes/len timed then clock dated timed
+        else if cursor/byte-at timed mark == 90 then in-zone (clock dated timed) 0
+        else signed (clock dated timed) (cursor/slice timed mark (bytes/len timed))
+    else dated
+
+-- | What comes before a time's zone.
+is-before-zone: I64 -> Bool
+is-before-zone byte = not (byte == 43 || byte == 45 || byte == 90)
+
+-- | A month, a zone's name, or `AM` or `PM`. Anything else, such as a weekday, is
+-- passed over.
+named: Found -> String -> Found
+named found text =
+  let lowered = scan/string-downcase-ascii text
+  in case month-named lowered of
+    Some month -> { ..found, month = Some month }
+    None -> case lowered of
+      "am" -> { ..found, after-noon = Some False }
+      "pm" -> { ..found, after-noon = Some True }
+      _ -> case zone-named lowered of
+        Some hours -> in-zone found (wrapping-mul-i64 hours 3600)
+        None -> found
+
+-- | A month from the start of its name, three letters or more.
+month-named: String -> Option I64
+month-named text =
+  let lowered = scan/string-downcase-ascii text
+  in if string/length lowered < 3 then None
+    else
+      let
+        size = string/length lowered
+        name = if size > 0 && scan/string-ends-with "." lowered then string/slice lowered 0 (size - 1) else lowered
+      in month-from name months 1
+
+months: List String
+months =
+  [ "january", "february", "march", "april", "may", "june", "july", "august", "september"
+  , "october", "november", "december"
+  ]
+
+month-from: String -> List String -> I64 -> Option I64
+month-from name rest number = case rest of
+  [] -> None
+  month : others ->
+    if string/length name >= 3 && scan/string-starts-with name month then Some number
+    else month-from name others (wrapping-add-i64 number 1)
+
+-- | Hours east of Greenwich, for the names that RFC 5322 gives a meaning and for its
+-- military letters.
+zone-named: String -> Option I64
+zone-named name = case name of
+  "ut" -> Some 0
+  "gmt" -> Some 0
+  "utc" -> Some 0
+  "est" -> Some (-5)
+  "edt" -> Some (-4)
+  "cst" -> Some (-6)
+  "cdt" -> Some (-5)
+  "mst" -> Some (-7)
+  "mdt" -> Some (-6)
+  "pst" -> Some (-8)
+  "pdt" -> Some (-7)
+  _ -> military (string/to-bytes name)
+
+military: Bytes -> Option I64
+military name =
+  let letter = cursor/byte-at name 0
+  in if not (bytes/len name == 1) then None
+    else if letter >= 97 && letter <= 105 then Some (wrapping-sub-i64 letter 96)
+    else if letter >= 107 && letter <= 109 then Some (wrapping-sub-i64 letter 97)
+    else if letter >= 110 && letter <= 121 then Some (wrapping-sub-i64 109 letter)
+    else if letter == 122 then Some 0
+    else None
+
+moment: Found -> Option I64
+moment found = do
+  year <-? found.year
+  month <-? found.month
+  day <-? found.day
+  let (hour, minute, second) = option/from (0, 0, 0) found.time
+  let shifted = case found.after-noon of
+        Some True | hour < 12 -> wrapping-add-i64 hour 12
+        Some False | hour == 12 -> 0
+        _ -> hour
+  if year > 9999 || shifted > 23 || minute > 59 || second > 60 then None else do
+    calendar <-? date/date year month day
+    let
+      days = date/to-epoch-days calendar
+      in-day = wrapping-add-i64 (wrapping-mul-i64 shifted 3600) (wrapping-add-i64 (wrapping-mul-i64 minute 60) second)
+      local = wrapping-add-i64 (wrapping-mul-i64 days 86400) in-day
+      seconds = wrapping-sub-i64 local (option/from 0 found.zone)
+    if seconds < 0 then None else Some seconds

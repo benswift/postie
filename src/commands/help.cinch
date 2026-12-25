@@ -1,0 +1,51 @@
+-- What `postie help` says. It's all that an agent is told, so it has to do.
+export text
+
+text: String
+text = """
+postie finds and reads mail in a local copy. It can't send, move or change any.
+
+  postie find from:alice budget              all of these, newest first, 20 at a time
+  postie find 'from:alice OR from:bob' after:2026-10-01
+  postie find '"budget report"' in:sent newer_than:3w
+  postie find with:alice has:attachment --threads
+  postie read 7kq2m4                         a message without what it quotes
+  postie read 7kq2m4 --thread                its whole conversation, oldest first
+  postie read from:alice subject:lunch       up to ten messages that match
+  postie save 7kq2m4 plan.pdf --to ~/tmp     attachments, all of them without a name
+  postie path 7kq2m4                         the file of a message
+
+What to search for, as in Gmail:
+  words                 all of them, in the subject, the text, attachments' names and
+                        people
+  "exact phrase"  rep*  words together, and any ending
+  from: to: cc: with:   part of a name or address, @example.org, or me
+                        (to: covers Bcc too, and with: all of them)
+  subject: filename:    words there
+  has:attachment  is:unread  is:read  is:flagged  is:answered
+  in:inbox  in:sent  in:archive  in:drafts  in:trash  in:spam  in:anywhere
+                        or a folder's name. Trash and spam only count if named
+  account:work          a mail account, going by the maildir's folders
+  after:2026-10-01  before:2026-11-01        from a day on, or up to the day before
+  newer_than:7d  older_than:1y               h, d, w, m or y
+  id:  thread:          an ID or a Message-ID
+  -word  -from:bob      leave these out
+  a OR b c              means (a OR b) c. Brackets work too
+In a shell, put quotes around a query with brackets, quotes or a *. Dates and times are
+local.
+
+An ID is the start of a longer one and never changes. A Message-ID will do wherever
+an ID does. "you" is the owner of the mail, and "answered" is what the owner answered.
+"words in an earlier message" marks one that lacks some of the words itself, such as an
+answer to a message that has them.
+
+find    -n N (how many), --all, --threads (a line for each conversation), --json
+read    --thread, --quotes (with what's quoted), --headers, --json
+save    --to DIR (or the current folder). It never replaces a file
+update  takes in new mail. find, read, save and path do so by themselves
+        the first time: postie update --me=ADDRESS,ADDRESS… [--maildir=DIR]
+        --rebuild makes the index again
+--json gives an object on each line. find ends with one that has the total.
+Errors go to standard output with exit status 1. Finding nothing isn't one.
+
+"""

@@ -1,0 +1,71 @@
+-- What the folders of a mail account are for, going by their names.
+import data/list as list
+import text/scan as scan
+
+export Kind (..), kind, number, from-number, from-word, word, is-hidden
+
+data Kind
+  | Inbox
+  | Sent
+  | Archive
+  | Trash
+  | Spam
+  | Drafts
+  | Other
+  deriving (Eq, Show)
+
+-- | The kind of a folder, from its path. A folder inside one that has a kind is of the
+-- same kind.
+kind: String -> Kind
+kind path = first-known (list/reverse (scan/string-split-on "/" (scan/string-downcase-ascii path)))
+
+first-known: List String -> Kind
+first-known names = case names of
+  [] -> Other
+  name : rest -> case named name of
+    Other -> first-known rest
+    found -> found
+
+#[inline(never)]
+named: String -> Kind
+named name =
+  if name == "inbox" then Inbox
+  else if list/elem name ["sent", "sent items", "sent mail", "sent messages", "sent-mail"] then Sent
+  else if list/elem name ["archive", "archives", "all mail"] then Archive
+  else if list/elem name ["trash", "deleted items", "deleted messages", "bin", "deleted"] then Trash
+  else if list/elem name ["spam", "junk", "junk mail", "junk e-mail", "junk email", "bulk mail"] then Spam
+  else if list/elem name ["drafts", "draft"] then Drafts
+  else Other
+
+every: List (Kind, I64, String)
+every = [(Inbox, 1, "inbox"), (Sent, 2, "sent"), (Archive, 3, "archive"), (Trash, 4, "trash"), (Spam, 5, "spam"), (Drafts, 6, "drafts"), (Other, 0, "")]
+
+number: Kind -> I64
+number wanted = case list/find (\(one, _, _) -> one == wanted) every of
+  Some (_, code, _) -> code
+  None -> 0
+
+#[inline(never)]
+from-number: I64 -> Kind
+from-number code = case list/find (\(_, one, _) -> one == code) every of
+  Some (found, _, _) -> found
+  None -> Other
+
+-- | The kind that a word in a query means.
+from-word: String -> Option Kind
+from-word text = case scan/string-downcase-ascii text of
+  "" -> None
+  "junk" -> Some Spam
+  "deleted" -> Some Trash
+  "draft" -> Some Drafts
+  "all" -> None
+  name -> map (\(found, _, _) -> found) (list/find (\(_, _, one) -> one == name) every)
+
+word: Kind -> String
+word wanted = case list/find (\(one, _, _) -> one == wanted) every of
+  Some (_, _, name) -> name
+  None -> ""
+
+-- | Whether a search leaves out what's in such a folder unless it asks for it.
+is-hidden: Kind -> Bool
+is-hidden found = found == Trash || found == Spam

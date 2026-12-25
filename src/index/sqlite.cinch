@@ -1,0 +1,320 @@
+-- SQLite's C interface, as much of it as the index uses.
+--
+-- A connection is linear, and so is a statement in use, so the type checker makes every path
+-- close the one and give back the other. A row is only ever lent to the function that reads
+-- it.
+import buffer
+import data/bytes as bytes
+import data/list as list
+import data/nat as nat
+import data/option as option
+import data/string as string
+
+export Database, Mode (..), open, close
+export Error (..), show-error
+export Value (..), run, run-each, script, fold, rows, first-row, each-first
+export Row, text, integer, blob, optional-text, optional-integer
+export last-row-id
+
+-- | A failed call: SQLite's result code and its explanation.
+data Error = { code: I32, message: String }
+  deriving (Eq, Show)
+
+show-error: Error -> String
+show-error failure = failure.message
+
+data %1 Database
+  | Database I64
+
+data %1 Statement
+  | Statement I64
+
+-- | How to open a file. Only `Create` makes one that isn't there.
+data Mode
+  | ReadOnly
+  | ReadWrite
+  | Create
+
+-- | What a statement's parameters can hold.
+data Value
+  | Null
+  | Integer I64
+  | Text String
+  | Written Bytes
+  -- ^ text too, which has to be UTF-8
+  | Blob Bytes
+
+-- | The current row of a statement.
+data Row
+  | Row I64
+
+foreign import ccall "sqlite3_open_v2" open-raw: I64 -> I64 -> I32 -> I64 -> [IO] I32
+foreign import ccall "postie_close" close-raw: I64 -> [IO] I32
+foreign import ccall "sqlite3_busy_timeout" busy-timeout-raw: I64 -> I32 -> [IO] I32
+foreign import ccall "sqlite3_errmsg" message-raw: I64 -> [IO] I64
+foreign import ccall "sqlite3_exec" exec-raw: I64 -> I64 -> I64 -> I64 -> I64 -> [IO] I32
+foreign import ccall "sqlite3_last_insert_rowid" last-row-id-raw: I64 -> [IO] I64
+foreign import ccall "postie_prepare" prepare-raw: I64 -> I64 -> I64 -> [IO] I32
+foreign import ccall "postie_release" release-raw: I64 -> [IO] Unit
+foreign import ccall "sqlite3_reset" reset-raw: I64 -> [IO] I32
+foreign import ccall "sqlite3_step" step-raw: I64 -> [IO] I32
+foreign import ccall "sqlite3_db_handle" owner-raw: I64 -> [IO] I64
+foreign import ccall "sqlite3_bind_null" bind-null-raw: I64 -> I32 -> [IO] I32
+foreign import ccall "sqlite3_bind_int64" bind-integer-raw: I64 -> I32 -> I64 -> [IO] I32
+foreign import ccall "sqlite3_bind_text" bind-text-raw: I64 -> I32 -> I64 -> I32 -> I64 -> [IO] I32
+foreign import ccall "sqlite3_bind_blob" bind-blob-raw: I64 -> I32 -> I64 -> I32 -> I64 -> [IO] I32
+foreign import ccall "sqlite3_column_blob" blob-raw: I64 -> I32 -> [IO] I64
+foreign import ccall "sqlite3_column_int64" integer-raw: I64 -> I32 -> [IO] I64
+foreign import ccall "sqlite3_column_text" text-raw: I64 -> I32 -> [IO] I64
+foreign import ccall "sqlite3_column_bytes" size-raw: I64 -> I32 -> [IO] I32
+foreign import ccall "sqlite3_column_type" type-raw: I64 -> I32 -> [IO] I32
+foreign import ccall "sqlite3_system_errno" system-error-raw: I64 -> [IO] I32
+foreign import ccall "strerror" system-message-raw: I32 -> [IO] I64
+
+-- | Open a database file.
+open: Mode -> String -> [IO] Result Error Database
+open mode path = do
+  let
+    name = c-string path
+    slot = bytes/new 8
+  code <- hold name (hold slot (open-raw (bytes-data name) (bytes-data slot) (open-flags mode) 0))
+  let connection = pointer-in slot
+  if code == 0 then do
+      _ <- busy-timeout-raw connection 10000
+      Ok (Database connection)
+    else do
+      failure <- explain code connection
+      _ <- close-raw connection
+      Err failure
+
+open-flags: Mode -> I32
+open-flags mode = case mode of
+  ReadOnly -> 1
+  ReadWrite -> 2
+  Create -> 6
+
+close: Database %1 -> [IO] Unit
+close (Database connection) = do
+  _ <- close-raw connection
+  ()
+
+-- | The address that C stored in an eight-byte buffer.
+pointer-in: { slot: Bytes | bytes/len slot == 8 } -> I64
+pointer-in slot = wrapping-u64-to-i64 (bytes/load-le64 slot 0)
+
+-- | What went wrong, with the system's reason if a file is to blame.
+explain: I32 -> I64 -> [IO] Error
+explain code connection = do
+  address <- message-raw connection
+  message <- text-from address
+  number <- system-error-raw connection
+  if number == 0 || (code /= 10 && code /= 14) then Error { code, message } else do
+    reason <- system-message-raw number
+    why <- text-from reason
+    Error { code, message = string/concat-all [message, ": ", why] }
+
+-- | Copy text that C owns.
+text-at: I64 -> I64 -> [IO] String
+text-at address size = do
+  raw <- copy-from address (option/from 0 (nat/checked-from-i64 size))
+  option/from "" (string/from-bytes raw)
+
+-- | Turn a result code into a result that explains it.
+finished: I32 -> I64 -> [IO] Result Error Unit
+finished code connection =
+  if code == 0 || code == row-ready || code == done then Ok () else do
+    failure <- explain code connection
+    Err failure
+
+-- | What `sqlite3_step` returns when there is a row to read.
+row-ready: I32
+row-ready = 100
+
+-- | What `sqlite3_step` returns after the last row.
+done: I32
+done = 101
+
+-- | Run statements that take no parameters and give no rows.
+script: Ref Database -> String -> [IO] Result Error Unit
+script database sql = do
+  let
+    text = c-string sql
+    connection = address-of database
+  code <- hold text (exec-raw connection (bytes-data text) 0 0 0)
+  finished code connection
+
+address-of: Ref Database -> I64
+address-of database = case database of
+  Database connection -> copyOut connection
+
+prepare: Ref Database -> String -> [IO] Result Error Statement
+prepare database sql = do
+  let
+    text = c-string sql
+    slot = bytes/new 8
+    connection = address-of database
+  code <- hold text (hold slot (prepare-raw connection (bytes-data text) (bytes-data slot)))
+  if code == 0 then Ok (Statement (pointer-in slot)) else do
+    failure <- explain code connection
+    Err failure
+
+release: Statement %1 -> [IO] Unit
+release (Statement compiled) = release-raw compiled
+
+-- | Bind values to a statement's parameters, which count from one.
+bind: I64 -> I32 -> List Value -> [IO] Result Error Unit
+bind compiled index values = case values of
+  [] -> Ok ()
+  value : rest -> do
+    code <- bind-one compiled index value
+    if code == 0 then bind compiled (wrapping-add-i32 index 1) rest else do
+      connection <- owner-raw compiled
+      failure <- explain code connection
+      Err failure
+
+bind-one: I64 -> I32 -> Value -> [IO] I32
+bind-one compiled index value = case value of
+  Null -> bind-null-raw compiled index
+  Integer number -> bind-integer-raw compiled index number
+  Text content -> do
+    let raw = string/to-bytes content
+    -- The last argument asks SQLite to copy the text before it returns.
+    hold raw (bind-text-raw compiled index (bytes-data raw) (wrapping-i64-to-i32 (bytes/len-i64 raw)) (-1))
+  Written raw -> hold raw (bind-text-raw compiled index (bytes-data raw) (wrapping-i64-to-i32 (bytes/len-i64 raw)) (-1))
+  Blob raw -> hold raw (bind-blob-raw compiled index (bytes-data raw) (wrapping-i64-to-i32 (bytes/len-i64 raw)) (-1))
+
+compiled-of: Ref Statement -> I64
+compiled-of statement = case statement of
+  Statement compiled -> copyOut compiled
+
+-- | Run one statement that gives no rows.
+run: Ref Database -> String -> List Value -> [IO] Result Error Unit
+run database sql values = fold database sql values () (\_ _ -> ())
+
+-- | Run one statement for each list of values. SQLite compiles it once, which makes this
+-- the way to add many rows.
+run-each: Ref Database -> String -> List (List Value) -> [IO] Result Error Unit
+run-each database sql lists = do
+  statement <-? prepare database sql
+  let compiled = compiled-of statement
+  outcome <- step-each compiled lists
+  release statement
+  outcome
+
+step-each: I64 -> List (List Value) -> [IO] Result Error Unit
+step-each compiled lists = case lists of
+  [] -> Ok ()
+  values : rest -> do
+    _ <-? drain compiled values () (\_ _ -> ())
+    _ <- reset-raw compiled
+    step-each compiled rest
+
+-- | Run a query and combine its rows in order.
+fold: forall a. Ref Database -> String -> List Value -> a -> (a -> Ref Row -> [IO] a) -> [IO] Result Error a
+fold database sql values start combine = do
+  statement <-? prepare database sql
+  let compiled = compiled-of statement
+  outcome <- drain compiled values start combine
+  release statement
+  outcome
+
+drain: forall a. I64 -> List Value -> a -> (a -> Ref Row -> [IO] a) -> [IO] Result Error a
+drain compiled values start combine = do
+  _ <-? bind compiled 1 values
+  each-row compiled start combine
+
+#[diverges]
+each-row: forall a. I64 -> a -> (a -> Ref Row -> [IO] a) -> [IO] Result Error a
+each-row compiled so-far combine = do
+  code <- step-raw compiled
+  if code == row-ready then do
+      next <- combine so-far (borrow (Row compiled))
+      each-row compiled next combine
+    else do
+      connection <- owner-raw compiled
+      _ <-? finished code connection
+      Ok so-far
+
+-- | Every row of a query, each read by the same function.
+rows: forall a. Ref Database -> String -> List Value -> (Ref Row -> [IO] a) -> [IO] Result Error (List a)
+rows database sql values read = do
+  backwards <-? fold database sql values [] (\found row -> do
+    value <- read row
+    value : found)
+  Ok (list/reverse backwards)
+
+-- | The first row of a query, if there is one.
+first-row: forall a. Ref Database -> String -> List Value -> (Ref Row -> [IO] a) -> [IO] Result Error (Option a)
+first-row database sql values read = do
+  found <-? rows database sql values read
+  Ok (list/head found)
+
+-- | The first row that one statement gives for each list of values, if it gives any.
+each-first: forall a. Ref Database -> String -> List (List Value) -> (Ref Row -> [IO] a) -> [IO] Result Error (List (Option a))
+each-first database sql lists read = do
+  statement <-? prepare database sql
+  let compiled = compiled-of statement
+  outcome <- first-each compiled lists read
+  release statement
+  outcome
+
+first-each: forall a. I64 -> List (List Value) -> (Ref Row -> [IO] a) -> [IO] Result Error (List (Option a))
+first-each compiled lists read = case lists of
+  [] -> Ok []
+  values : rest -> do
+    _ <-? bind compiled 1 values
+    code <- step-raw compiled
+    here <- (if code == row-ready then do
+        value <- read (borrow (Row compiled))
+        Ok (Some value)
+      else do
+        connection <- owner-raw compiled
+        ended <- finished code connection
+        map (\_ -> None) ended)
+    _ <- reset-raw compiled
+    first <-? here
+    others <-? first-each compiled rest read
+    Ok (first : others)
+
+text: Ref Row -> I32 -> [IO] String
+text row column = case row of
+  Row compiled -> do
+    let raw = copyOut compiled
+    address <- text-raw raw column
+    size <- size-raw raw column
+    text-at address (i32-to-i64 size)
+
+blob: Ref Row -> I32 -> [IO] Bytes
+blob row column = case row of
+  Row compiled -> do
+    let raw = copyOut compiled
+    address <- blob-raw raw column
+    size <- size-raw raw column
+    copy-from address (option/from 0 (nat/checked-from-i64 (i32-to-i64 size)))
+
+integer: Ref Row -> I32 -> [IO] I64
+integer row column = case row of
+  Row compiled -> integer-raw (copyOut compiled) column
+
+is-null: Ref Row -> I32 -> [IO] Bool
+is-null row column = case row of
+  Row compiled -> do
+    kind <- type-raw (copyOut compiled) column
+    kind == 5
+
+optional-text: Ref Row -> I32 -> [IO] Option String
+optional-text row column = do
+  missing <- is-null row column
+  if missing then None else do
+    found <- text row column
+    Some found
+
+optional-integer: Ref Row -> I32 -> [IO] Option I64
+optional-integer row column = do
+  missing <- is-null row column
+  if missing then None else do
+    found <- integer row column
+    Some found
+
+last-row-id: Ref Database -> [IO] I64
+last-row-id database = last-row-id-raw (address-of database)

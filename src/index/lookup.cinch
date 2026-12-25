@@ -1,0 +1,176 @@
+-- What the index knows of a message, for the commands that show it.
+import algebra/semigroup
+import data/list as list
+import data/option as option
+import data/string as string
+import text/scan as scan
+
+import index/ident as ident
+import index/sqlite
+import index/sqlite as sqlite
+import lists
+import mail/flag as flag
+import mail/flag (Flags, Replied, Draft)
+import mail/mailbox (Kind)
+import mail/mailbox as mailbox
+import strings
+
+export Person (..), Copy (..), Summary (..), summaries, summary, answered-sql, short-id
+export Identity (..), identify, conversation-of, conversation-members
+export folders, folder-name, Mailbox (..)
+
+data Person = { address: String, name: String, mine: Bool }
+
+-- | A file of a message.
+data Copy = { folder: String, name: String, kind: Kind }
+
+data Summary =
+  { row: I64
+  , hash: I64
+  , conversation: I64
+  , date: I64
+  , flags: Flags
+  , answered: Bool
+  -- ^ by the owner, from any account
+  , message-id: Option String
+  , subject: String
+  , from: List Person
+  , to: List Person
+  , cc: List Person
+  , bcc: List Person
+  , files: List String
+  , copies: List Copy
+  }
+
+summaries: Ref Database -> List I64 -> [IO] Result Error (List Summary)
+summaries database rows = do
+  found <-? each-ok (summary database) rows
+  Ok (list/filter-map (\one -> one) found)
+
+-- | Whether the owner has answered `message m`, from any account.
+--
+-- An update to an invitation has the same position as the invitation. So an answer to a
+-- position is only one to the messages that were there by then, give or take five minutes
+-- between two clocks.
+answered-sql: String
+answered-sql =
+  let bits flags = string/from-i64 (flag/to-bits (flag/from-list flags))
+  in string/concat-all
+    [ "(m.flags & ", bits [Replied], " <> 0 OR EXISTS (SELECT 1 FROM answer a CROSS JOIN message r ON r.id = a.message WHERE r.flags & ", bits [Draft]
+    , " = 0 AND (a.parent = m.hash OR (a.parent = m.position AND r.date >= m.date - 300))))"
+    ]
+
+summary: Ref Database -> I64 -> [IO] Result Error (Option Summary)
+summary database row = do
+  let statement = string/concat-all ["SELECT m.hash, m.conversation, m.date, m.flags, d.message_id, d.subject, d.people, d.files, ", answered-sql, " FROM message m JOIN detail d ON d.message = m.id WHERE m.id = ?"]
+  found <-? sqlite/first-row database statement [Integer row] (\each -> do
+    hash <- integer each 0
+    conversation <- integer each 1
+    date <- integer each 2
+    flags <- integer each 3
+    message-id <- optional-text each 4
+    subject <- text each 5
+    people <- text each 6
+    files <- text each 7
+    answered <- integer each 8
+    ( people
+    , Summary
+        { row, hash, conversation, date, flags = flag/from-bits flags, answered = answered /= 0, message-id, subject
+        , from = [], to = [], cc = [], bcc = []
+        , files = list/filter (\one -> one /= "") (scan/string-split-on "\n" files)
+        , copies = []
+        }))
+  case found of
+    None -> Ok None
+    Some (people, known) -> do
+      roles <-? each-ok (persons database) (strings/split ";" people)
+      copies <-? sqlite/rows database "SELECT f.path, p.name, f.kind FROM place p JOIN folder f ON f.id = p.folder WHERE p.message = ? ORDER BY f.kind, f.path, p.name" [Integer row] (\each -> do
+        folder <- text each 0
+        name <- text each 1
+        kind <- integer each 2
+        Copy { folder, name, kind = mailbox/from-number kind })
+      let role at = option/from [] (list/nth at roles)
+      Ok (Some ({ ..known, from = role 0, to = role 1, cc = role 2, bcc = role 3, copies }))
+
+persons: Ref Database -> String -> [IO] Result Error (List Person)
+persons database numbers = do
+  found <-? sqlite/each-first database "SELECT address, name, mine FROM person WHERE id = ?" (map (\one -> [Integer one]) (list/filter-map strings/number (scan/string-split-on "," numbers))) (\row -> do
+    address <- text row 0
+    name <- text row 1
+    mine <- integer row 2
+    Person { address, name, mine = mine == 1 })
+  Ok (list/filter-map (\one -> one) found)
+
+-- IDs
+
+-- | The start of a message's ID that stands for no other message: six characters, or as
+-- many as it takes.
+short-id: Ref Database -> I64 -> [IO] Result Error String
+short-id database hash = do
+  before <-? sqlite/first-row database "SELECT max(hash) FROM message WHERE hash < ?" [Integer hash] (\row -> optional-integer row 0)
+  after <-? sqlite/first-row database "SELECT min(hash) FROM message WHERE hash > ?" [Integer hash] (\row -> optional-integer row 0)
+  let
+    whole = ident/written hash
+    neighbours = map ident/written (list/filter-map (\one -> option/from None one) [before, after])
+    shared = list/foldl (\most other -> larger most (in-common whole other)) 5 neighbours
+  Ok (string/slice whole 0 (shared + 1))
+
+larger: Nat -> Nat -> Nat
+larger one other = if one > other then one else other
+
+-- | How many characters two texts have in common at their start.
+in-common: String -> String -> Nat
+in-common one other =
+  let (same, _) = list/span (\(a, b) -> a == b) (list/zip (string/unpack one) (string/unpack other))
+  in list/length-nat same
+
+data Identity
+  | Unknown
+  | Known (List I64)
+  -- ^ the rows of one message, or of several with the same Message-ID
+  | Several I64
+  -- ^ how many messages a short ID could stand for
+
+-- | What an ID or a Message-ID stands for.
+identify: Ref Database -> String -> [IO] Result Error Identity
+identify database written = do
+  short <-? (case ident/range written of
+    Some (low, high) -> sqlite/rows database "SELECT id, hash FROM message WHERE hash BETWEEN ? AND ? ORDER BY date DESC LIMIT 1000" [Integer low, Integer high] (\row -> do
+      id <- integer row 0
+      hash <- integer row 1
+      (id, hash))
+    None -> Ok [])
+  case unique (map (\(_, hash) -> hash) short) of
+    [_] -> Ok (Known (map (\(id, _) -> id) short))
+    [] -> do
+      rows <-? sqlite/rows database "SELECT id FROM message WHERE hash = ? ORDER BY date DESC" [Integer (ident/hash (string/to-bytes written))] (\row -> integer row 0)
+      Ok (if list/is-empty rows then Unknown else Known rows)
+    several -> Ok (Several (list/foldl (\total _ -> wrapping-add-i64 total 1) 0 several))
+
+-- Conversations
+
+conversation-of: Ref Database -> I64 -> [IO] Result Error (Option I64)
+conversation-of database row = sqlite/first-row database "SELECT conversation FROM message WHERE id = ?" [Integer row] (\each -> integer each 0)
+
+-- | The rows of a conversation's messages with their flags, oldest first.
+conversation-members: Ref Database -> I64 -> [IO] Result Error (List (I64, Flags))
+conversation-members database conversation =
+  sqlite/rows database "SELECT id, flags FROM message WHERE conversation = ? ORDER BY date, id" [Integer conversation] (\row -> do
+    id <- integer row 0
+    flags <- integer row 1
+    (id, flag/from-bits flags))
+
+-- Folders
+
+data Mailbox = { number: I64, path: String, kind: Kind }
+
+folders: Ref Database -> [IO] Result Error (List Mailbox)
+folders database = sqlite/rows database "SELECT id, path, kind FROM folder ORDER BY path" [] (\row -> do
+  number <- integer row 0
+  path <- text row 1
+  kind <- integer row 2
+  Mailbox { number, path, kind = mailbox/from-number kind })
+
+-- | A folder's name for people. The maildir itself can be a folder too.
+folder-name: String -> String
+folder-name path = if path == "" then "/" else path

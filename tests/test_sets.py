@@ -1,0 +1,155 @@
+"""Queries on the made-up corpus: what operators do to the results of their parts."""
+
+from collections import defaultdict
+from functools import cache
+
+from hypothesis import given
+from hypothesis import strategies as st
+
+from world import World
+
+WORDS = [
+    "budget",
+    "wombat",
+    "capy*",
+    '"garden party"',
+    "予算",
+    "привет",
+    "foo_bar",
+    "report",
+    "tea",
+]
+PARTS = [
+    *WORDS, "from:me", "to:me", "from:quinn", "with:zoe",
+    "cc:jimbo", "from:@example.org", "from:example.com", "subject:report", "subject:re", "filename:pdf", "has:attachment",
+    "is:unread", "is:read", "is:flagged", "is:answered", "in:inbox", "in:sent", "in:archive", "in:drafts", "in:lists/dev",
+    "account:archive", "after:2026-12-01", "before:2025-06-01", "newer_than:2y", "older_than:3y",
+]  # fmt: skip
+
+atoms = st.sampled_from(PARTS)
+queries = st.recursive(
+    atoms.map(lambda one: ("part", one)),
+    lambda inner: (
+        st.tuples(st.just("not"), inner)
+        | st.tuples(st.just("all"), st.lists(inner, min_size=2, max_size=3))
+        | st.tuples(st.just("any"), st.lists(inner, min_size=2, max_size=3))
+    ),
+    max_leaves=6,
+)
+
+
+@cache
+def found(world: World, query: str) -> frozenset[str]:
+    rows = world.objects("find", "--all", query)
+    total = rows.pop()
+    assert total["total"] == total["shown"] == len(rows)
+    times = [row["time"] for row in rows]
+    assert times == sorted(times, reverse=True)
+    return frozenset(place["path"] for row in rows for place in row["places"][:1])
+
+
+def written(query) -> str:
+    match query:
+        case ("part", one):
+            return one
+        case ("not", inner):
+            return f"-({written(inner)})"
+        case ("all", some):
+            return "(" + " ".join(map(written, some)) + ")"
+        case _:
+            return "(" + " OR ".join(map(written, query[1])) + ")"
+
+
+def expected(world: World, query) -> frozenset[str]:
+    """What the parts of a query say of the messages that match, each taken by itself."""
+    match query:
+        case ("part", one):
+            return found(world, f"in:anywhere {one}")
+        case ("not", inner):
+            return found(world, "in:anywhere") - expected(world, inner)
+        case ("all", some):
+            return frozenset.intersection(*(expected(world, one) for one in some))
+        case _:
+            return frozenset.union(*(expected(world, one) for one in query[1]))
+
+
+def parts(query) -> list:
+    """What a query asks for, one after another. Brackets in brackets change nothing."""
+    return [part for one in query[1] for part in parts(one)] if query[0] == "all" else [query]
+
+
+def kind(query) -> str:
+    """Whether a part asks for words that can be anywhere, for messages without them, or for
+    something else."""
+    match query:
+        case ("part", one):
+            return "words" if one in WORDS else "other"
+        case ("not", inner):
+            return {"words": "without", "without": "words", "other": "other"}[kind(inner)]
+        case ("any", some) if all(kind(one) == "words" for one in some):
+            return "words"
+        case _:
+            return "other"
+
+
+@cache
+def conversations(world: World) -> list[list[tuple[int, str]]]:
+    """The messages of each conversation, oldest first."""
+    rows = world.objects("find", "--all", "in:anywhere")[:-1]
+    members = defaultdict(list)
+    for row in rows:
+        members[row["thread"]].append((row["time"], row["places"][0]["path"]))
+    return [sorted(some) for some in members.values()]
+
+
+def completing(world: World, query) -> list[set[str]]:
+    """For each conversation without a message that meets the query, the first message that
+    does, but for words in earlier ones. Several can have the same time."""
+    sets = defaultdict(list)
+    for one in parts(query):
+        sets[kind(one)].append(expected(world, one))
+    everything = found(world, "in:anywhere")
+    said, others = sets["words"], sets["other"]
+    unwanted = [everything - one for one in sets["without"]]
+    if not said or (len(said) == 1 and not others and not unwanted):
+        return []
+    allowed = frozenset.intersection(found(world, ""), *others)
+    whole = allowed & expected(world, query)
+    out = []
+    for members in conversations(world):
+        until = {
+            path: [other for at, other in members if at <= time]
+            for time, path in members
+            if path in allowed
+        }
+        completed = [
+            (time, path)
+            for time, path in members
+            if path in until
+            and all(any(other in some for other in until[path]) for some in said)
+            and not any(other in some for other in until[path] for some in unwanted)
+            and (others or unwanted or any(path in some for some in said))
+        ]
+        if completed and not any(path in whole for _, path in members):
+            out.append({path for time, path in completed if time == completed[0][0]})
+    return out
+
+
+@given(queries)
+def test_operators(everything: World, query) -> None:
+    rows = found(everything, written(query))
+    whole = expected(everything, query) & found(everything, "")
+    assert whole <= rows
+    rest = rows - whole
+    some = completing(everything, query)
+    assert len(rest) == len(some) and all(len(rest & one) == 1 for one in some)
+
+
+@given(queries)
+def test_conversations(everything: World, query) -> None:
+    """A conversation is found if one of its messages is."""
+    text = written(query)
+    rows = everything.objects("find", "--all", "--threads", text)
+    matching = {row["thread"] for row in everything.objects("find", "--all", text)[:-1]}
+    assert {row["thread"] for row in rows[:-1]} == matching
+    assert rows[-1]["total"] == len(matching) == len(rows) - 1

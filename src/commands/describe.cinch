@@ -1,0 +1,128 @@
+-- How messages are written, on a line and as JSON.
+import algebra/semigroup
+import data/int as int
+import data/json
+import data/list as list
+import data/option as option
+import data/string (concat-all)
+import data/string as string
+import text/json as json
+
+import commands/session (Session)
+import index/ident as ident
+import index/lookup as lookup
+import index/lookup (Summary, Person, Copy)
+import index/scan as folders
+import lists
+import local-time
+import mail/address (Address)
+import mail/address as address
+import mail/flag as flag
+import mail/flag (Flag, Seen, Flagged, Draft, Mine, Forward, Invitation, Response)
+import strings
+import visible as visible
+
+export one-line, first-line, who, people, path-of, count, plural
+export print-json, object, array, texts, thing, whole-number, message-fields
+
+-- Lines
+
+-- | A message on one line: its ID, date, sender and subject, and then where it is and what
+-- else is known of it.
+one-line: Session -> String -> String -> Summary -> String
+one-line session id about one =
+  string/join
+    [ id, local-time/formatted "%Y-%m-%d %H:%M" session.zone one.date, who one
+    , if one.subject == "" then "(no subject)" else visible/line one.subject
+    , concat-all ["[", string/join (list/filter (\part -> part /= "") [about, string/join (place-names one) ", ", string/join (qualities one) ", ", files one]) "; ", "]"]
+    ] "  "
+
+-- | A message's ID, where it is, and what's known of it, for the line above its headers.
+first-line: String -> String -> Summary -> String
+first-line id about one = concat-all [id, "  [", string/join (list/filter (\part -> part /= "") [about, string/join (place-names one) ", ", string/join (qualities one) ", "]) "; ", "]"]
+
+-- | Who sent a message, or to whom the owner did.
+who: Summary -> String
+who one =
+  if flag/has Mine one.flags then
+      let others = list/filter (\each -> not each.mine) (one.to <> one.cc <> one.bcc)
+      in case others of
+        [] -> "you"
+        first : rest -> concat-all ["you to ", person first, if list/is-empty rest then "" else string/concat " +" (string/from-nat (list/length-nat rest))]
+    else case one.from of
+      first : _ -> person first
+      [] -> "(no sender)"
+
+person: Person -> String
+person one = visible/line (if one.name == "" then one.address else one.name)
+
+-- | People with their names and addresses, as a header has them.
+people: List Person -> String
+people them = string/join (map (\one -> visible/line (address/show-address (Address { name = Some one.name, email = one.address }))) them) ", "
+
+place-names: Summary -> List String
+place-names one = unique (map (\copy -> visible/line (lookup/folder-name copy.folder)) one.copies)
+
+qualities: Summary -> List String
+qualities one =
+  let
+    known name wanted = if flag/has name one.flags then [wanted] else []
+  in (if flag/has Seen one.flags then [] else ["unread"]) <> known Flagged "flagged" <> (if one.answered then ["answered"] else [])
+    <> known Draft "draft" <> known Invitation "invitation" <> known Response "calendar reply"
+
+files: Summary -> String
+files one = if list/is-empty one.files then "" else plural (count one.files) "file"
+
+count: forall a. List a -> I64
+count items = list/foldl (\total _ -> wrapping-add-i64 total 1) 0 items
+
+-- | `1 message`, `12 messages` or `2 replies`.
+plural: I64 -> String -> String
+plural number thing =
+  let several = option/maybe (string/concat thing "s") (\stem -> string/concat stem "ies") (strings/before "y" thing)
+  in concat-all [string/from-i64 number, " ", if number == 1 then thing else several]
+
+-- JSON
+
+print-json: Json -> String
+print-json value = string/concat (json/print value) "\n"
+
+object: List (String, Json) -> Json
+object fields = list/foldr (\(name, value) rest -> JObj name value rest) JObjEnd fields
+
+array: List Json -> Json
+array values = list/foldr JArr JArrEnd values
+
+texts: List String -> Json
+texts values = array (map JStr values)
+
+whole-number: I64 -> Json
+whole-number value = JNum (int/from-i64 value)
+
+thing: Option String -> Json
+thing value = option/maybe JNull JStr value
+
+message-fields: Session -> Option Summary -> Summary -> List (String, Json)
+message-fields session first one =
+  [ ("id", JStr (ident/written one.hash))
+  , ("message_id", thing one.message-id)
+  , ("thread", JStr (ident/written (option/maybe one.hash (\each -> each.hash) first)))
+  , ("date", JStr (local-time/formatted "%Y-%m-%dT%H:%M:%S%:z" session.zone one.date))
+  , ("time", whole-number one.date)
+  , ("from", array (map person-object one.from))
+  , ("to", array (map person-object one.to))
+  , ("cc", array (map person-object one.cc))
+  , ("bcc", array (map person-object one.bcc))
+  , ("subject", JStr (visible/line one.subject))
+  , ("mine", is Mine), ("unread", JBool (not (flag/has Seen one.flags))), ("flagged", is Flagged), ("answered", JBool one.answered), ("draft", is Draft)
+  , ("forward", is Forward), ("invitation", is Invitation), ("calendar_reply", is Response)
+  , ("places", array (map (\copy -> object [("folder", JStr copy.folder), ("path", JStr (path-of session copy))]) one.copies))
+  , ("attachments", array (map (\name -> object [("name", JStr name)]) one.files))
+  ]
+  where is quality = JBool (flag/has quality one.flags)
+
+person-object: Person -> Json
+person-object one = object [("name", JStr (visible/line one.name)), ("address", JStr one.address)]
+
+path-of: Session -> Copy -> String
+path-of session copy = concat-all [folders/below session.root copy.folder, "/", copy.name]

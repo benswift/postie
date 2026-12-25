@@ -1,0 +1,163 @@
+-- `postie update`: makes the index and keeps it up to date.
+import algebra/semigroup
+import data/list as list
+import data/option as option
+import data/result (map-err)
+import data/string (concat-all)
+import data/string as string
+import text/scan as scan
+
+import commands/describe as describe
+import commands/session (Failure)
+import commands/session as session
+import console (print, complain)
+import files as files
+import index/sqlite
+import index/sqlite as sqlite
+import index/store as store
+import index/store (Setup, Problem, Absent, Outdated, Broken)
+import index/update as update
+import index/update (Progress, Reading, Comparing, Tally)
+import index/words as words
+import lists
+import local-time as local-time
+import options as options
+import options (Given)
+import strings
+import visible as visible
+
+export run
+
+run: Given -> [IO] Result Failure Unit
+run given =
+  if not (list/is-empty given.words) then Err (session/failure (concat-all ["update takes no such word: ", string/join given.words " "]))
+  else do
+    path <- session/index-path
+    _ <-? about "the index" (files/make-folders files/private (above path))
+    held <-? about "the index" (files/alone True (string/concat path ".lock") (\_ -> locked path given))
+    option/from (Ok ()) held
+
+about: forall a. String -> ([IO] Result String a) -> [IO] Result Failure a
+about thing action = do
+  outcome <- action
+  map-err (\why -> session/failure (concat-all [thing, ": ", why])) outcome
+
+above: String -> String
+above path = string/join (list/reverse (list/drop 1 (list/reverse (scan/string-split-on "/" path)))) "/"
+
+-- | What an index is made with: the maildir, and the owner's addresses.
+data Source = { root: String, mine: String }
+
+-- | Bring the index up to date, or make a new one if there's none that will do.
+locked: String -> Given -> [IO] Result Failure Unit
+locked path given = do
+  before <- source-in path
+  wanted <-? source given before
+  let as-before = option/maybe False (\one -> one.root == wanted.root && one.mine == wanted.mine) before
+  opened <- store/open-index path
+  case opened of
+    Ok database | as-before && not (options/has "rebuild" given) -> do
+      outcome <- filled database wanted
+      sqlite/close database
+      outcome
+    Ok database -> do
+      sqlite/close database
+      replaced path wanted
+    Err Absent -> made path wanted
+    Err (Broken failed) | not (options/has "rebuild" given) && not (options/has "me" given) -> Err (Failure
+      { problem = string/concat "the index can't be read: " (sqlite/show-error failed), instead = Some "postie update --rebuild" })
+    Err _ -> replaced path wanted
+
+-- | What an index was made with, whatever version of the program made it.
+source-in: String -> [IO] Option Source
+source-in path = do
+  there <- files/details path
+  case there of
+    Ok (Some _) -> do
+      opened <- sqlite/open sqlite/ReadOnly path
+      case opened of
+        Err _ -> None
+        Ok database -> do
+          root <- store/setting database "maildir"
+          mine <- store/setting database "me"
+          sqlite/close database
+          case (root, mine) of
+            (Ok (Some one), Ok (Some other)) -> Some (Source { root = one, mine = other })
+            _ -> None
+    _ -> None
+
+-- | What to make an index with: what the options say, or else what it was made with before.
+source: Given -> Option Source -> [IO] Result Failure Source
+source given before = do
+  mine <-? (case options/value "me" given of
+    None -> option/maybe (Err (Failure { problem = "postie has to know which addresses are yours, to tell what you wrote", instead = Some session/begin })) (\one -> Ok one.mine) before
+    Some written ->
+      let
+        addresses = map strings/lowered (list/filter (\one -> one /= "") (map scan/string-strip (scan/string-split-on "," written)))
+        wrong = list/filter (\one -> not (string/has-substring "@" one) || string/has-substring " " one) addresses
+      in case wrong of
+        one : _ -> Err (session/failure (concat-all ["\"", one, "\" isn't an address"]))
+        [] | list/is-empty addresses -> Err (session/failure "--me needs an address")
+        [] -> Ok (string/join (list/sort (unique addresses)) ","))
+  root <-? about "the maildir" (case options/value "maildir" given of
+    Some written -> files/whole written
+    None -> option/maybe (files/whole "~/Maildir") (\one -> (Ok one.root)) before)
+  Ok (Source { root, mine })
+
+-- | Make an index where there's none.
+made: String -> Source -> [IO] Result Failure Unit
+made path wanted = do
+  -- SQLite makes files that anybody can read, but keeps the permissions of one that's there
+  _ <-? about "the index" (files/create path (string/to-bytes ""))
+  created <- store/create path
+  case created of
+    Err failed -> Err (session/database-failure failed)
+    Ok database -> do
+      noted <- (do
+        _ <-? store/set database "maildir" wanted.root
+        store/set database "me" wanted.mine)
+      outcome <- (case noted of
+        Err failed -> Err (session/database-failure failed)
+        Ok _ -> filled database wanted)
+      sqlite/close database
+      outcome
+
+-- | Make an index beside the one that's there, and put it in its place when it's done.
+-- Until then, searches use the old one.
+replaced: String -> Source -> [IO] Result Failure Unit
+replaced path wanted = do
+  let next = string/concat path ".new"
+  _ <- each (\ending -> do
+    removed <- files/remove (string/concat next ending)
+    ignore removed) ["", "-wal", "-shm"]
+  _ <-? made next wanted
+  _ <-? about "the index" (files/rename next path)
+  _ <- each (\ending -> do
+    removed <- files/remove (string/concat path ending)
+    ignore removed) ["-wal", "-shm"]
+  Ok ()
+
+filled: Ref Database -> Source -> [IO] Result Failure Unit
+filled database wanted = do
+  let setup = Setup { folding = words/load, mine = scan/string-split-on "," wanted.mine }
+  outcome <- update/update database (update/Session { setup, root = wanted.root, most = 9223372036854775807 }) report
+  case outcome of
+    Err failed -> Err (session/database-failure failed)
+    Ok tally -> do
+      zone <- local-time/here
+      _ <- each (\one -> complain (string/concat "Left out: " (visible/line one))) tally.problems
+      print (concat-all [string/join (said tally) ", ", "; as of ", local-time/formatted "%Y-%m-%d %H:%M" zone tally.fetched, "\n"])
+      Ok ()
+
+said: Tally -> List String
+said tally =
+  let part number what = if number == 0 then [] else [concat-all [describe/plural number "message", " ", what]]
+  in case part tally.read "read" <> part tally.renamed "with other flags" <> part tally.lost "gone or moved" of
+    [] -> ["Nothing new"]
+    parts -> parts
+
+-- | Say how far a long update has come.
+report: Progress -> [IO] Unit
+report step = case step of
+  Reading done total -> if total > 4000 then complain (concat-all ["read ", string/from-i64 done, " of ", string/from-i64 total, " messages"]) else ()
+  Comparing left -> if left > 1000 then complain (concat-all ["comparing quotes in ", string/from-i64 left, " conversations"]) else ()

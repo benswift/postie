@@ -1,0 +1,110 @@
+-- Encoded words and parameters, on made-up values.
+import algebra/semigroup
+import data/bytes as bytes
+import data/list as list
+import data/string as string
+import effect/test (Case, Check, assert-eq)
+
+import mail/encoded as encoded
+import shows
+import tests/runner
+
+export cases
+
+cases: [IO] List Case
+cases = do
+  words <- texts
+    [ ("plain text", "plain text")
+    , ("=?utf-8?q?caf=C3=A9?=", "café")
+    , ("=?UTF-8?B?Y2Fmw6k=?=", "café")
+    -- A character or a base64 group split between two words.
+    , ("=?utf-8?q?caf=C3?= =?utf-8?q?=A9?=", "café")
+    , ("=?utf-8?b?Y2F?= =?utf-8?b?mw6k=?=", "café")
+    , ("=?utf-8?b?Zg==?= =?utf-8?b?Zg==?=", "ff")
+    , ("=?utf-8?b?Y2Fmw6k?=", "café")
+    -- Space between words goes, and around them it stays.
+    , ("a =?utf-8?q?b?=   =?utf-8?q?c?= d", "a bc d")
+    , ("=?UTF-8?Q?a?=\t=?utf-8?b?Yg==?=", "ab")
+    , ("=?iso-8859-1?q?=E9?= =?utf-8?q?=C3=A9?=", "éé")
+    , ("pre=?utf-8?q?fix?=post", "prefixpost")
+    , ("=?utf-8?q?with space inside?=", "with space inside")
+    , ("=?utf-8?q?_a___b_?=", " a   b ")
+    , ("=?utf-8*en?q?lang?=", "lang")
+    , ("=?x-unknown?q?caf=E9?=", "café")
+    , ("=?us-ascii?q?caf=E9?=", "café")
+    , ("=?iso-8859-1?q?=93x=94?=", "“x”")
+    , ("=?utf-8?q?bad=ZZhex=4?=", "bad=ZZhex=4")
+    , ("=?utf-8?b?!!!!?=", "")
+    , ("=?utf-8?q??=", "")
+    , ("=?utf-8?q?what??=", "what?")
+    , ("=?utf-8?q?new=0Aline=09tab=0D=00=1B[m?=", "new line tab[m")
+    , ("=?utf-8?q?=C2=9B1?=", "›1")
+    , ("=?iso-2022-jp?b?GyRCJCIbKEI=?=", "あ")
+    -- What isn't an encoded word stays as it is.
+    , ("=?utf-8?q?unterminated", "=?utf-8?q?unterminated")
+    , ("=?utf-8?x?abc?=", "=?utf-8?x?abc?=")
+    , ("=? =?q?= ?=", "=? =?q?= ?=")
+    , ("=?utf-8?q?lost =?utf-8?q?found?=", "=?utf-8?q?lost found")
+    , ("caf\u{e9}", "café")
+    , ("tab\there\rand\u{0}nul", "tab hereandnul")
+    , ("", "")
+    ]
+  raw <- encoded/text (bytes/from-list [99, 195, 169, 32, 233, 32, 61, 63, 120])
+  structured <- structures
+    [ ("Text/Plain; Charset=us-ascii (Plain text)", "text/plain", [("charset", "us-ascii")])
+    , (" text / html (a (nested) \\) comment) ;; (x) charset = \"UTF-8\" ;", "text/html", [("charset", "UTF-8")])
+    , ("text/html charset=utf-8", "text/html", [("charset", "utf-8")])
+    , ("text/html charset utf-8", "text/html", [])
+    , ("application/pdf\n\tname=\"a b.pdf\"", "application/pdf", [("name", "a b.pdf")])
+    , ("text/ html, charset=utf-8", "text/html", [("charset", "utf-8")])
+    , ("text/html: charset=utf-8", "text/html", [("charset", "utf-8")])
+    , ("attachment filename=a.txt", "attachment", [("filename", "a.txt")])
+    , ("attachment; filename=has space.txt; x=y z", "attachment", [("filename", "has space.txt"), ("x", "y")])
+    , ("attachment; filename=\"a;b \\\"q\\\" c:\\d.txt\"", "attachment", [("filename", "a;b \"q\" c:\\d.txt")])
+    , ("attachment; filename=\"unterminated.txt", "attachment", [("filename", "unterminated.txt")])
+    , ("attachment; filename=\"=?utf-8?q?caf=C3=A9?=.txt\"", "attachment", [("filename", "café.txt")])
+    , ("attachment; filename=\"caf\u{e9}.txt\"", "attachment", [("filename", "café.txt")])
+    , ("a; filename*0*=utf-8''caf%C3; filename*1*=%A9; filename*2=.txt", "a", [("filename", "café.txt")])
+    , ("a; filename*1=b; x=1; filename*0=a; filename*1=c", "a", [("filename", "ab"), ("x", "1")])
+    , ("a; filename*=iso-8859-1'en'caf%E9.txt", "a", [("filename", "café.txt")])
+    , ("a; filename*=''caf%E9%ZZ", "a", [("filename", "café%ZZ")])
+    , ("a; filename*=no-quotes%20here", "a", [("filename", "no-quotes here")])
+    , ("a; filename*0*=utf-8''a%20; filename*1=\"b%20c\"", "a", [("filename", "a b%20c")])
+    , ("a; filename=plain.txt; filename*=utf-8''ext%20%C3%A9.txt", "a", [("filename", "ext é.txt")])
+    , ("a; filename=a.txt; filename=b.txt", "a", [("filename", "a.txt")])
+    , ("a; name*0=\"=?utf-8?q?caf?=\"; name*1=\"=?utf-8?q?e?=\"", "a", [("name", "cafe")])
+    , ("a; novalue; =nameless; k=", "a", [("", "nameless"), ("k", "")])
+    , ("", "", [])
+    ]
+  long <- encoded/text (string/to-bytes (string/repeat 100000 "=?a?q?"))
+  padded <- encoded/text (string/to-bytes (string/repeat 100000 "=?utf-8?q?x?= "))
+  many <- encoded/parameters (string/to-bytes (string/repeat 100000 "; a*=b"))
+  let parameter-count = case many of
+        (_, pairs) -> list/length-nat pairs
+  [ checks "encoded words" words
+  , checks "raw bytes among them" [assert-eq "mixed" "cé é =?x" raw]
+  , checks "structured values" structured
+  , checks "long input"
+      [ assert-eq "unfinished words" 600000 (string/byte-length long)
+      , assert-eq "many words and a space" 100001 (string/byte-length padded)
+      , assert-eq "many parameters" 1 parameter-count
+      ]
+  ]
+
+texts: List (String, String) -> [IO] List Check
+texts all = case all of
+  [] -> []
+  (raw, meaning) : rest -> do
+    found <- encoded/text (string/to-bytes raw)
+    others <- texts rest
+    assert-eq raw meaning found : others
+
+structures: List (String, String, List (String, String)) -> [IO] List Check
+structures all = case all of
+  [] -> []
+  (raw, kind, pairs) : rest -> do
+    found <- encoded/parameters (string/to-bytes raw)
+    others <- structures rest
+    case found of
+      (found-kind, found-pairs) ->
+        assert-eq raw kind found-kind : assert-eq raw pairs found-pairs : others

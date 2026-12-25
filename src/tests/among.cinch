@@ -1,0 +1,31 @@
+-- Looking numbers up in a table and in buffers.
+import data/list as list
+import data/nat as nat
+import effect/test (Case, assert-eq)
+
+import index/among as among
+import lists
+import shows
+import tests/runner
+
+export cases
+
+cases: [IO] List Case
+cases =
+  let
+    many = map (\at -> wrapping-mul-i64 at 8) (list/filter-map nat/checked-to-i64 (below 1000))
+    asked: List I64
+    asked = [7, 0, 4294967295, 16, 1024, 7]
+    occurs = among/among asked [among/packed [], among/packed [1, 2, 0], among/packed (list/append many [7])]
+    within = among/held many
+  in [ checks "numbers in buffers"
+         [ assert-eq "those that occur" [True, True, False, True, True, True] (map occurs asked)
+         , assert-eq "back again" asked (among/unpacked (among/packed asked))
+         , assert-eq "nowhere" [False, False] [among/among [3, 4] [] 3, among/among [3, 4] [] 4]
+         ]
+     , checks "numbers in a list"
+         [ assert-eq "all of them" True (list/all within many)
+         , assert-eq "others" [False, False] [within 3, within 8000]
+         , assert-eq "nothing held" False (among/held [] 1)
+         ]
+     ]

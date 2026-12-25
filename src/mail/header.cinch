@@ -1,0 +1,164 @@
+-- The header block at the start of a message or of a MIME part, read from raw bytes.
+--
+-- Anything can be read. A line that isn't a header, such as the `From ` line of an
+-- mbox, is passed over with its continuations, and the block still ends at the first
+-- empty line.
+import data/bytes as bytes
+import data/bytes-builder (BytesBuilder)
+import data/bytes-builder as builder
+import data/list as list
+import data/machine
+import data/nat as nat
+import data/option as option
+import data/string as string
+
+import cursor as cursor
+import strings as strings
+import mail/charset (byte-at)
+
+export Header (..), begins, read, find, find-all
+
+-- | The name is as written. The value is unfolded and trimmed, but still raw.
+data Header = { name: String, value: Bytes }
+
+-- | A stretch of the message, from the first offset up to the second.
+data Span = { from: I64, to: I64 }
+
+-- | Whether a file starts like a message: with a header, with the `From ` line of an
+-- mbox, or with the empty line that ends the headers.
+begins: Bytes -> Bool
+begins source =
+  let
+    name = cursor/run (\byte -> byte > 32 && not (byte == 58)) source 0
+    after = cursor/run is-blank source name
+    next = cursor/byte-at source after
+    first = option/from "" (string/from-bytes-range source 0 name)
+  in if name == 0 then next == 10 && after <= 1
+    else next == 58 || (after > name && (first == "From" || first == ">From"))
+
+-- | The headers between two offsets, and where the body starts. That's `end` if no
+-- empty line comes first.
+read: Bytes -> I64 -> I64 -> (List Header, I64)
+read source start end =
+  let
+    size = bytes/len-i64 source
+    stop = if end < 0 then 0 else if end > size then size else end
+    first = if start < 0 then 0 else if start > stop then stop else start
+  -- Every line takes a byte or more, so this many lines are enough.
+  in lines source first stop (offset (wrapping-add-i64 (wrapping-sub-i64 stop first) 1)) None []
+
+-- | Read at most so many lines, keeping the header being read, with its parts latest
+-- first, and the headers before it, latest first. The count is what ends the loop: the
+-- offsets are machine words, which a step of a whole line could wrap, and `Nat`
+-- offsets take several times as long to compare.
+lines: Bytes -> I64 -> I64 -> Nat -> Option (String, List Span) -> List Header -> (List Header, I64)
+lines source at end left current found =
+  if at < end && left > 0 then
+      let
+        newline = bytes/find-byte-from source at end 10
+        next = if newline < 0 then end else wrapping-add-i64 newline 1
+        line-end = if newline < 0 then end else newline
+        stop =
+          if line-end > at && byte-at source (wrapping-sub-i64 line-end 1) == 13
+            then wrapping-sub-i64 line-end 1 else line-end
+        first = byte-at source at
+        fewer = left - 1
+      in if stop <= at then (list/reverse (finish source current found), next)
+        else if first == 32 || first == 9 then
+          let longer = case current of
+                None -> None
+                Some (name, parts) -> Some (name, Span { from = at, to = stop } : parts)
+          in lines source next end fewer longer found
+        else lines source next end fewer (opening source at stop) (finish source current found)
+    else (list/reverse (finish source current found), end)
+
+offset: I64 -> Nat
+offset at = if 0 <= at then nat/from-i64 at else 0
+
+-- | The name of the header that a line starts, and where its value begins.
+opening: Bytes -> I64 -> I64 -> Option (String, List Span)
+opening source at stop =
+  let after = name-end source at stop
+  in if after <= at then None
+    else
+      let colon = blank-end source after stop
+      in if colon >= stop || not (byte-at source colon == 58) then None
+        else do
+          name <-? string/from-bytes (slice source at after)
+          Some (name, [Span { from = wrapping-add-i64 colon 1, to = stop }])
+
+slice: Bytes -> I64 -> I64 -> Bytes
+slice source from to = cursor/slice source (offset from) (offset to)
+
+-- | Where the printable ASCII other than a colon ends.
+name-end: Bytes -> I64 -> I64 -> I64
+name-end source at stop =
+  if 0 <= at && at < bytes/len-i64 source && at < stop then
+      let
+        byte = byte-at source at
+        next = wrapping-add-i64 at 1
+      in if byte > 32 && byte < 127 && not (byte == 58) then name-end source next stop else at
+    else at
+
+blank-end: Bytes -> I64 -> I64 -> I64
+blank-end source at stop =
+  if 0 <= at && at < bytes/len-i64 source && at < stop then
+      let next = wrapping-add-i64 at 1
+      in if is-blank (byte-at source at) then blank-end source next stop else at
+    else at
+
+blank-start: Bytes -> I64 -> I64 -> I64
+blank-start source from at =
+  if 0 <= from && from < at && at <= bytes/len-i64 source then
+      let earlier = wrapping-sub-i64 at 1
+      in if is-blank (byte-at source earlier) then blank-start source from earlier else at
+    else at
+
+is-blank: I64 -> Bool
+is-blank byte = case byte of
+  9 -> True
+  13 -> True
+  32 -> True
+  _ -> False
+
+finish: Bytes -> Option (String, List Span) -> List Header -> List Header
+finish source current found = case current of
+  None -> found
+  Some (name, parts) -> Header { name, value = unfolded source (list/reverse parts) } : found
+
+-- | The lines of a value without their line breaks, trimmed.
+unfolded: Bytes -> List Span -> Bytes
+unfolded source parts = case parts of
+  [only] -> trimmed source only.from only.to
+  _ ->
+    let joined = builder/finish (join source parts (builder/new ()))
+    in trimmed joined 0 (bytes/len-i64 joined)
+
+join: Bytes -> List Span -> BytesBuilder %1 -> BytesBuilder
+join source parts out = case parts of
+  [] -> out
+  part : rest ->
+    join source rest (builder/push-bytes-slice out source part.from (wrapping-sub-i64 part.to part.from))
+
+trimmed: Bytes -> I64 -> I64 -> Bytes
+trimmed source from to =
+  let first = blank-end source from to
+  in slice source first (blank-start source first to)
+
+-- | The value of the first header with a name, whatever its case.
+find: String -> List Header -> Option Bytes
+find name headers =
+  let wanted = strings/lowered name
+  in map (\found -> found.value) (list/find (named wanted) headers)
+
+-- | The values of every header with a name, in order.
+find-all: String -> List Header -> List Bytes
+find-all name headers =
+  let wanted = strings/lowered name
+  in list/filter-map (\header -> if named wanted header then Some header.value else None) headers
+
+-- | Whether a header has a name, given in lower case.
+named: String -> Header -> Bool
+named wanted header =
+  string/byte-length header.name == string/byte-length wanted
+    && strings/lowered header.name == wanted

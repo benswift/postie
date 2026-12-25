@@ -1,0 +1,52 @@
+-- Moving through bytes.
+import data/bytes-builder as builder
+import data/string as string
+import effect/test (Case, Check, assert-eq)
+
+import cursor
+import shows
+import tests/runner
+
+export cases
+
+cases: [IO] List Case
+cases = [checks "searching" searching, checks "cutting" cutting]
+
+searching: List Check
+searching =
+  let source = string/to-bytes "to:  me, you"
+  in [ assert-eq "a byte" 58 (byte-at source 2)
+     , assert-eq "a byte past the end" (-1) (byte-at source 12)
+     , assert-eq "a run" 5 (run is-space source 3)
+     , assert-eq "an empty run" 2 (run is-space source 2)
+     , assert-eq "a run that reaches the end" 12 (run is-letter source 9)
+     , assert-eq "a run past the end" 40 (run is-letter source 40)
+     , assert-eq "the next byte" 7 (find 44 source 0)
+     , assert-eq "the byte where the search starts" 7 (find 44 source 7)
+     , assert-eq "no such byte" 12 (find 44 source 8)
+     , assert-eq "the next text" 9 (find-bytes (string/to-bytes "you") source 0)
+     , assert-eq "no such text" 12 (find-bytes (string/to-bytes "your") source 0)
+     , assert-eq "a later offset" 7 (later 3 7)
+     , assert-eq "the floor" 3 (later 3 1)
+     ]
+
+is-space: I64 -> Bool
+is-space byte = byte == 32
+
+is-letter: I64 -> Bool
+is-letter byte = 97 <= byte && byte <= 122
+
+cutting: List Check
+cutting =
+  let source = string/to-bytes "naïve"
+  in [ assert-eq "between two offsets" "na" (text source 0 2)
+     , assert-eq "half a character" "" (text source 0 3)
+     , assert-eq "past the end" "ve" (text source 4 99)
+     , assert-eq "backwards" "" (text source 4 2)
+     , assert-eq "appended" "ve na" (appended source)
+     ]
+
+appended: Bytes -> String
+appended source =
+  let spaced = builder/push-u8 (push source 4 6 (builder/new ())) 32
+  in text (builder/finish (push source 0 2 spaced)) 0 99

@@ -1,0 +1,541 @@
+-- Header values that stand for text: RFC 2047 encoded words, RFC 2231 parameters, and
+-- the raw 8-bit bytes that mailers send instead of either.
+--
+-- Where mail breaks the rules this reads what was meant. Words may split a character or
+-- a base64 group between them, and a word needs no space around it.
+import algebra/semigroup
+import data/bytes as bytes
+import data/bytes-builder (BytesBuilder)
+import data/bytes-builder as builder
+import data/list as list
+import data/machine
+import data/nat as nat
+import data/option as option
+import data/string as string
+import text/scan as scan
+
+import cursor as cursor
+import mail/charset (byte-at)
+import mail/charset as charset
+
+export text, parameters, percent-decoded, word-end, comment-end
+
+-- | An encoded word, with its text between two offsets and the offset after it.
+data Encoded = { charset: String, base64: Bool, from: Nat, to: Nat, after: Nat }
+
+-- | A stretch of a value: bytes as they stand, or encoded words of one charset that
+-- are decoded together, latest first.
+data Piece
+  | Raw Nat Nat
+  | Words String (List Encoded)
+
+-- | The text of a header value. Tabs and line breaks become spaces, and other control
+-- characters are left out.
+text: Bytes -> [IO] String
+text value =
+  if cursor/run is-as-it-stands value 0 == bytes/len value && not (holds-word value 0) then
+      option/from "" (string/from-bytes value)
+    else do
+      parts <- decoded value (pieces value 0 0 [])
+      tidy (string/concat-all parts)
+
+-- | Printable ASCII.
+is-as-it-stands: I64 -> Bool
+is-as-it-stands byte = byte >= 32 && byte < 127
+
+-- | Whether `=?` comes at or after an offset.
+holds-word: Bytes -> Nat -> Bool
+holds-word value at =
+  if at < bytes/len value then
+      let
+        found = cursor/find 61 value at
+        next = found + 1
+      in if cursor/byte-at value next == 63 then True
+        else
+          let onwards = cursor/later (at + 1) next
+          in holds-word value onwards
+    else False
+
+-- | The offset after the encoded word that starts at an offset, or the offset itself
+-- if none does.
+word-end: (source: Bytes) -> (at: Nat) -> { end: Nat | at <= end }
+word-end source at = case word-at source at of
+  None -> at
+  Some found -> cursor/later at found.after
+
+word-at: Bytes -> Nat -> Option Encoded
+word-at source at =
+  if not (cursor/byte-at source at == 61 && cursor/byte-at source (at + 1) == 63) then None
+    else
+      let
+        start = at + 2
+        mark = cursor/run is-charset source start
+        letter = cursor/byte-at source (mark + 1)
+        b = letter == 66 || letter == 98
+        q = letter == 81 || letter == 113
+      in if not (cursor/byte-at source mark == 63) || mark > start + 80 || not (b || q)
+          || not (cursor/byte-at source (mark + 2) == 63)
+        then None
+        else
+          let
+            from = mark + 3
+            to = text-end source from
+          in if to >= bytes/len source then None
+            else
+              let name = without-language (cursor/text source start mark)
+              in Some (Encoded { charset = name, base64 = b, from, to, after = to + 2 })
+
+-- | A byte of a charset's name.
+is-charset: I64 -> Bool
+is-charset byte = byte > 32 && byte < 127 && not (byte == 63)
+
+-- | The `?=` that ends a word's text, or the end of the bytes if there is none. Another
+-- word can't start inside one.
+text-end: Bytes -> Nat -> Nat
+text-end source at =
+  let stop = cursor/run is-word-text source at
+  in if stop < bytes/len source then
+      let
+        byte = cursor/byte-at source stop
+        next = cursor/byte-at source (stop + 1)
+        onwards = cursor/later (at + 1) (stop + 1)
+      in if byte == 63 && next == 61 then stop
+        else if byte == 61 && next == 63 && not (cursor/byte-at source (stop + 2) == 61) then bytes/len source
+        else text-end source onwards
+    else bytes/len source
+
+is-word-text: I64 -> Bool
+is-word-text byte = not (byte == 63 || byte == 61)
+
+without-language: String -> String
+without-language name =
+  let lowered = scan/string-downcase-ascii name
+  in case scan/string-index-of "*" lowered of
+    None -> lowered
+    Some at -> scan/string-take at lowered
+
+-- | Cut a value into pieces. `plain` is where the raw bytes not yet in one start, and
+-- `found` holds the pieces so far, latest first.
+pieces: Bytes -> Nat -> Nat -> List Piece -> List Piece
+pieces source plain at found =
+  if at < bytes/len source then
+      let
+        mark = cursor/find 61 source at
+        past = mark + 1
+        next = cursor/later (at + 1) past
+      in case word-at source mark of
+        None -> pieces source plain next found
+        Some here ->
+          let
+            stop = here.after
+            after = cursor/later next stop
+            added = case found of
+              -- Space between two encoded words isn't part of the text.
+              Words name held : older | all-space source plain mark ->
+                if name == here.charset then Words name (here : held) : older
+                else Words here.charset [here] : found
+              _ -> Words here.charset [here] : with-raw plain mark found
+          in pieces source stop after added
+    else list/reverse (with-raw plain (bytes/len source) found)
+
+with-raw: Nat -> Nat -> List Piece -> List Piece
+with-raw from to found = if to > from then Raw from to : found else found
+
+all-space: Bytes -> Nat -> Nat -> Bool
+all-space source from to = cursor/run is-space source from >= to
+
+is-space: I64 -> Bool
+is-space byte = byte == 32 || byte == 9 || byte == 10 || byte == 13
+
+decoded: Bytes -> List Piece -> [IO] List String
+decoded source all = case all of
+  [] -> []
+  piece : rest -> do
+    here <- (case piece of
+      Raw from to -> charset/guess (cursor/slice source from to)
+      Words name held -> charset/decode name (joined source (list/reverse held)))
+    others <- decoded source rest
+    here : others
+
+-- | What a run of words has given so far, and the `count` characters of a base64 group
+-- that isn't complete.
+data %1 Group
+  | Group I64 I64 BytesBuilder
+
+-- | The bytes that a run of words holds. Base64 carries on from one word to the next.
+joined: Bytes -> List Encoded -> Bytes
+joined source held = builder/finish (join source held (Group 0 0 (builder/new ())))
+
+join: Bytes -> List Encoded -> Group %1 -> BytesBuilder
+join source held group = case held of
+  [] -> flushed group
+  one : rest ->
+    if one.base64 then join source rest (from-base64 source (signed one.from) (signed one.to) group)
+    else join source rest (Group 0 0 (from-quoted source (signed one.from) (signed one.to) 0 (flushed group)))
+
+from-base64: Bytes -> I64 -> I64 -> Group %1 -> Group
+from-base64 source at end group =
+  if 0 <= at && at < bytes/len-i64 source && at < end then
+      let next = wrapping-add-i64 at 1
+      in from-base64 source next end (with-byte (byte-at source at) group)
+    else group
+
+with-byte: I64 -> Group %1 -> Group
+with-byte byte (Group bits count out) =
+  let digit = base64-digit byte
+  in if byte == 61 then Group 0 0 (flush bits count out)
+    else if digit < 0 then Group bits count out
+    else
+      let all = wrapping-add-i64 (wrapping-shl-i64 bits 6) digit
+      in if count < 3 then Group all (wrapping-add-i64 count 1) out
+        else
+          let
+            first = builder/push-u8 out (byte-of (wrapping-shr-i64 all 16))
+            second = builder/push-u8 first (byte-of (wrapping-shr-i64 all 8))
+          in Group 0 0 (builder/push-u8 second (byte-of all))
+
+flushed: Group %1 -> BytesBuilder
+flushed (Group bits count out) = flush bits count out
+
+-- | The bytes that an incomplete group holds.
+flush: I64 -> I64 -> BytesBuilder %1 -> BytesBuilder
+flush bits count out =
+  if count == 2 then builder/push-u8 out (byte-of (wrapping-shr-i64 bits 4))
+  else if count == 3 then
+    builder/push-u8 (builder/push-u8 out (byte-of (wrapping-shr-i64 bits 10))) (byte-of (wrapping-shr-i64 bits 2))
+  else out
+
+byte-of: I64 -> U8
+byte-of value = wrapping-i64-to-u8 value
+
+base64-digit: I64 -> I64
+base64-digit byte =
+  if byte >= 65 && byte <= 90 then wrapping-sub-i64 byte 65
+  else if byte >= 97 && byte <= 122 then wrapping-sub-i64 byte 71
+  else if byte >= 48 && byte <= 57 then wrapping-add-i64 byte 4
+  else if byte == 43 then 62
+  else if byte == 47 then 63
+  else -1
+
+-- | The `Q` encoding. An `=` without two hexadecimal digits stands for itself.
+from-quoted: Bytes -> I64 -> I64 -> I64 -> BytesBuilder %1 -> BytesBuilder
+from-quoted source at end skip out =
+  if 0 <= at && at < bytes/len-i64 source && at < end then
+      let
+        byte = byte-at source at
+        next = wrapping-add-i64 at 1
+        value = if byte == 61 && wrapping-add-i64 at 2 < end then escaped source next else -1
+      in if skip > 0 then from-quoted source next end (wrapping-sub-i64 skip 1) out
+        else if byte == 95 then from-quoted source next end 0 (builder/push-u8 out 32)
+        else if value < 0 then from-quoted source next end 0 (builder/push-u8 out (byte-of byte))
+        else from-quoted source next end 2 (builder/push-u8 out (byte-of value))
+    else out
+
+-- | An offset as a machine word, for the loops that take one byte at a time. A step of
+-- one on a machine word is proved to end too, and costs much less than on a `Nat`.
+signed: Nat -> I64
+signed at = option/from 0 (nat/checked-to-i64 at)
+
+-- | The byte that two hexadecimal digits at an offset stand for, or -1.
+escaped: Bytes -> I64 -> I64
+escaped source at =
+  let
+    high = hex-digit (byte-at source at)
+    low = hex-digit (byte-at source (wrapping-add-i64 at 1))
+  in if high < 0 || low < 0 then -1 else wrapping-add-i64 (wrapping-mul-i64 high 16) low
+
+hex-digit: I64 -> I64
+hex-digit byte =
+  if byte >= 48 && byte <= 57 then wrapping-sub-i64 byte 48
+  else if byte >= 65 && byte <= 70 then wrapping-sub-i64 byte 55
+  else if byte >= 97 && byte <= 102 then wrapping-sub-i64 byte 87
+  else -1
+
+-- | Make decoded text safe to show on one line.
+tidy: String -> String
+tidy decoded-text =
+  let raw = string/to-bytes decoded-text
+  in if cursor/run is-visible raw 0 == bytes/len raw then decoded-text
+    else option/from "" (string/from-bytes (builder/finish (tidy-from raw 0 (builder/with-capacity (bytes/len-i64 raw)))))
+
+-- | A byte of anything but a control character. `mail/charset` has dealt with those that
+-- take two bytes.
+is-visible: I64 -> Bool
+is-visible byte = byte >= 32 && byte /= 127
+
+tidy-from: Bytes -> Nat -> BytesBuilder %1 -> BytesBuilder
+tidy-from raw at out =
+  if at < bytes/len raw then
+      let
+        stop = cursor/run is-visible raw at
+        byte = cursor/byte-at raw stop
+        next = stop + 1
+        kept = cursor/push raw at stop out
+      in tidy-from raw next (if byte == 9 || byte == 10 then builder/push-u8 kept 32 else kept)
+    else out
+
+-- Parameters.
+
+-- | A parameter as written: its name without the RFC 2231 marks, and what they said.
+data Written = { base: String, section: Option I64, extended: Bool, value: Bytes }
+
+-- | No real header has more parameters than this.
+most-parameters: Nat
+most-parameters = 200
+
+-- | A structured header such as Content-Type: its value in lower case, without spaces
+-- or comments, and its parameters with their names in lower case. A parameter written
+-- both plainly and as RFC 2231 says is read the second way.
+parameters: Bytes -> [IO] (String, List (String, String))
+parameters header = case value-end header 0 0 (builder/new ()) of
+  (kind, next) -> do
+    name <- charset/guess kind
+    let every = list/reverse (scan-parameters header next most-parameters [])
+    pairs <- assembled every [] every
+    (tidy (scan/string-downcase-ascii name), pairs)
+
+-- | The value before the parameters, without spaces or comments, and where the
+-- parameters start. Some mailers leave out the `;`, as in `text/html charset=utf-8`, or
+-- write something else for it. `last` is the value's last byte so far.
+value-end: Bytes -> Nat -> (last: I64) -> BytesBuilder %1 -> (Bytes, Nat)
+value-end source at last out =
+  if at < bytes/len source then
+      let
+        byte = cursor/byte-at source at
+        next = at + 1
+      in if is-end byte then (builder/finish out, next)
+        else if byte == 40 then
+          let after = comment-end source next 1
+          in value-end source after last out
+        else if byte == 34 then value-end source next last out
+        else if is-space byte then
+          let word = cursor/run is-space source next
+          in if last == 0 || last == 47 || cursor/byte-at source word == 47 || cursor/byte-at source word == 40
+            then value-end source word last out
+            else (builder/finish out, word)
+        else value-end source next byte (builder/push-u8 out (byte-of byte))
+    else (builder/finish out, at)
+
+-- | The punctuation `;`, `,`, `:` and `=`.
+is-end: I64 -> Bool
+is-end byte = byte == 59 || byte == 44 || byte == 58 || byte == 61
+
+-- | The offset after a comment, given how many parentheses are open.
+comment-end: (source: Bytes) -> (at: Nat) -> Nat -> { end: Nat | at <= end }
+comment-end source at depth =
+  if at < bytes/len source && depth > 0 then
+      let
+        byte = cursor/byte-at source at
+        next = at + 1
+        past = at + 2
+        deeper = depth + 1
+        shallower = depth - 1
+      in if byte == 92 then
+          let end = comment-end source past depth
+          in end
+        else if byte == 40 then
+          let end = comment-end source next deeper
+          in end
+        else if byte == 41 then
+          let end = comment-end source next shallower
+          in end
+        else
+          let end = comment-end source next depth
+          in end
+    else at
+
+scan-parameters: Bytes -> Nat -> Nat -> List Written -> List Written
+scan-parameters source at room found =
+  if at < bytes/len source && room > 0 then
+      let
+        byte = cursor/byte-at source at
+        next = at + 1
+      in if byte == 59 || is-space byte then scan-parameters source next room found
+        else if byte == 40 then
+          let after = comment-end source next 1
+          in scan-parameters source after room found
+        else
+          let
+            stop = cursor/run is-name source at
+            equals = cursor/later next stop
+          in if not (cursor/byte-at source stop == 61) then scan-parameters source equals room found
+            else
+              let
+                name = lowercase-name source at (space-start source at stop)
+                value-from = stop + 1
+                start = cursor/run is-space source value-from
+                left = room - 1
+              in if cursor/byte-at source start == 34 then
+                  let
+                    inside = start + 1
+                    close = quote-end source inside
+                    semicolon = cursor/find 59 source close
+                    later = cursor/later next semicolon
+                    value = builder/finish (unescaped source (signed inside) (signed close) False (builder/new ()))
+                  in scan-parameters source later left (written name value : found)
+                else
+                  let
+                    semicolon = cursor/find 59 source start
+                    later = cursor/later next semicolon
+                    whole = cursor/slice source start (space-start source start semicolon)
+                    entry = written name whole
+                    kept = if entry.base == "filename" || entry.base == "name" then entry
+                      else { ..entry, value = first-word whole }
+                  in scan-parameters source later left (kept : found)
+    else found
+
+-- | What a parameter's name can hold.
+is-name: I64 -> Bool
+is-name byte = not (byte == 61 || byte == 59)
+
+space-start: Bytes -> Nat -> Nat -> Nat
+space-start source from at =
+  if from < at then
+      let earlier = at - 1
+      in if is-space (cursor/byte-at source earlier) then space-start source from earlier else at
+    else at
+
+lowercase-name: Bytes -> Nat -> Nat -> String
+lowercase-name source from to = scan/string-downcase-ascii (cursor/text source from to)
+
+-- | The quote that closes a string, or the end of the bytes.
+quote-end: (source: Bytes) -> (at: Nat) -> { end: Nat | at <= end }
+quote-end source at =
+  if at < bytes/len source then
+      let
+        byte = cursor/byte-at source at
+        next = at + 1
+        past = at + 2
+      in if byte == 34 then at
+        else if byte == 92 then
+          let end = quote-end source past
+          in end
+        else
+          let end = quote-end source next
+          in end
+    else at
+
+-- | The inside of a quoted value. Only a quote or a backslash can be escaped, so that
+-- the backslashes in a Windows path stay.
+unescaped: Bytes -> I64 -> I64 -> Bool -> BytesBuilder %1 -> BytesBuilder
+unescaped source at end literal out =
+  if 0 <= at && at < bytes/len-i64 source && at < end then
+      let
+        byte = byte-at source at
+        next = wrapping-add-i64 at 1
+        follower = byte-at source next
+      in if not literal && byte == 92 && (follower == 34 || follower == 92) then unescaped source next end True out
+        else unescaped source next end False (builder/push-u8 out (byte-of byte))
+    else out
+
+-- | A value up to a space or a comment, as in `us-ascii (Plain text)`.
+first-word: Bytes -> Bytes
+first-word value = cursor/slice value 0 (cursor/run is-word value 0)
+
+is-word: I64 -> Bool
+is-word byte = not (byte == 40 || is-space byte)
+
+-- | Take the `*`, `*2` or `*2*` off a parameter's name.
+written: String -> Bytes -> Written
+written name value = case scan/string-index-of "*" name of
+  None -> Written { base = name, section = None, extended = False, value }
+  Some at ->
+    let
+      base = scan/string-take at name
+      marks = scan/string-drop (wrapping-add-u64 at 1) name
+      extended = scan/string-ends-with "*" name
+      digits = string/to-bytes marks
+    in Written { base, section = number digits 0 0, extended, value }
+
+number: Bytes -> Nat -> I64 -> Option I64
+number digits at so-far =
+  let byte = cursor/byte-at digits at
+  in if at < bytes/len digits && byte >= 48 && byte <= 57 && so-far < 100000 then
+      let next = at + 1
+      in number digits next (wrapping-add-i64 (wrapping-mul-i64 so-far 10) (wrapping-sub-i64 byte 48))
+    else if at == 0 then None else Some so-far
+
+-- | One value for each name, in the order that the names first appear.
+assembled: List Written -> List String -> List Written -> [IO] List (String, String)
+assembled every done rest = case rest of
+  [] -> []
+  first : others ->
+    if list/elem first.base done then assembled every done others
+    else do
+      value <- meaning (list/filter (\one -> one.base == first.base) every)
+      remaining <- assembled every (first.base : done) others
+      (first.base, value) : remaining
+
+meaning: List Written -> [IO] String
+meaning same =
+  let sections = list/sort-by by-section (list/filter (\one -> option/is-some one.section) same)
+  in case sections of
+    first : _ -> extended-text (first : following first (list/drop 1 sections))
+    [] -> case list/find (\one -> one.extended) same of
+      Some one -> extended-text [one]
+      None -> case same of
+        one : _ -> text one.value
+        [] -> ""
+
+by-section: Written -> Written -> Ordering
+by-section left right =
+  let
+    a = option/from 0 left.section
+    b = option/from 0 right.section
+  in if a < b then LT else if a > b then GT else EQ
+
+-- | The sections after one, without those that repeat a number.
+following: Written -> List Written -> List Written
+following previous rest = case rest of
+  [] -> []
+  next : after ->
+    if option/from 0 next.section == option/from 0 previous.section then following previous after
+    else next : following next after
+
+-- | The text of RFC 2231 sections. The first may name their charset.
+extended-text: List Written -> [IO] String
+extended-text sections = case sections of
+  [] -> ""
+  first : rest ->
+    if not (any (\one -> one.extended) sections) then
+      text (builder/finish (percent-all sections (builder/new ())))
+    else case (if first.extended then charset-of first.value else ("", first.value)) of
+      (named, value) -> do
+        let
+          head = { ..first, value }
+          raw = builder/finish (percent-all (head : rest) (builder/new ()))
+        decoded-text <- charset/decode named raw
+        tidy decoded-text
+
+-- | Split `charset'language'value`. Without both quotes it's all value.
+charset-of: Bytes -> (String, Bytes)
+charset-of value =
+  let
+    size = bytes/len value
+    first = cursor/find 39 value 0
+    second = cursor/find 39 value (first + 1)
+  in if second >= size then ("", value)
+    else (cursor/text value 0 first, cursor/slice value (second + 1) size)
+
+percent-all: List Written -> BytesBuilder %1 -> BytesBuilder
+percent-all sections out = case sections of
+  [] -> out
+  one : rest ->
+    percent-all rest
+      (if one.extended then percent one.value 0 0 out else builder/push-bytes out one.value)
+
+-- | Bytes with their percent escapes undone, as a URL has them.
+percent-decoded: Bytes -> Bytes
+percent-decoded source = builder/finish (percent source 0 0 (builder/new ()))
+
+percent: Bytes -> I64 -> I64 -> BytesBuilder %1 -> BytesBuilder
+percent source at skip out =
+  if 0 <= at && at < bytes/len-i64 source then
+      let
+        byte = byte-at source at
+        next = wrapping-add-i64 at 1
+        value = if byte == 37 then escaped source next else -1
+      in if skip > 0 then percent source next (wrapping-sub-i64 skip 1) out
+        else if value < 0 then percent source next 0 (builder/push-u8 out (byte-of byte))
+        else percent source next 2 (builder/push-u8 out (byte-of value))
+    else out

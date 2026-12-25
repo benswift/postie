@@ -1,0 +1,127 @@
+-- Texts in pieces of a few words, which are the same wherever a text is quoted.
+--
+-- A piece ends after a word whose hash says so, and never by counting from the start. So a
+-- quote falls into the same pieces as the text that it quotes, apart from those at its
+-- ends and around changes. Two pieces are taken to be the same if their hashes are. A hash
+-- covers the word after the piece too, so that a phrase which runs from one piece into the
+-- next can be found if both of them can. Pieces are only compared within a conversation, so
+-- 32 bits of a hash are enough.
+import data/bytes as bytes
+import data/bytes-builder as builder
+import data/bytes-builder (BytesBuilder)
+import data/list as list
+import data/string as string
+
+import index/words as words
+
+export Piece (..), Stretch (..), cut, whole, unseen, push, push-all
+
+data Piece =
+  { from: I64
+  , to: I64
+  -- ^ where it is among the words
+  , size: I64
+  -- ^ in words
+  , hash: I64
+  }
+  deriving (Eq, Show)
+
+-- | Words, each with a space after it, and those of their pieces that matter, in order.
+data Stretch = { words: Bytes, pieces: List Piece }
+
+whole: Bytes -> Stretch
+whole words = Stretch { words, pieces = cut words }
+
+-- | A piece whose hash lacks the word after it.
+data Cut = { piece: Piece, first: I64 }
+
+cut: Bytes -> List Piece
+cut words = linked (scan words 0 start 0 0 0 0 []) 0 []
+
+-- | The offset basis and the prime of FNV-1a.
+start: I64
+start = -3750763034362895579
+
+prime: I64
+prime = 1099511628211
+
+-- | An odd number without a pattern in its bits.
+spread: I64
+spread = -7046029254386353131
+
+-- | Read one byte at a time: the hash of the word so far, where the piece began, how many
+-- words it has, the hash of the first and the hash of them all.
+scan: Bytes -> I64 -> (word: I64) -> (from: I64) -> (size: I64) -> (first: I64) -> (all: I64) -> List Cut -> List Cut
+scan words at word from size first all found =
+  if 0 <= at && at < bytes/len-i64 words then
+      let
+        byte = bytes/get-u8-at words at
+        next = wrapping-add-i64 at 1
+      in if byte /= 32 then
+          scan words next (wrapping-mul-i64 (bit-xor-i64 word (u8-to-i64 byte)) prime) from size first all found
+        else
+          let
+            mixed = mix all word
+            opening = if size == 0 then word else first
+            larger = wrapping-add-i64 size 1
+          in if ends-piece word || larger >= longest
+            then scan words next start next 0 0 0 (Cut { piece = Piece { from, to = next, size = larger, hash = mixed }, first = opening } : found)
+            else scan words next start from larger opening mixed found
+    else if size == 0 then found
+    else Cut { piece = Piece { from, to = at, size, hash = all }, first } : found
+
+mix: I64 -> I64 -> I64
+mix all word =
+  let mixed = wrapping-mul-i64 (bit-xor-i64 all word) spread
+  in bit-xor-i64 mixed (wrapping-shr-i64 mixed 29)
+
+-- | One word in eight ends a piece.
+ends-piece: I64 -> Bool
+ends-piece word = bit-and-i64 (wrapping-shr-i64 word 40) 7 == 0
+
+longest: I64
+longest = 32
+
+-- | Put the pieces in order, from the last, each with the word after it in its hash.
+linked: List Cut -> I64 -> List Piece -> List Piece
+linked cuts after done = case cuts of
+  [] -> done
+  one : rest -> linked rest one.first (Piece { ..one.piece, hash = u32-to-i64 (wrapping-i64-to-u32 (wrapping-shr-i64 (mix one.piece.hash after) 32)) } : done)
+
+-- | Leave out the pieces that are known from elsewhere, but not a few words between others
+-- that aren't: those are the same by accident, and a search for all the words of a passage
+-- should find it in one place.
+unseen: (I64 -> Bool) -> Stretch -> Stretch
+unseen is-known stretch =
+  Stretch { ..stretch, pieces = list/reverse (kept is-known stretch.pieces [] 0 True []) }
+
+-- | Go through pieces with a run of known ones in hand, latest first, and its size in
+-- words. `edge` says whether nothing was kept before the run.
+kept: (I64 -> Bool) -> List Piece -> (run: List Piece) -> (size: I64) -> (edge: Bool) -> List Piece -> List Piece
+kept is-known pieces run size edge found = case pieces of
+  [] -> if size >= accident || edge then found else list/append run found
+  one : rest ->
+    if is-known one.hash then kept is-known rest (one : run) (wrapping-add-i64 size one.size) edge found
+    else kept is-known rest [] 0 False (one : (if size >= accident || size == 0 then found else list/append run found))
+
+accident: I64
+accident = 12
+
+-- | Append the words of a stretch, with a mark at its end and wherever some are left out.
+push: Stretch -> BytesBuilder %1 -> BytesBuilder
+push stretch out = push-from stretch.words stretch.pieces (-1) out
+
+push-from: Bytes -> List Piece -> I64 -> BytesBuilder %1 -> BytesBuilder
+push-from words pieces at out = case pieces of
+  [] -> if at < 0 then out else marked out
+  one : rest ->
+    let parted = if at < 0 || one.from == at then out else marked out
+    in push-from words rest one.to (builder/push-bytes-slice parted words one.from (wrapping-sub-i64 one.to one.from))
+
+marked: BytesBuilder %1 -> BytesBuilder
+marked out = builder/push-bytes out (string/to-bytes (string/concat words/separator " "))
+
+push-all: List Stretch -> BytesBuilder %1 -> BytesBuilder
+push-all stretches out = case stretches of
+  [] -> out
+  one : rest -> push-all rest (push one out)

@@ -1,0 +1,190 @@
+-- The structure of made-up messages, most of them broken.
+import algebra/semigroup
+import data/list as list
+import data/option as option
+import data/string as string
+import effect/test (Case, Check, assert-eq)
+import text/show
+
+import mail/mime as mime
+import mail/mime (Part)
+import shows
+import tests/runner
+
+export cases
+
+cases: [IO] List Case
+cases = do
+  structure <- shapes structures
+  bodies <- decodings transfers
+  named <- names
+  deep <- hostile
+  [ checks "the parts of a message" structure
+  , checks "transfer encodings and character sets" bodies
+  , checks "file names and headers of parts" named
+  , checks "messages made to hurt" deep
+  ]
+
+-- | A message, and each of its parts with their decoded text.
+shapes: List (String, String, String) -> [IO] List Check
+shapes table = case table of
+  [] -> []
+  (name, message, expected) : rest -> do
+    found <- shape message
+    others <- shapes rest
+    assert-eq name expected found : others
+
+shape: String -> [IO] String
+shape message = do
+  let source = string/to-bytes message
+  root <- mime/read source
+  described <- describe source (leaves root)
+  string/join described " | "
+
+-- | Every part that isn't a multipart.
+leaves: Part -> List Part
+leaves part = list/reverse (leaves-onto part [])
+
+leaves-onto: Part -> List Part -> List Part
+leaves-onto part found =
+  if mime/is-multipart part.media then list/foldl (\so-far child -> leaves-onto child so-far) found part.children else part : found
+
+#[diverges]
+describe: Bytes -> List Part -> [IO] List String
+describe source parts = case parts of
+  [] -> []
+  part : rest -> do
+    body <- (if part.media == "message/rfc822" then "" else mime/text source part)
+    inner <- (if part.media == "message/rfc822" then do
+        within <- describe source (list/concat-map leaves part.children)
+        string/concat-all ["{", string/join within " | ", "}"]
+      else "")
+    others <- describe source rest
+    string/concat-all [part.media, ":", body, inner] : others
+
+mixed: String -> String
+mixed body = "Content-Type: multipart/mixed; boundary=XX\n\n" <> body
+
+structures: List (String, String, String)
+structures =
+  [ ("no content type", "Subject: s\n\nhello\n", "text/plain:hello\n")
+  , ("empty content type", "Content-Type: \n\nx", "text/plain:x")
+  , ("unreadable content type", "Content-Type: garbage\n\nx", "application/octet-stream:x")
+  , ("case", "content-TYPE: TEXT/Html\n\nx", "text/html:x")
+  , ("the last content type", "Content-Type: text/html\nContent-Type: text/plain\n\nx", "text/plain:x")
+  , ("two parts", mixed "preamble\n--XX\n\none\n\n--XX\n\ntwo\n--XX--\nepilogue\n--XX\n\nafter\n--XX--\n"
+    , "text/plain:one\n | text/plain:two")
+  , ("no closing line", mixed "--XX\n\none\n--XX\n\ntwo\n", "text/plain:one | text/plain:two\n")
+  , ("no delimiter at all", mixed "just text\n", "text/plain:just text\n")
+  , ("no boundary parameter", "Content-Type: multipart/mixed\n\n--XX\n", "text/plain:--XX\n")
+  , ("CRLF", "Content-Type: multipart/mixed; boundary=XX\r\n\r\n--XX\r\n\r\na\r\nb\r\n--XX--\r\n", "text/plain:a\nb")
+  , ("a delimiter with blanks after it", mixed "--XX \t\n\none\n--XX--  \n", "text/plain:one")
+  , ("lines that only look like delimiters", mixed "--XX\n\n--XXjunk\n-- XX\n--XX--junk\n--XX--\n"
+    , "text/plain:--XXjunk\n-- XX\n--XX--junk")
+  , ("an inner boundary that starts with the outer one"
+    , mixed "--XX\nContent-Type: multipart/mixed; boundary=XXY\n\n--XXY\n\ninner\n--XXY--\n--XX\n\nouter\n--XX--\n"
+    , "text/plain:inner | text/plain:outer")
+  , ("an inner boundary like the outer one"
+    , mixed "--XX\nContent-Type: multipart/mixed; boundary=XX\n\n--XX\n\ninner\n--XX--\n--XX\n\nouter\n--XX--\n"
+    , "text/plain:inner | text/plain:outer")
+  , ("an inner multipart without a closing line"
+    , mixed "--XX\nContent-Type: multipart/mixed; boundary=YY\n\n--YY\n\ninner\n--XX\n\nouter\n--XX--\n"
+    , "text/plain:inner | text/plain:outer")
+  , ("empty parts", mixed "--XX\n--XX\n\n--XX\nContent-Type: text/html\n--XX\nContent-Type: text/css\n\n--XX\nbare line\n--XX--\n"
+    , "text/plain: | text/plain: | text/html: | text/css: | text/plain:bare line")
+  , ("parts that start with their text", mixed "--XX\nHi,\n\nSee below.\n\nZoe\n--XX\n> 2: this\n\nis a quote\n--XX\r\nRe\r\n\r\nx\r\n--XX--\n"
+    , "text/plain:Hi,\n\nSee below.\n\nZoe | text/plain:> 2: this\n\nis a quote | text/plain:Re\n\nx")
+  , ("a message without headers", "Hi,\nsee below.\nZoe\n", "text/plain:Hi,\nsee below.\nZoe\n")
+  , ("signed", "Content-Type: multipart/signed; boundary=XX\n\n--XX\n\nbody\n--XX\nContent-Type: application/pgp-signature\n\nsig\n--XX--\n"
+    , "text/plain:body | application/pgp-signature:sig")
+  , ("a message", mixed "--XX\nContent-Type: message/rfc822\n\nContent-Type: multipart/mixed; boundary=YY\n\n--YY\n\ninner\n--YY--\n--XX\n\nafter\n--XX--\n"
+    , "message/rfc822:{text/plain:inner} | text/plain:after")
+  , ("a digest", "Content-Type: multipart/digest; boundary=XX\n\n--XX\n\nSubject: one\n\nbody\n--XX--\n"
+    , "message/rfc822:{text/plain:body}")
+  , ("a NUL byte and a bare return", "Subject: s\n\na\u{0}b\rc\n", "text/plain:ab\rc\n")
+  , ("headers alone", "Subject: s", "text/plain:")
+  , ("nothing", "", "text/plain:")
+  ]
+
+decodings: List (String, String, String) -> [IO] List Check
+decodings table = case table of
+  [] -> []
+  (encoding, body, expected) : rest -> do
+    let
+      source = string/to-bytes (string/concat-all
+        ["Content-Type: text/plain; charset=iso-8859-1\nContent-Transfer-Encoding: ", encoding, "\n\n", body])
+    root <- mime/read source
+    found <- mime/text source root
+    others <- decodings rest
+    assert-eq (string/concat-all [encoding, " ", body]) expected found : others
+
+transfers: List (String, String, String)
+transfers =
+  [ ("base64", "aGVsbG8gd29ybGQ=\n", "hello world")
+  , ("BASE64 ", "aGVs!bG8g\r\n d29y bGQ=\nQUJD", "hello worldABC")
+  , ("base64", "aGVsbG8gd29ybGQgdHJ1bmNhdGVkIGhlc", "hello world truncated he")
+  , ("base64", "====", "")
+  , ("quoted-printable", "a=3Db =zz c= \nd =\ne=E9 =4", "a=b =zz cd eé =4")
+  , ("quoted-printable", "soft=\r\nbreak\r\nand =", "softbreak\nand ")
+  , ("x-uuencode", "begin 644 x\n+:&5L;&\\@=V]R;&0*\n`\nend\n", "hello world")
+  , ("x-uuencode", "no data", "")
+  , ("7bit", "caf=E9", "caf=E9")
+  , ("x-unknown", "a=3D", "a=3D")
+  ]
+
+names: [IO] List Check
+names = do
+  let
+    source = string/to-bytes (mixed (string/concat-all
+      [ "--XX\nContent-Type: application/pdf; name=ct.pdf\nContent-Disposition: ATTACHMENT; filename=cd.pdf\n\nx\n"
+      , "--XX\nContent-Type: application/pdf; name=\"=?utf-8?q?na=C3=AFve.pdf?=\"\nContent-ID: <id@example.com>\n\nx\n"
+      , "--XX\nContent-Disposition: attachment; filename=\"\"\nContent-Type: a/b; name=ct.bin\n\nx\n"
+      , "--XX\nContent-Disposition: inline; filename*0*=utf-8''r%C3%A9; filename*1=sume.pdf\nContent-Description: =?utf-8?q?A_CV?=\n\nx\n"
+      , "--XX--\n"
+      ]))
+  root <- mime/read source
+  [ assert-eq "names, dispositions and identifiers"
+      "cd.pdf attached | naïve.pdf - id@example.com | ct.bin attached | résume.pdf - A CV"
+      (string/join (map about (leaves root)) " | ")
+  ]
+
+about: Part -> String
+about part = string/join
+  ([option/from "-" part.name, if part.attached then "attached" else "-"]
+    <> option/to-list part.content-id <> option/to-list part.description) " "
+
+hostile: [IO] List Check
+hostile = do
+  fifty <- shape (nested 50)
+  enormous <- count (nested 100000)
+  messages <- count (repeated 100000 "Content-Type: message/rfc822\n\n" <> "x")
+  many <- count (mixed (repeated 100000 "--XX\n\n"))
+  unbroken <- count (mixed (repeated 20000 "bare\n--XX\n"))
+  angles <- count (mixed (repeated 200000 "--X\n"))
+  huge <- count (mixed (string/concat-all ["--XX\n\n", repeated 500000 "0123456789012345678901234567890123456789012345678901234567890123456789012345\n", "--XX--\n"]))
+  [ assert-eq "fifty deep" "text/plain:deep" fifty
+  , assert-eq "very deep" 1 enormous
+  , assert-eq "messages within messages" 1 messages
+  , assert-eq "very many parts" 9999 many
+  , assert-eq "very many parts without a blank line" 9999 unbroken
+  , assert-eq "delimiters of another boundary" 1 angles
+  , assert-eq "forty megabytes" 1 huge
+  ]
+
+count: String -> [IO] Nat
+count message = do
+  root <- mime/read (string/to-bytes message)
+  list/length-nat (leaves root)
+
+nested: Nat -> String
+nested depth = string/concat-all
+  (levels 0 depth <> ["\ndeep"])
+
+levels: Nat -> Nat -> List String
+levels level left =
+  if left == 0 then []
+  else string/concat-all ["Content-Type: multipart/mixed; boundary=b", show level, "\n\n--b", show level, "\n"]
+    : levels (level + 1) (left - 1)
+
+repeated: Nat -> String -> String
+repeated count part = string/concat-all (list/replicate count part)

@@ -1,0 +1,294 @@
+-- What a message holds for a reader: its texts, its attachments and its invitations.
+import algebra/semigroup
+import data/bytes as bytes
+import data/bytes/search as search
+import data/list as list
+import data/nat as nat
+import data/option as option
+import data/string as string
+import text/scan as scan
+
+import cursor
+import lists
+import local-time
+import mail/address as address
+import mail/address (Address)
+import mail/encoded as encoded
+import mail/html as html
+import mail/line (Line)
+import mail/line as line
+import mail/link as link
+import mail/message as message
+import mail/message (Message)
+import mail/mime as mime
+import mail/mime (Part)
+import mail/quote (Nature, Forward)
+import strings
+import visible as visible
+
+export Body (..), Section (..), read, preferred, attachment-names, with-number
+
+data Body =
+  { sections: List Section
+  , attachments: List Part
+  , calendars: List String
+  -- ^ calendar files that aren't sent as attachments
+  }
+
+-- | A text, in up to two versions.
+data Section =
+  { nature: Nature
+  -- ^ of the message that it belongs to, which can be one that's enclosed
+  , plain: List Line
+  , page: List Line
+  -- ^ from HTML
+  }
+
+-- | A section with the identifiers of the pictures that its page shows.
+data Found = { section: Section, pictures: List String }
+
+read: Bytes -> Message -> [IO] Body
+read source found = do
+  every <- sections source found.nature found.root
+  calendars <- texts source (list/filter (\part -> part.media == "text/calendar" && not part.attached) (leaves found.root))
+  let
+    pictures = list/concat-map (\one -> one.pictures) every
+    is-shown part = case part.content-id of
+      Some name -> list/elem name pictures
+      None -> False
+  attachments <- each titled (list/filter (\part -> is-attachment part && not (is-shown part)) (leaves found.root))
+  Body { sections = map (\one -> one.section) every, attachments, calendars }
+
+sections: Bytes -> Nature -> Part -> [IO] List Found
+sections source nature part =
+  if part.media == "multipart/alternative" then do
+      let versions = list/filter is-text (leaves part)
+      plain <- texts source (list/filter (\one -> one.media /= "text/html") versions)
+      pages <- texts source (list/filter (\one -> one.media == "text/html") versions)
+      [found nature plain pages]
+    else if is-enclosed part then enclosed source part.children
+    else if mime/is-multipart part.media then sections-all source nature part.children
+    else if not (is-text part) then []
+    else do
+      written <- texts source [part]
+      [if part.media == "text/html" then found nature [] written else found nature written []]
+
+sections-all: Bytes -> Nature -> List Part -> [IO] List Found
+sections-all source nature parts = case parts of
+  [] -> []
+  part : rest -> do
+    here <- sections source nature part
+    others <- sections-all source nature rest
+    here <> others
+
+-- | An enclosed message: its headers as a mail program shows them, and its texts.
+enclosed: Bytes -> List Part -> [IO] List Found
+enclosed source parts = case parts of
+  [] -> []
+  part : _ -> do
+    inner <- message/of-part part
+    here <- local-time/here
+    inside <- sections source inner.nature part
+    let
+      header name value = if value == "" then [] else [string/concat-all [name, ": ", value]]
+      lines = ["---------- Enclosed message ----------"]
+        <> header "From" (everybody inner.from)
+        <> header "Date" (option/maybe "" (local-time/formatted "%a %Y-%m-%d %H:%M" here) inner.date)
+        <> header "To" (everybody inner.to)
+        <> header "Subject" inner.subject
+    found Forward [string/join (lines <> [""]) "\n"] [] : inside
+
+everybody: List Address -> String
+everybody people = string/join (map address/show-address people) ", "
+
+found: Nature -> List String -> List String -> Found
+found nature plain pages = Found
+  { section = Section
+      { nature
+      , plain = list/concat-map (\text -> line/plain (link/unwrapped text)) plain
+      , page = list/concat-map html/read pages
+      }
+  , pictures = list/concat-map (\page -> pictures (string/to-bytes page) 0 []) pages
+  }
+
+-- | The identifiers of the pictures in a page that are parts of its message.
+pictures: Bytes -> Nat -> List String -> List String
+pictures page at names =
+  if at < bytes/len page then
+      let
+        start = cursor/find-bytes scheme page at
+        from = start + 4
+        end = cursor/run is-identifier page from
+        name = option/from "" (string/from-bytes (encoded/percent-decoded (cursor/slice page from end)))
+      in if start >= bytes/len page then names else pictures page end (name : names)
+    else names
+
+scheme: Bytes
+scheme = string/to-bytes "cid:"
+
+is-identifier: I64 -> Bool
+is-identifier byte = byte > 32 && byte /= 34 && byte /= 39 && byte /= 41 && byte /= 60 && byte /= 62
+
+-- | The texts of some parts, but for those that turn out to be something else.
+texts: Bytes -> List Part -> [IO] List String
+texts source parts = case parts of
+  [] -> []
+  part : rest -> do
+    here <- mime/text source part
+    others <- texts source rest
+    if is-binary here then others else here : others
+
+-- | Whether what should be text is another kind of file, such as a PDF called
+-- `text/plain`. Those are full of control characters, and text has hardly any.
+is-binary: String -> Bool
+is-binary text =
+  let
+    size = string/byte-length-i64 text
+    sample = if size < 4096 then size else 4096
+  in has-controls (if sample < 1700 then 17 else 41) text sample 0
+
+-- | Whether there are so many control characters before `end`, besides white space and the
+-- escapes of ISO-2022-JP. The two tables say which halves of a byte to look for: a lower
+-- one that goes with an upper one of 0, of 1 or of both.
+has-controls: Nat -> String -> (end: I64) -> (at: I64) -> Bool
+has-controls wanted text end at =
+  let found = search/string-find-nibble-set-from text at end 0x03030202000202030303030303030303 0x0201
+  in if found < 0 then False
+    else if wanted > 1 then
+      let fewer = wanted - 1
+      in has-controls fewer text end (wrapping-add-i64 found 1)
+    else True
+
+-- | The version of a text to read. That's the plain one, unless it only stands in for the
+-- other.
+preferred: Section -> List Line
+preferred section =
+  let
+    plain = weight section.plain
+    page = weight section.page
+    apologises = any (\one -> scan/string-contains "html" (scan/string-downcase-ascii one.text)) (list/take 5 section.plain)
+  in if plain == 0 || plain * 4 < page || (plain < page && plain < 400 && apologises) then section.page else section.plain
+
+-- | How much there is to read in some lines, without the links.
+weight: List Line -> Nat
+weight lines = list/foldl (\total one -> total + visible (string/to-bytes one.text) 0 0) 0 lines
+
+visible: Bytes -> Nat -> Nat -> Nat
+visible raw at total =
+  if at < bytes/len raw then
+      let
+        byte = cursor/byte-at raw at
+        next = at + 1
+      in if byte == 60 && cursor/text raw next (next + 4) == "http" then
+          let close = cursor/find 62 raw next
+          in visible raw close total
+        else visible raw next (if byte > 32 then total + 1 else total)
+    else total
+
+-- The parts
+
+-- | The parts that aren't multiparts, with those of an enclosed message after it. A
+-- mailing list's digest is its messages, and a report that one wasn't delivered goes with
+-- it, so those aren't files to the reader.
+leaves: Part -> List Part
+leaves part =
+  if is-enclosed part then part : list/concat-map leaves part.children
+  else if list/elem part.media ["multipart/digest", "multipart/report"] then list/filter (\one -> not (is-enclosed one)) (list/concat-map leaves part.children)
+  else if mime/is-multipart part.media then list/concat-map leaves part.children
+  else [part]
+
+-- | Whether a part is a message to be read as such. One that's encoded, which no message
+-- should be, is only a file.
+is-enclosed: Part -> Bool
+is-enclosed part = mime/is-message part.media && not (list/is-empty part.children)
+
+is-text: Part -> Bool
+is-text part = not part.attached && list/elem part.media ["text/plain", "text/html", "text/markdown", "text/enriched", "text/x-patch", "text/x-diff"]
+
+-- | Whether a part is a file for the reader. Signatures and reports are for programs.
+is-attachment: Part -> Bool
+is-attachment part =
+  if part.attached then not (is-machinery part.media)
+  else if is-text part then option/is-some part.name && part.media /= "text/html"
+  else not (is-machinery part.media) && (option/is-some part.name || not (scan/string-starts-with "text/" part.media))
+
+is-machinery: String -> Bool
+is-machinery media =
+  mime/is-multipart media || list/elem media
+    [ "application/pgp-signature", "application/pgp-encrypted", "application/pkcs7-signature", "application/x-pkcs7-signature"
+    , "message/delivery-status", "message/disposition-notification", "message/feedback-report", "text/rfc822-headers"
+    ]
+
+-- | An attachment with a name that says what it is, if it's a message: its subject, unless
+-- the sender gave one.
+titled: Part -> [IO] Part
+titled part = case part.children of
+  inner : _ | is-enclosed part -> do
+    found <- message/of-part inner
+    let
+      subject = if found.subject == "" then "message" else strings/replace "\\" "-" (strings/replace "/" "-" found.subject)
+      name = option/from subject part.name
+    { ..part, name = Some (if string/has-suffix ".eml" (strings/lowered name) then name else string/concat name ".eml") }
+  _ -> part
+
+-- | A name for each attachment, different from those before it.
+attachment-names: List Part -> List String
+attachment-names parts = list/reverse (list/foldl (\before part -> distinct (named part) before : before) [] parts)
+
+-- | A name that isn't taken, by lower-case comparison: some file systems see no difference.
+distinct: String -> List String -> String
+distinct name taken = numbered name (map scan/string-downcase-ascii taken) 2 (list/length-nat taken + 1)
+
+numbered: String -> List String -> Nat -> Nat -> String
+numbered name taken number tries =
+  let candidate = if number == 2 then name else with-number name (nat/saturating-sub number 1)
+  in if tries > 0 && list/elem (scan/string-downcase-ascii candidate) taken then
+      let fewer = tries - 1
+      in numbered name taken (number + 1) fewer
+    else candidate
+
+-- | A name with a number before its extension, as in `plan (2).pdf`.
+with-number: String -> Nat -> String
+with-number name number =
+  let (stem, extension) = apart name
+  in string/concat-all [stem, " (", string/from-nat number, ")", extension]
+
+-- | A file's name without its extension, and the extension with its dot. A long one isn't
+-- an extension.
+apart: String -> (String, String)
+apart name = case list/reverse (scan/string-split-on "." name) of
+  last : before | not (list/is-empty before) && string/byte-length last <= 10 ->
+    (string/join (list/reverse before) ".", string/concat "." last)
+  _ -> (name, "")
+
+-- | What to call an attachment. The sender chose its name, so only the last step of a path
+-- counts, a dot or a dash can't stand in front, and what can't be seen is left out.
+named: Part -> String
+named part =
+  let
+    given = option/from "" part.name
+    step = option/from "" (list/last (list/filter (\one -> one /= "") (list/concat-map (scan/string-split-on "\\") (scan/string-split-on "/" given))))
+    clean = scan/string-strip (visible/line step)
+    bare = string/pack (after-marks (string/unpack clean))
+  in if bare == "" then unnamed part.media else shortened bare
+
+after-marks: List Char -> List Char
+after-marks letters = case letters of
+  letter : rest | list/elem letter ['.', '-', '~', ' '] -> after-marks rest
+  _ -> letters
+
+-- | File systems don't take names of more than 255 bytes.
+shortened: String -> String
+shortened name =
+  if string/byte-length name <= 200 then name else
+    let (stem, extension) = apart name
+    in string/concat (string/slice stem 0 45) extension
+
+unnamed: String -> String
+unnamed media = case media of
+  "message/rfc822" -> "message.eml"
+  "application/ms-tnef" -> "winmail.dat"
+  "image/jpeg" -> "unnamed.jpg"
+  _ -> case scan/string-split-on "/" media of
+    [_, kind] | string/byte-length kind <= 5 -> string/concat "unnamed." kind
+    _ -> "unnamed"

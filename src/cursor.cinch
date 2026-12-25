@@ -1,0 +1,107 @@
+-- Moving through bytes. An offset that comes from here is never smaller than the one
+-- that went in, and its type says so. That lets the compiler prove that a parser which
+-- goes on from it ends, whatever the bytes are.
+--
+-- Two things hide the fact from the compiler: passing `run` a lambda, and recursing on
+-- the result without a `let` to name it.
+import data/bytes as bytes
+import data/bytes-builder (BytesBuilder)
+import data/bytes-builder as builder
+import data/bytes/search as search
+import data/machine
+import data/nat (from-i64, to-i64)
+import data/option as option
+import data/string as string
+
+export byte-at, run, find, find-bytes, beyond-ascii, later, joined, slice, text, push
+
+-- | The byte at an offset, or -1 past the end.
+#[inline]
+byte-at: Bytes -> Nat -> I64
+byte-at source at = if at < bytes/len source then u8-to-i64 (bytes/get-u8-at source (to-i64 at)) else -1
+
+-- | Where a run of bytes that pass a test ends.
+#[inline]
+run: (keeps: I64 -> Bool) -> (source: Bytes) -> (at: Nat) -> { end: Nat | at <= end }
+run keeps source at =
+  if at < bytes/len source then onwards source at (run-end keeps source (to-i64 at)) else at
+
+#[inline]
+run-end: (I64 -> Bool) -> Bytes -> I64 -> I64
+run-end keeps source at =
+  if 0 <= at && at < bytes/len-i64 source && keeps (u8-to-i64 (bytes/get-u8-at source at))
+    then run-end keeps source (wrapping-add-i64 at 1)
+    else at
+
+-- | Where the next byte with a value is, or the end.
+#[inline]
+find: (byte: U8) -> (source: Bytes) -> (at: Nat) -> { end: Nat | at <= end }
+find byte source at =
+  if at < bytes/len source
+    then onwards source at (bytes/find-byte-from source (to-i64 at) (bytes/len-i64 source) byte)
+    else at
+
+-- | Where the next copy of some bytes starts, or the end.
+find-bytes: (wanted: Bytes) -> (source: Bytes) -> (at: Nat) -> { end: Nat | at <= end }
+find-bytes wanted source at =
+  if at < bytes/len source then onwards source at (bytes/find-substring-from source (to-i64 at) wanted) else at
+
+-- | Where the next byte that isn't ASCII is, or the end. The two tables say which halves of a
+-- byte to look for: any lower one, and an upper one of 8 or more.
+beyond-ascii: (source: Bytes) -> (at: Nat) -> { end: Nat | at <= end }
+beyond-ascii source at =
+  if at < bytes/len source then
+      onwards source at (search/find-nibble-set-from source (to-i64 at) (bytes/len-i64 source) 0x01010101010101010101010101010101 0x01010101010101010000000000000000)
+    else at
+
+-- | An offset that a search found, where a negative one means that it found nothing.
+#[inline]
+onwards: (at <= bytes/len source) => (source: Bytes) -> (at: Nat) -> I64 -> { end: Nat | at <= end }
+onwards source at found =
+  if to-i64 at <= found && found <= bytes/len-i64 source then from-i64 found else bytes/len source
+
+-- | An offset, or a later floor. It names how far a loop has certainly moved when the
+-- offset comes from a record or from another function.
+#[inline]
+later: (floor: Nat) -> Nat -> { end: Nat | floor <= end }
+later floor at = if floor <= at then at else floor
+
+-- | The bytes between two offsets. Offsets past the end stand for the end.
+slice: Bytes -> Nat -> Nat -> Bytes
+slice source from to =
+  let
+    size = bytes/len source
+    stop = if to < size then to else size
+  in if from < stop && stop <= size
+    then
+      let
+        width = stop - from
+        out = bytes/new width
+        _ = bytes/copy-range out source 0 from width
+      in out
+    else bytes/new 0
+
+-- | The text between two offsets, or nothing if it isn't valid UTF-8.
+text: Bytes -> Nat -> Nat -> String
+text source from to =
+  let size = bytes/len source
+  in option/from "" (string/from-bytes-range source from (if to < size then to else size))
+
+-- | Bytes after one another.
+joined: List Bytes -> Bytes
+joined pieces = builder/finish (gathered (builder/new ()) pieces)
+
+gathered: BytesBuilder %1 -> List Bytes -> BytesBuilder
+gathered out pieces = case pieces of
+  [] -> out
+  piece : rest -> gathered (builder/push-bytes out piece) rest
+
+-- | Append the bytes between two offsets.
+push: Bytes -> Nat -> Nat -> BytesBuilder %1 -> BytesBuilder
+push source from to out =
+  let
+    size = bytes/len source
+    stop = if to < size then to else size
+  in if from < stop && stop <= size
+    then builder/push-bytes-slice out source (to-i64 from) (to-i64 (stop - from))
+    else out

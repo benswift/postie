@@ -1,0 +1,40 @@
+-- A temporary folder for the tests that need real files.
+import data/path as path
+import data/string as string
+import effect/env as env
+import effect/fs as fs
+import effect/process as process
+import effect/test (Check)
+import effect/test as test
+
+import buffer
+
+export with-folder, write
+
+foreign import ccall "mkdtemp" mkdtemp-raw: I64 -> [IO] I64
+
+-- | Give some checks an empty folder, and remove it with all that's in it afterwards.
+with-folder: (String -> [IO] List Check) -> [IO] List Check
+with-folder exercise = do
+  chosen <- env/lookup "TMPDIR"
+  let
+    parent = case chosen of
+      Ok (Some folder) | folder /= "" -> folder
+      _ -> "/tmp"
+    name = c-string (string/concat parent "/postie-test-XXXXXX")
+  made <- hold name (mkdtemp-raw (bytes-data name))
+  folder <- text-from (bytes-data name)
+  if made == 0 || folder == "" then [test/assert "a temporary folder" False] else do
+    results <- hold name (exercise folder)
+    removed <- process/run (process/command (path/from-string "/bin/rm") ["-r", folder]) ""
+    case removed of
+      Ok (0, _) -> results
+      _ -> test/assert "the temporary folder is removed" False : results
+
+-- | Write a file, or report that it can't be written as a failed check.
+write: String -> String -> [IO] List Check
+write name contents = do
+  written <- fs/write (path/from-string name) (string/to-bytes contents)
+  case written of
+    Ok _ -> []
+    Err _ -> [test/assert (string/concat-all ["writing ", name]) False]

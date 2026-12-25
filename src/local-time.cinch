@@ -1,0 +1,81 @@
+-- Times as the place where the program runs would tell them.
+import data/char as char
+import data/list as list
+import data/option as option
+import data/result as result
+import data/string (concat-all)
+import data/string as string
+import data/time/date (Date)
+import data/time/date-time as date-time
+import data/time/offset as offset
+import data/time/timestamp as timestamp
+import data/time/zone as zone
+import data/time/zone (Zone)
+import effect/clock as clock
+import effect/env as env
+import effect/time/zone (tzdb-lookup, tzdb-system, system-time)
+import text/time/strtime as strtime
+
+export here, now, formatted, date-at, midnight
+
+-- | The zone that the environment variable `TZ` names, or else the system's.
+here: [IO] Zone
+here = do
+  chosen <- env/lookup "TZ"
+  case chosen of
+    Ok (Some name) | name /= "" -> do
+      found <- tzdb-lookup tzdb-system name
+      case found of
+        Ok known -> known
+        Err _ -> zone/utc
+    _ -> system-time
+
+-- | Seconds since 1970.
+now: [IO] I64
+now = do
+  nanoseconds <- clock/wall-ns
+  wrapping-u64-to-i64 (div-u64 nanoseconds 1000000000)
+
+-- | A time in the format of `strftime`, as the C locale has it.
+formatted: String -> Zone -> I64 -> String
+formatted layout place seconds =
+  let
+    instant = option/from timestamp/epoch (timestamp/from-unix-seconds seconds)
+    zoned = zone/info-at place instant
+    east = offset/to-seconds (zone/offset-info-offset zoned)
+    shown = option/from strtime/broken-down-empty (strtime/broken-down-from-timestamp-at-offset east instant)
+  in result/from "" (strtime/strftime (known layout) (strtime/broken-down-with-zone-abbreviation (zone/offset-info-abbreviation zoned) shown))
+
+-- | The date at a time.
+date-at: Zone -> I64 -> Date
+date-at place seconds = date-time/date-part (zone/to-datetime place (option/from timestamp/epoch (timestamp/from-unix-seconds seconds)))
+
+-- | When a day starts.
+midnight: Zone -> Date -> I64
+midnight place day =
+  result/from 0 (map timestamp/to-unix-seconds (zone/to-timestamp-compatible place (date-time/from-date day)))
+
+-- | A layout in which the library knows every conversion: others stand for those that it
+-- lacks, and what no `strftime` has is text.
+known: String -> String
+known layout =
+  let (done, pending) = list/foldl step ([], None) (unpack layout)
+  in concat-all (list/reverse (option/maybe done (\modifiers -> pack ('%' : '%' : list/reverse modifiers) : done) pending))
+
+-- | Take in a letter. The second part of the state has the flags and the width after a
+-- `%`, latest first.
+step: (List String, Option (List Char)) -> Char -> (List String, Option (List Char))
+step (done, pending) next = case pending of
+  None | next == '%' -> (done, Some [])
+  None -> (pack [next] : done, None)
+  Some modifiers | char/is-ascii-digit next || list/elem next ['-', '_', '^', '#', ':', '.'] -> (done, Some (next : modifiers))
+  Some modifiers ->
+    let written = pack (list/reverse (next : modifiers))
+    in case list/lookup next lacking of
+      Some others -> (others : done, None)
+      None | list/elem next (unpack "YCymdejHIMSfpPAaBbhuwGgVUWzZQsDFTRnt%") -> (string/concat "%" written : done, None)
+      None -> (string/concat "%%" written : done, None)
+
+lacking: List (Char, String)
+lacking =
+  [ ('c', "%a %b %e %H:%M:%S %Y"), ('x', "%m/%d/%y"), ('X', "%H:%M:%S"), ('r', "%I:%M:%S %p"), ('k', "%_H"), ('l', "%_I") ]

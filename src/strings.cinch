@@ -1,0 +1,111 @@
+-- Helpers for text that the library lacks.
+import algebra/semigroup
+import data/bytes as bytes
+import data/list as list
+import data/option as option
+import data/string as string
+import text/scan as scan
+
+import cursor
+
+export lowered, first-byte, after, before, replace, split, cut, cut-unquoted, split-unquoted, number
+
+-- | A text with its ASCII letters in lower case. Most are so already, and then nothing is
+-- copied.
+lowered: String -> String
+lowered text = if has-capital text (string/byte-length-i64 text) 0 then scan/string-downcase-ascii text else text
+
+has-capital: String -> (size: I64) -> (at: I64) -> Bool
+has-capital text size at =
+  if 0 <= at && at < size then
+      let byte = string/get-u8-at text at
+      in (byte >= 65 && byte <= 90) || has-capital text size (wrapping-add-i64 at 1)
+    else False
+
+-- | The first byte that isn't a space or a control character, or 0, and where it is.
+first-byte: String -> (U8, I64)
+first-byte text = seen text (string/byte-length-i64 text) 0
+
+seen: String -> (size: I64) -> (at: I64) -> (U8, I64)
+seen text size at =
+  if 0 <= at && at < size then
+      let byte = string/get-u8-at text at
+      in if byte > 32 then (byte, at) else seen text size (wrapping-add-i64 at 1)
+    else (0, at)
+
+-- | What follows a certain beginning, if a text has it.
+after: String -> String -> Option String
+after beginning text =
+  if scan/string-starts-with beginning text
+    then Some (string/slice-bytes text (string/byte-length beginning) (string/byte-length text))
+    else None
+
+-- | What comes before a certain ending, if a text has it.
+before: String -> String -> Option String
+before ending text =
+  if scan/string-ends-with ending text && string/byte-length ending <= string/byte-length text
+    then Some (string/slice-bytes text 0 (string/byte-length text - string/byte-length ending))
+    else None
+
+-- | A text with something else wherever it had a certain piece.
+replace: String -> String -> String -> String
+replace piece other text = string/join (split piece text) other
+
+-- | A text in pieces, with those that are empty. The library's split drops every empty
+-- piece at the end, so a mark holds them here.
+split: String -> String -> List String
+split piece text = case list/reverse (scan/string-split-on piece (string/concat text "\u{1}")) of
+  [] -> []
+  last : others -> list/reverse (option/from "" (before "\u{1}" last) : others)
+
+-- | What comes before and after the first of some mark, if there is one.
+cut: String -> String -> Option (String, String)
+cut mark text = case scan/string-index-of mark text of
+  None -> None
+  Some at -> Some (scan/string-take at text, scan/string-drop (wrapping-add-u64 at (wrapping-i64-to-u64 (bytes/len-i64 (string/to-bytes mark)))) text)
+
+-- | The same, for a mark of one byte that isn't between double quotes.
+cut-unquoted: U8 -> String -> Option (String, String)
+cut-unquoted mark text =
+  let raw = string/to-bytes text
+  in case unquoted mark raw 0 False of
+    None -> None
+    Some at -> Some (cursor/text raw 0 at, cursor/text raw (at + 1) (bytes/len raw))
+
+-- | A text in pieces, cut wherever such a mark is.
+split-unquoted: U8 -> String -> List String
+split-unquoted mark text = pieces mark (string/to-bytes text) 0 0 False []
+
+pieces: U8 -> Bytes -> Nat -> Nat -> Bool -> List String -> List String
+pieces mark raw from at quoted found =
+  if at < bytes/len raw then
+      let
+        byte = cursor/byte-at raw at
+        next = at + 1
+      in if byte == u8-to-i64 mark && not quoted then pieces mark raw next next False (cursor/text raw from at : found)
+        else pieces mark raw from next (if byte == 34 then not quoted else quoted) found
+    else list/reverse (cursor/text raw from (bytes/len raw) : found)
+
+unquoted: U8 -> Bytes -> Nat -> Bool -> Option Nat
+unquoted mark raw at quoted =
+  if at < bytes/len raw then
+      let
+        byte = cursor/byte-at raw at
+        next = at + 1
+      in if byte == u8-to-i64 mark && not quoted then Some at
+        else unquoted mark raw next (if byte == 34 then not quoted else quoted)
+    else None
+
+-- | The number that a text of up to 18 decimal digits writes.
+number: String -> Option I64
+number text =
+  let raw = string/to-bytes text
+  in if bytes/len raw == 0 || bytes/len raw > 18 then None else digits raw 0 0
+
+digits: Bytes -> I64 -> I64 -> Option I64
+digits raw at value =
+  if 0 <= at && at < bytes/len-i64 raw then
+      let digit = wrapping-sub-i64 (u8-to-i64 (bytes/get-u8-at raw at)) 48
+      in if digit < 0 || digit > 9 then None
+        else digits raw (wrapping-add-i64 at 1) (wrapping-add-i64 (wrapping-mul-i64 value 10) digit)
+    else Some value

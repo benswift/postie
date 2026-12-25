@@ -1,0 +1,63 @@
+-- The lines of a text, each with the quotes around it and what the page that it comes from
+-- says that it is.
+import data/bytes as bytes
+import data/list as list
+import data/string as string
+
+import cursor
+import strings
+
+export Line (..), Mark (..), plain, is-blank
+
+data Line =
+  { quotes: String
+  -- ^ a character for each quote around the line, from the outside in: `>` for one that
+  -- cites a message, and `|` for one that may only be an indent
+  , mark: Mark
+  , text: String
+  }
+  deriving (Eq, Show)
+
+-- | What mail programs say of some lines through the class or id of an element.
+data Mark
+  | Unmarked
+  | Introduction
+  -- ^ who wrote the quote that follows, and when
+  | Headers
+  -- ^ the headers of an earlier message, which follows
+  | Signed
+  -- ^ part of a signature
+  deriving (Eq, Show)
+
+-- | The lines of plain text.
+plain: String -> List Line
+plain text = list/reverse (split (string/to-bytes text) 0 [])
+
+split: Bytes -> Nat -> List Line -> List Line
+split source at found =
+  if at < bytes/len source then
+      let
+        end = cursor/find 10 source at
+        next = end + 1
+        (depth, start) = angles source at 0
+        quotes = if depth == 0 then "" else string/concat-all (list/replicate depth ">")
+      in split source next (Line { quotes, mark = Unmarked, text = cursor/text source start end } : found)
+    else found
+
+-- | How many `>` a line starts with, and where its text begins after them. A space can
+-- stand before each.
+angles: Bytes -> Nat -> Nat -> (Nat, Nat)
+angles source at depth =
+  if at < bytes/len source then
+      let
+        here = cursor/byte-at source at
+        next = at + 1
+        further = at + 2
+      in if here == 62 then angles source next (depth + 1)
+        else if here == 32 && cursor/byte-at source next == 62 then angles source further (depth + 1)
+        else (depth, if here == 32 && depth > 0 then next else at)
+    else (depth, at)
+
+is-blank: Line -> Bool
+is-blank line = case strings/first-byte line.text of
+  (byte, _) -> byte == 0

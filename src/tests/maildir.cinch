@@ -1,0 +1,56 @@
+-- What the names of a maildir's files say.
+import effect/test (Case, Check, assert-eq)
+
+import mail/flag (Flag, Draft, Flagged, Passed, Replied, Seen)
+import mail/flag as flag
+import mail/maildir as maildir
+import shows
+import tests/runner
+
+export cases
+
+cases: [IO] List Case
+cases = [checks "flags of a path" (map (\(path, expected) -> assert-eq path (flag/from-list expected) (maildir/flags path)) paths), checks "stems" stems]
+
+paths: List (String, List Flag)
+paths =
+  [ ("/m/box/cur/a:2,", [])
+  , ("/m/box/cur/a:2,SF", [Flagged, Seen])
+  , ("/m/box/cur/a:2,DPRT", [Draft, Passed, Replied])
+  , ("/m/box/cur/a:2,XaS", [Seen])
+  , ("/m/box/cur/a,U=5:2,RS", [Replied, Seen])
+  , ("/m/box/cur/a!2,S", [Seen])
+  , ("/m/box/cur/a:2,S,x", [Seen])
+  , ("/m/box/cur/a", [])
+  , ("/m/box/cur/a:2", [])
+  , ("/m/box/cur/a:1,S", [])
+  , ("/m/box/new/a", [])
+  , ("/m/box/new/a:2,S", [])
+  , ("a:2,S", [Seen])
+  ]
+
+stems: List Check
+stems =
+  [ stem-of "1712.5_1.host:2,FS" "1712.5_1.host"
+  , stem-of "1712.5_1.host,U=7:2,FS" "1712.5_1.host"
+  , stem-of "1712.5_1.host,U=1234" "1712.5_1.host"
+  , stem-of "1712.5_1.host,U=" "1712.5_1.host,U="
+  , stem-of "1712.5_1.host,U=7,V=8:2," "1712.5_1.host,U=7,V=8"
+  , stem-of ",U=7" ""
+  , stem-of "U=7" "U=7"
+  , stem-of "12:2,S" "12"
+  , stem-of "a:2," "a"
+  , stem-of "a!2,S" "a"
+  , stem-of "a;2,S" "a"
+  , stem-of "a:2,S,x" "a"
+  , stem-of "a:2,b:2,S" "a:2,b"
+  , stem-of "a:1,S" "a:1,S"
+  , stem-of "a:2" "a:2"
+  , stem-of ":2,S" ""
+  , stem-of "" ""
+  , stem-of "/m/box/cur/café:2,S" "café"
+  , stem-of "/m/a:2,x/new/b" "b"
+  ]
+
+stem-of: String -> String -> Check
+stem-of name expected = assert-eq name expected (maildir/stem name)

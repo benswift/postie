@@ -1,0 +1,116 @@
+-- What every command that asks the index something needs: the index, open and up to date.
+import algebra/semigroup
+import data/option as option
+import data/string (concat-all)
+import data/string as string
+import data/time/zone (Zone)
+import effect/env as env
+import text/scan as scan
+
+import files as files
+import index/sqlite
+import index/sqlite as sqlite
+import index/store as store
+import index/store (Setup, Absent, Outdated, Broken)
+import index/update as update
+import index/words as words
+import index/words (Folding)
+import lists
+import local-time
+import strings
+
+export Failure (..), failure, Session (..), with-index, index-path, database-failure, as-of, begin
+
+-- | Why a command didn't do what it was asked, and a command to run instead.
+data Failure = { problem: String, instead: Option String }
+
+failure: String -> Failure
+failure problem = Failure { problem, instead = None }
+
+database-failure: Error -> Failure
+database-failure failed = failure (string/concat "the index: " (sqlite/show-error failed))
+
+data Session =
+  { folding: Folding
+  , zone: Zone
+  , now: I64
+  , root: String
+  -- ^ of the maildir
+  , fetched: I64
+  -- ^ when mail was last fetched, as far as the index knows
+  , notes: List String
+  -- ^ what may be missing from it
+  }
+
+-- | Where the index is.
+index-path: [IO] String
+index-path = do
+  given <- variable "POSTIE_INDEX"
+  cache <- variable "XDG_CACHE_HOME"
+  usual <- files/expanded "~/.cache"
+  option/from (string/concat (option/from usual cache) "/postie/index.db") given
+
+variable: String -> [IO] Option String
+variable name = do
+  found <- env/lookup name
+  case found of
+    Ok (Some value) | value /= "" -> Some value
+    _ -> None
+
+begin: String
+begin = "postie update --me=ADDRESS,ADDRESS…"
+
+-- | The most new files that a command reads by itself. That takes a few seconds.
+few: I64
+few = 3000
+
+-- | Open the index and bring it up to date. The first makes one and may take minutes, so
+-- this leaves that to `postie update`.
+with-index: (Ref Database -> Session -> [IO] Result Failure Unit) -> [IO] Result Failure Unit
+with-index act = do
+  path <- index-path
+  opened <- store/open-index path
+  case opened of
+    Err Absent -> Err (Failure { problem = "there's no index yet. Make one, with all of your own addresses", instead = Some begin })
+    Err Outdated -> Err (Failure { problem = "another version of postie made the index, so it has to be made again", instead = Some "postie update" })
+    Err (Broken failed) -> Err (database-failure failed)
+    Ok database -> do
+      outcome <- opened-index path database act
+      sqlite/close database
+      outcome
+
+opened-index: String -> Ref Database -> (Ref Database -> Session -> [IO] Result Failure Unit) -> [IO] Result Failure Unit
+opened-index path database act = do
+  known <- settings database
+  (root, mine, whole, stored) <-? map-err database-failure known
+  zone <- local-time/here
+  now <- local-time/now
+  let
+    folding = words/load
+    start = Session { folding, zone, now, root, fetched = stored, notes = [] }
+    noted note = { ..start, notes = [note] }
+  session <- (if not whole then noted "the index isn't complete yet, so this may lack mail: run postie update" else do
+    updated <- files/alone False (string/concat path ".lock") (\_ -> update/update database (update/Session { setup = Setup { folding, mine }, root, most = few }) (\_ -> ()))
+    case updated of
+      Err why -> noted (string/concat "the index wasn't brought up to date: " why)
+      Ok None -> start
+      Ok (Some (Err failed)) -> noted (string/concat "the index wasn't brought up to date: " (sqlite/show-error failed))
+      Ok (Some (Ok tally)) -> { ..start, fetched = tally.fetched, notes = if tally.left == 0 then [] else
+        [concat-all [string/from-i64 tally.left, " new messages aren't in the index yet: run postie update"]] })
+  act database session
+
+settings: Ref Database -> [IO] Result Error (String, List String, Bool, I64)
+settings database = do
+  root <-? store/setting database "maildir"
+  mine <-? store/setting database "me"
+  whole <-? store/setting database "complete"
+  fetched <-? store/setting database "fetched"
+  Ok (option/from "" root, scan/string-split-on "," (option/from "" mine), option/is-some whole, option/from 0 (strings/number (option/from "" fetched)))
+
+-- | When mail was last fetched, as the end of a list says it.
+as-of: Session -> String
+as-of session =
+  let
+    today = local-time/date-at session.zone session.now
+    layout = if local-time/date-at session.zone session.fetched == today then "%H:%M" else "%Y-%m-%d %H:%M"
+  in string/concat "as of " (if session.fetched == 0 then "no known time" else local-time/formatted layout session.zone session.fetched)

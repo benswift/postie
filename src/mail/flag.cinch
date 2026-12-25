@@ -1,0 +1,78 @@
+-- What is known of a message besides its words.
+import data/list as list
+import data/machine
+
+export Flag (..), Flags, none, from-list, has, add, both, common, to-bits, from-bits
+
+data Flag
+  | Seen
+  | Flagged
+  | Replied
+  | Passed
+  | Draft
+  -- ^ these five are letters in the names of files
+  | Mine
+  -- ^ sent from one of the owner's addresses
+  | Hidden
+  -- ^ every copy is in the trash or among spam
+  | Forward
+  -- ^ passes another message on
+  | Quoting
+  -- ^ quotes another message
+  | Invitation
+  -- ^ to a meeting, or a change to one
+  | Response
+  -- ^ to an invitation, by a calendar program
+  | Attached
+  -- ^ has attachments
+  | Mixed
+  -- ^ its files differ in what they answer, or in the time that stands for a missing date
+  deriving (Eq, Show)
+
+-- | A set of flags, with one bit for each. The index stores these bits, so changing one
+-- means changing the version of its schema.
+data Flags
+  | Flags I64
+  deriving (Eq, Show)
+
+bit: Flag -> I64
+bit flag = case flag of
+  Seen -> 1
+  Flagged -> 2
+  Replied -> 4
+  Passed -> 8
+  Draft -> 16
+  Mine -> 32
+  Hidden -> 64
+  Forward -> 128
+  Quoting -> 256
+  Invitation -> 512
+  Response -> 1024
+  Attached -> 2048
+  Mixed -> 4096
+
+none: Flags
+none = Flags 0
+
+from-list: List Flag -> Flags
+from-list flags = list/foldl (\set flag -> add flag set) none flags
+
+has: Flag -> Flags -> Bool
+has flag (Flags bits) = bit-and-i64 bits (bit flag) /= 0
+
+add: Flag -> Flags -> Flags
+add flag (Flags bits) = Flags (bit-or-i64 bits (bit flag))
+
+-- | The flags that are in either of two sets.
+both: Flags -> Flags -> Flags
+both (Flags one) (Flags other) = Flags (bit-or-i64 one other)
+
+-- | The flags that are in both of two sets.
+common: Flags -> Flags -> Flags
+common (Flags one) (Flags other) = Flags (bit-and-i64 one other)
+
+to-bits: Flags -> I64
+to-bits (Flags bits) = bits
+
+from-bits: I64 -> Flags
+from-bits bits = Flags bits

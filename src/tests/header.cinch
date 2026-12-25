@@ -1,0 +1,122 @@
+-- Reading header blocks from made-up messages.
+import algebra/semigroup
+import data/bytes as bytes
+import data/list as list
+import data/option as option
+import data/string as string
+import effect/test (Case, Check, assert-eq)
+import effect/test as test
+
+import mail/header (Header)
+import mail/header as header
+import shows
+import tests/runner
+
+export cases
+
+-- | A message, its headers as names and values, and the body that follows them.
+data Example = { message: String, headers: List (String, String), body: String }
+
+cases: [IO] List Case
+cases =
+  [ test/Case "header blocks" (\_ -> list/concat-map checked examples)
+  , test/Case "finding headers" (\_ -> finding)
+  , test/Case "offsets and long input" (\_ -> edges)
+  , test/Case "what starts like a message" (\_ -> starts)
+  ]
+
+starts: List Check
+starts =
+  let begin text = header/begins (string/to-bytes text)
+  in [ assert-eq "messages" []
+         (list/filter (\text -> not (begin text))
+           [ "Subject: x", "Subject : x\n", "a:b\n", "S\u{f6}bject: x\n", "\u{feff}Subject: x\n", "{\"a\": 1}"
+           , "\nSubject: x\n", "\r\nx", "From bob@x Tue Mar  3 10:00:00 2026\nSubject: x\n", ">From bob\nSubject: x\n"
+           ])
+     , assert-eq "other files" []
+         (list/filter begin
+           ["", "hello there\n\nbody", "junk line\nSubject: x\n", " Subject: x\n", "X-Foo bar: x\n", ": x\nSubject: x\n", "hello"])
+     ]
+
+examples: List Example
+examples =
+  [ Example { message = "A: 1\nB: 2\n\nbody\n", headers = [("A", "1"), ("B", "2")], body = "body\n" }
+  , Example { message = "A: 1\r\nB:2\r\n\r\nbody", headers = [("A", "1"), ("B", "2")], body = "body" }
+  , Example
+      { message = "Subject: folded\n\tline\n   more  \nX: y\n\n"
+      , headers = [("Subject", "folded\tline   more"), ("X", "y")]
+      , body = ""
+      }
+  , Example { message = "S:\r\n =?a?=\r\n\r\n", headers = [("S", "=?a?=")], body = "" }
+  , Example { message = "Subject : spaced\n\n", headers = [("Subject", "spaced")], body = "" }
+  , Example
+      { message = "From a@example.org Thu Dec 24 10:00:00 2026\nFrom: a@example.org\n\n"
+      , headers = [("From", "a@example.org")]
+      , body = ""
+      }
+  , Example { message = ">From x@y Thu 10:00\nA: 1\n\n", headers = [("A", "1")], body = "" }
+  , Example
+      { message = "A: 1\nno colon here\n more of it\nSub ject: no\n: nameless\nB: 2\n\nx"
+      , headers = [("A", "1"), ("B", "2")]
+      , body = "x"
+      }
+  , Example { message = " leading\nA: 1\n\n", headers = [("A", "1")], body = "" }
+  , Example { message = "N\u{e9}: 8-bit name\nA: caf\u{e9} \u{0}\rz\n\n", headers = [("A", "café \u{0}\rz")], body = "" }
+  , Example { message = "Empty:\nA: 1", headers = [("Empty", ""), ("A", "1")], body = "" }
+  , Example { message = "\nA: 1\n", headers = [], body = "A: 1\n" }
+  , Example { message = "", headers = [], body = "" }
+  ]
+
+checked: Example -> List Check
+checked example =
+  let
+    source = string/to-bytes example.message
+    size = bytes/len-i64 source
+  in case header/read source 0 size of
+    (found, body) ->
+      [ assert-eq example.message example.headers (map pair found)
+      , assert-eq ("the body of " <> example.message) example.body (text (rest source body))
+      ]
+
+pair: Header -> (String, String)
+pair found = (found.name, text found.value)
+
+text: Bytes -> String
+text raw = option/from "(not UTF-8)" (string/from-bytes raw)
+
+rest: Bytes -> I64 -> Bytes
+rest source from = case string/from-bytes source of
+  None -> bytes/new 0
+  Some whole -> string/to-bytes (string/slice whole (offset from) (string/byte-length whole))
+
+offset: I64 -> Nat
+offset value = if value <= 0 then 0 else 1 + offset (wrapping-sub-i64 value 1)
+
+finding: List Check
+finding =
+  let
+    source = string/to-bytes "To: a\nSUBJECT: first\nto: b\nSubject: second\n\n"
+    found = case header/read source 0 (bytes/len-i64 source) of
+      (headers, _) -> headers
+  in [ assert-eq "the first of a name" (Some "first") (map text (header/find "subject" found))
+     , assert-eq "a name that isn't there" None (map text (header/find "cc" found))
+     , assert-eq "every one in order" ["a", "b"] (map text (header/find-all "TO" found))
+     ]
+
+edges: List Check
+edges =
+  let
+    source = string/to-bytes "xxxA: 1\n\nyyy"
+    long = string/repeat 1000000 "a"
+    folded = string/repeat 100000 " b\n"
+    big = string/to-bytes ("L: " <> long <> "\nF: a\n" <> folded <> "\n")
+    sizes = case header/read big 0 (bytes/len-i64 big) of
+      (headers, _) -> map (\found -> bytes/len-i64 found.value) headers
+    at from to = case header/read source from to of
+      (headers, body) -> (map pair headers, body)
+  in [ assert-eq "a part in the middle" ([("A", "1")], 9) (at 3 12)
+     , assert-eq "a part cut short" ([("A", "")], 5) (at 3 5)
+     , assert-eq "offsets beyond the bytes" ([("xxxA", "1")], 9) (at (-4) 100)
+     , assert-eq "a reversed range" ([], 2) (at 7 2)
+     , assert-eq "long and much folded lines" [1000000, 200001] sizes
+     ]

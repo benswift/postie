@@ -1,0 +1,69 @@
+-- Cutting texts into pieces and telling which are known.
+import algebra/semigroup
+import data/bytes-builder as builder
+import data/list as list
+import data/option as option
+import data/string as string
+import effect/test (Case, Check, assert-eq)
+import effect/test as test
+import text/scan as scan
+import text/show
+
+import index/among as among
+import index/piece as piece
+import index/piece (Piece, Stretch)
+import lists
+import shows
+import tests/runner
+
+export cases
+
+cases: [IO] List Case
+cases = [checks "pieces" pieces, checks "leaving out what is known" known]
+
+-- | A hundred different words, from a number on.
+passage: Nat -> String
+passage from = string/concat-all (map (\at -> string/concat-all ["w", show (from + at), " "]) (below 100))
+
+stretch: String -> Stretch
+stretch text = piece/whole (string/to-bytes text)
+
+written: Stretch -> String
+written some = option/from "?" (string/from-bytes (builder/finish (piece/push some (builder/new ()))))
+
+words-in: Stretch -> I64
+words-in some = list/foldl (\total one -> wrapping-add-i64 total one.size) 0 some.pieces
+
+hashes: Stretch -> List I64
+hashes some = map (\one -> one.hash) some.pieces
+
+pieces: List Check
+pieces =
+  let
+    whole = stretch (passage 0)
+    quoted = stretch ("before it " <> passage 0 <> "after it ")
+    shared = list/filter (among/held (hashes whole)) (hashes quoted)
+  in
+    [ assert-eq "the words come back" (passage 0 <> "␞ ") (written whole)
+    , assert-eq "nothing" ("", 0) (written (stretch ""), words-in (stretch ""))
+    , assert-eq "words" 100 (words-in whole)
+    , test/assert "several pieces" (list/length whole.pieces > 5 && list/length whole.pieces < 40)
+    , test/assert "a quote has most of them" (list/length shared + 2 >= list/length whole.pieces)
+    , assert-eq "a long run of one word" [32, 32, 32, 4] (map (\one -> one.size) (stretch (string/repeat 100 "w1 ")).pieces)
+    ]
+
+known: List Check
+known =
+  let
+    old = stretch (passage 0)
+    new = stretch (passage 0 <> "something new " <> passage 200)
+    after = written (piece/unseen (among/held (hashes old)) new)
+    few = stretch ("one two three " <> passage 300)
+  in
+    [ assert-eq "all of it" "" (written (piece/unseen (\_ -> True) old))
+    , assert-eq "none of it" (passage 0 <> "␞ ") (written (piece/unseen (\_ -> False) old))
+    , test/assert "what is new stays" (scan/string-contains "something new w200 " after && scan/string-contains "w299 " after)
+    , test/assert "what is known goes" (not (scan/string-contains "w50 " after))
+    , assert-eq "a mark stands at the end only" 1 (list/length (list/filter (\word -> word == "␞") (scan/string-words after)))
+    , assert-eq "a few known words stay" (written few) (written (piece/unseen (among/held (list/take 1 (hashes few))) few))
+    ]

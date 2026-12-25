@@ -1,0 +1,28 @@
+[project]
+name = "postie-tests"
+version = "0"
+description = "Run postie on made-up mail"
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+dev = ["hypothesis", "pytest", "pytest-xdist", "ruff", "ty"]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "BLE", "SIM", "PL", "RUF"]
+ignore = ["PLR0911", "PLR0912", "PLR0913", "PLR0915", "PLR0917", "SIM102", "PLR2004", "RUF001", "RUF003", "E501"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["."]
+addopts = "-n auto --strict-markers --strict-config -p no:cacheprovider"
+tmp_path_retention_count = 1
+tmp_path_retention_policy = "failed"
+filterwarnings = ["error"]

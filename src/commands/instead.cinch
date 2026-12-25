@@ -1,0 +1,59 @@
+-- Commands to run instead of one that can't be, written for a shell.
+import algebra/semigroup
+import data/char as char
+import data/list as list
+import data/option as option
+import data/string (concat-all)
+import data/string as string
+
+import options (Given)
+import strings
+
+export command, whole, as-given, without-habits
+
+-- | A command with some of its options, and one more argument.
+command: String -> Given -> String -> String
+command name given last = whole ([name] <> list/concat-map as-given (list/reverse given.options) <> [last])
+
+as-given: (String, String) -> List String
+as-given (name, value) = [concat-all [if string/length name == 1 then "-" else "--", name]] <> (if value == "" then [] else [value])
+
+whole: List String -> String
+whole words = string/join ("postie" : map for-shell words) " "
+
+-- | Text as one word for a shell.
+for-shell: String -> String
+for-shell text =
+  if text /= "" && list/all is-plain (string/unpack text) then text
+  else concat-all ["'", strings/replace "'" "'\\''" text, "'"]
+
+is-plain: Char -> Bool
+is-plain letter =
+  let code = char/code letter
+  in (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code > 159 || list/elem letter ['-', '_', '.', '/', ':', '@', '%', '+', '=', ',']
+
+-- | The arguments of a command without the options that agents know from `mu`: with
+-- postie's, where it has some that do the same, and none where it needs none. Its lines
+-- have the fields that were asked for, and the newest come first.
+without-habits: List String -> List String
+without-habits words = case words of
+  [] -> []
+  word : rest -> case strings/cut "=" word of
+    Some (name, value) | string/has-prefix "--" name -> option/from [word] (replaced name value) <> without-habits rest
+    _ -> case (list/lookup word alone, rest) of
+      (Some better, _) -> better <> without-habits rest
+      (None, value : others) | option/is-some (replaced word value) -> option/from [] (replaced word value) <> without-habits others
+      _ -> word : without-habits rest
+
+-- | What stands for an option with a value.
+replaced: String -> String -> Option (List String)
+replaced name value =
+  if list/elem name ["--maxnum", "--limit", "--max", "--count", "--max-results"] then Some ["-n", value]
+  else if list/elem name ["--format", "--output", "-o"] then Some (if string/has-prefix "json" value then ["--json"] else [])
+  else if list/elem name ["--fields", "-f", "--sortfield", "-s", "--sort", "--muhome", "--summary-len"] then Some []
+  else None
+
+alone: List (String, List String)
+alone =
+  [ ("--include-related", ["--threads"]), ("-r", ["--threads"]), ("-t", ["--threads"]), ("--reverse", []), ("-z", []), ("--descending", [])
+  , ("--skip-dups", []), ("-u", []), ("--nocolor", []), ("--no-color", []), ("--quiet", []), ("-q", []), ("--thread", ["--threads"]) ]

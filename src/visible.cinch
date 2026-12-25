@@ -1,0 +1,36 @@
+-- Text from mail as it can be shown. What can't be seen could otherwise move a cursor, turn
+-- words around, or say something to a program that reads the output and not to its owner.
+import data/char as char
+import data/list as list
+import data/string as string
+
+export line
+
+-- | One line of text without what can't be seen. New lines and tabs become spaces.
+line: String -> String
+line text = if is-plain text (string/byte-length-i64 text) 0 then text else string/pack (list/filter-map shown (string/unpack text))
+
+-- | Whether there's nothing in a text but ASCII characters that can be seen.
+is-plain: String -> (size: I64) -> (at: I64) -> Bool
+is-plain text size at =
+  if 0 <= at && at < size then
+      let byte = string/get-u8-at text at
+      in byte >= 32 && byte < 127 && is-plain text size (wrapping-add-i64 at 1)
+    else True
+
+shown: Char -> Option Char
+shown letter =
+  let code = char/code letter
+  in if code >= 32 && code < 127 then Some letter
+    else if (code >= 9 && code <= 13) || code == 133 || code == 8232 || code == 8233 then Some ' '
+    else if code < 32 || is-unseen code then None
+    else Some letter
+
+-- | Control characters, marks of direction, spaces without width, and the tags that spell
+-- out hidden text.
+is-unseen: Nat -> Bool
+is-unseen code =
+  if code < 8203 then
+    code <= 159 || code == 173 || code == 847 || code == 1564 || code == 4447 || code == 4448 || code == 6068 || code == 6069 || (code >= 6155 && code <= 6158)
+  else code <= 8207 || (code >= 8232 && code <= 8238) || (code >= 8288 && code <= 8303) || code == 10240 || code == 12644 || code == 65279 || code == 65440
+    || (code >= 65529 && code <= 65531) || (code >= 917504 && code <= 921599)

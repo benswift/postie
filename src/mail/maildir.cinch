@@ -1,0 +1,110 @@
+-- The names of a maildir's files. A message is `FOLDER/cur/NAME:2,LETTERS`, or
+-- `FOLDER/new/NAME` until a mail program has looked at it.
+import data/bytes as bytes
+import data/string as string
+
+import cursor as cursor
+import mail/flag (Flags, Draft, Flagged, Passed, Replied, Seen)
+import mail/flag as flag
+
+export flags, stem
+
+-- | The flags that the letters in a path stand for. In `new` they don't count.
+flags: String -> Flags
+flags path =
+  let
+    raw = string/to-bytes path
+    start = name-start raw (bytes/len raw)
+  in if within "new/" raw start then flag/none else lettered raw (flags-mark raw start (bytes/len raw) + 3) flag/none
+
+-- | The part of a file's name that stays when its flags change, or when mbsync gives the
+-- message a number: `a.host` of `a.host,U=7:2,FS`. It takes a name or a path, and gives
+-- the stem of the name.
+stem: String -> String
+stem path =
+  let
+    raw = string/to-bytes path
+    size = bytes/len raw
+    start = name-start raw size
+    end = number-mark raw start (flags-mark raw start size)
+  in if start == 0 && end == size then path else string/slice-bytes path start end
+
+-- | Where the file's name starts: after the last `/` before an offset.
+name-start: Bytes -> Nat -> Nat
+name-start raw at =
+  if at > 0 then
+      let earlier = at - 1
+      in if cursor/byte-at raw earlier == 47 then at else name-start raw earlier
+    else 0
+
+-- | Whether the directory of a name that starts at an offset is the one given, with
+-- its `/`.
+within: String -> Bytes -> Nat -> Bool
+within directory-name raw start =
+  let
+    wanted = string/to-bytes directory-name
+    size = bytes/len wanted
+  in if start >= size then
+      let from = start - size
+      in (from == 0 || cursor/byte-at raw (from - 1) == 47) && bytes-at wanted raw from 0
+    else False
+
+bytes-at: Bytes -> Bytes -> Nat -> Nat -> Bool
+bytes-at wanted raw from at =
+  if at < bytes/len wanted then
+      let next = at + 1
+      in cursor/byte-at wanted at == cursor/byte-at raw (from + at) && bytes-at wanted raw from next
+    else True
+
+-- | Where the last `:2,` of a name starts, or the `!` or `;` that some file systems
+-- need in place of the colon. It's `end` if there is none.
+flags-mark: Bytes -> Nat -> Nat -> Nat
+flags-mark raw start end = if end >= 3 then mark-before raw start (end - 2) end else end
+
+mark-before: Bytes -> Nat -> Nat -> Nat -> Nat
+mark-before raw start at end =
+  if at > start then
+      let
+        earlier = at - 1
+        byte = cursor/byte-at raw earlier
+      in if (byte == 58 || byte == 33 || byte == 59) && cursor/byte-at raw at == 50
+            && cursor/byte-at raw (at + 1) == 44
+        then earlier
+        else mark-before raw start earlier end
+    else end
+
+-- | Where the `,U=7` starts that ends at an offset, or the offset if there is none.
+number-mark: Bytes -> Nat -> Nat -> Nat
+number-mark raw start end =
+  let from = digits-start raw start end
+  in if from < end && from >= start + 3 && bytes-at (string/to-bytes ",U=") raw (from - 3) 0 then from - 3 else end
+
+digits-start: Bytes -> Nat -> Nat -> Nat
+digits-start raw start at =
+  if at > start then
+      let earlier = at - 1
+      in if is-digit (cursor/byte-at raw earlier) then digits-start raw start earlier else at
+    else start
+
+is-digit: I64 -> Bool
+is-digit byte = byte >= 48 && byte <= 57
+
+-- | Add the flags of the letters that start at an offset.
+lettered: Bytes -> Nat -> Flags -> Flags
+lettered raw at found =
+  if at < bytes/len raw && is-letter (cursor/byte-at raw at) then
+      let next = at + 1
+      in lettered raw next (with-letter (cursor/byte-at raw at) found)
+    else found
+
+is-letter: I64 -> Bool
+is-letter byte = (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)
+
+with-letter: I64 -> Flags -> Flags
+with-letter byte found = case byte of
+  68 -> flag/add Draft found
+  70 -> flag/add Flagged found
+  80 -> flag/add Passed found
+  82 -> flag/add Replied found
+  83 -> flag/add Seen found
+  _ -> found

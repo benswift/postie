@@ -1,0 +1,39 @@
+-- Buffers that C reads and writes by address.
+import data/bytes as bytes
+import data/nat as nat
+import data/option as option
+import data/string as string
+
+export hold, c-string, copy-from, text-from
+
+foreign import ccall "memmove" memmove: I64 -> I64 -> I64 -> [IO] I64
+foreign import ccall "strlen" strlen: I64 -> [IO] I64
+
+-- | Keep a buffer alive until a foreign call that was given its address returns.
+#[inline(never)]
+hold: forall a. Bytes -> a -> a
+hold buffer result = let _ = bytes/len buffer in result
+
+-- | The bytes of a string with a final zero, as C expects.
+c-string: String -> Bytes
+c-string text =
+  let
+    raw = string/to-bytes text
+    size = bytes/len raw
+    out = bytes/new (size + 1)
+    _ = bytes/copy-range out raw 0 0 size
+  in out
+
+-- | Copy memory that C owns. The size must be what C reported for that address.
+copy-from: I64 -> (size: Nat) -> [IO] Bytes
+copy-from address size = do
+  let out = bytes/new size
+  _ <- hold out (memmove (bytes-data out) address (bytes/len-i64 out))
+  out
+
+-- | Copy the text at an address, up to its final zero. It's empty if it isn't UTF-8.
+text-from: I64 -> [IO] String
+text-from address = do
+  size <- strlen address
+  raw <- copy-from address (option/from 0 (nat/checked-from-i64 size))
+  option/from "" (string/from-bytes raw)

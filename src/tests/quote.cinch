@@ -1,0 +1,109 @@
+-- Telling what a sender wrote from what the message quotes, as mail programs lay it out.
+import data/list as list
+import data/string as string
+import effect/test (Case, Check, assert-eq)
+
+import mail/html as html
+import mail/line (Line)
+import mail/line as line
+import mail/quote as quote
+import mail/quote (Passage, Nature, Written, Signature, Quote, Reply, Forward, Other)
+import shows
+import tests/runner
+
+export cases
+
+cases: [IO] List Case
+cases =
+  [ checks "answers in plain text" (map (plainly Reply) answers)
+  , checks "answers in HTML" (map (paged Reply) pages)
+  , checks "other messages in plain text" others
+  , checks "what a subject says" natures
+  ]
+
+plainly: Nature -> (String, List String) -> Check
+plainly nature (text, expected) = assert-eq text expected (list/concat-map described (quote/passages nature (line/plain text)))
+
+paged: Nature -> (String, List String) -> Check
+paged nature (page, expected) = assert-eq page expected (list/concat-map described (quote/passages nature (html/read page)))
+
+-- | A passage in a line: the sender's own as it is, and others in brackets.
+described: Passage -> List String
+described passage = case passage of
+  Written lines -> [texts lines]
+  Signature lines -> [string/concat-all ["{", texts lines, "}"]]
+  Quote introduction inside ->
+    [string/concat-all ["(", texts introduction, ": ", string/join (list/concat-map described inside) " / ", ")"]]
+
+texts: List Line -> String
+texts lines = string/join (map (\one -> string/concat one.quotes one.text) (list/filter (\one -> not (line/is-blank one)) lines)) "|"
+
+answers: List (String, List String)
+answers =
+  [ ("Yes.\n\nOn 3 Mar 2026, at 10:00, Zoe <zoe@example.org> wrote:\n\n> Tea?\n> \n> Zoe\n", ["Yes.", "(On 3 Mar 2026, at 10:00, Zoe <zoe@example.org> wrote:: Tea?|Zoe)"])
+  , ("Yes.\nOn Tue, 3 Mar 2026 at 10:00, Zoe Example\n<zoe@example.org> wrote:\n> Tea?\n>> Coffee?\n", ["Yes.", "(On Tue, 3 Mar 2026 at 10:00, Zoe Example|<zoe@example.org> wrote:: Tea? / (: Coffee?))"])
+  , ("> Tea?\n\nYes.\n\n> Scones?\n\n> Jam?\nBoth.\n", ["(: Tea?)", "Yes.", "(: Scones?|Jam?)", "Both."])
+  , ("Le 3 mars 2026 à 10:00, Zoe a écrit :\n> Du thé ?\nOui", ["(Le 3 mars 2026 à 10:00, Zoe a écrit :: Du thé ?)", "Oui"])
+  , ( "Yes.\n\nSam\n\n________________________________\nFrom: Zoe <zoe@example.org>\nSent: Tuesday, 3 March 2026 10:00\nTo: Sam <sam@example.net>; Alex\n <alex@example.net>\nSubject: Tea\n\nTea?\n\nFrom: Sam\nDate: Monday\nTo: Zoe\n\nCoffee?\n"
+    , ["Yes.|Sam", "(________________________________|From: Zoe <zoe@example.org>|Sent: Tuesday, 3 March 2026 10:00|To: Sam <sam@example.net>; Alex| <alex@example.net>|Subject: Tea: Tea? / (From: Sam|Date: Monday|To: Zoe: Coffee?))"] )
+  , ("Ja\n\n-----Ursprüngliche Nachricht-----\nVon: Zoe\nGesendet: Dienstag\nAn: Sam\nBetreff: Tee\n\nTee?", ["Ja", "(-----Ursprüngliche Nachricht-----|Von: Zoe|Gesendet: Dienstag|An: Sam|Betreff: Tee: Tee?)"])
+  , ("Am 3. März 2026 um 10:00 schrieb Zoe Example:\n> Tee?", ["(Am 3. März 2026 um 10:00 schrieb Zoe Example:: Tee?)"])
+  , ("2026年3月3日(火) 10:00 Zoe <zoe@example.org>:\n> お茶?", ["(2026年3月3日(火) 10:00 Zoe <zoe@example.org>:: お茶?)"])
+  , ("Quoting Zoe <zoe@example.org>:\n\n> Tea?", ["(Quoting Zoe <zoe@example.org>:: Tea?)"])
+  , ("Yes.\nzoe@example.org said:\n> Tea?", ["Yes.", "(zoe@example.org said:: Tea?)"])
+  , ("Yes.\n\n2026-03-03 10:00 GMT+10:00 Zoe Example\n<zoe@example.org>:\n> Tea?", ["Yes.", "(2026-03-03 10:00 GMT+10:00 Zoe Example|<zoe@example.org>:: Tea?)"])
+  , ("*From:* Zoe\n*Sent:* Tuesday\n*Subject:* Tea\nTea?", ["(*From:* Zoe|*Sent:* Tuesday|*Subject:* Tea: Tea?)"])
+  , ("Yes.\n-- \nSam\nBaker\n\n> Tea?\n> -- \n> Zoe", ["Yes.", "{-- |Sam|Baker}", "(: Tea? / {-- |Zoe})"])
+  , ("Yes.\n\nSent from my telephone\n\nOn 3 March 2026 Zoe wrote:\n> Tea?", ["Yes.", "{Sent from my telephone}", "(On 3 March 2026 Zoe wrote:: Tea?)"])
+  -- What only looks like headers, an introduction or a signature
+  , ("From: the kitchen\nWe need tea.\n\nTo: do", ["From: the kitchen|We need tea.|To: do"])
+  , ("As they said in 2026:\n> Tea?\n", ["As they said in 2026:", "(: Tea?)"])
+  , ("On question 2, see this:\n> Tea?\n", ["On question 2, see this:", "(: Tea?)"])
+  , ("Both to zoe@example.org by 3 pm:\n> Tea?\n", ["Both to zoe@example.org by 3 pm:", "(: Tea?)"])
+  , ("See you at 3.\nZoe <zoe@example.org>:\n> Tea?\n", ["See you at 3.|Zoe <zoe@example.org>:", "(: Tea?)"])
+  , ("Yes.\n**Closed on 3 March**\nFrom: Zoe\nSent: Tuesday\nTo: Sam\n\nTea?", ["Yes.|**Closed on 3 March**", "(From: Zoe|Sent: Tuesday|To: Sam: Tea?)"])
+  , (string/concat "One\n--\n" (string/repeat 30 "Line\n"), [string/concat "One|--|" (string/join (list/replicate 30 "Line") "|")])
+  -- A message passed on in an answer
+  , ("See below.\n\n---------- Forwarded message ---------\nFrom: Zoe\nDate: Monday\nTo: Sam\n\n> Tea?", ["See below.", "---------- Forwarded message ---------|From: Zoe|Date: Monday|To: Sam|>Tea?"])
+  ]
+
+pages: List (String, List String)
+pages =
+  [ ( "<div dir=ltr>Yes</div><br><div class=\"gmail_quote\"><div class=gmail_attr>On Monday Zoe wrote:<br></div><blockquote class=gmail_quote>Tea?<div>Zoe</div></blockquote></div>"
+    , ["Yes", "(On Monday Zoe wrote:: Tea?|Zoe)"] )
+  , ("<p>Yes</p><blockquote type=cite><div>On Monday, Zoe wrote:</div><blockquote type=cite>Tea?</blockquote></blockquote>And scones", ["Yes", "(: (On Monday, Zoe wrote:: Tea?))", "And scones"])
+  , ( "<p class=MsoNormal>Oui</p><div><div style='border-top:solid'><p class=MsoNormal><b>De :</b> Zoe<br><b>Envoyé :</b> lundi<br><b>À :</b> Sam<br><b>Objet :</b> Thé</p></div></div><p class=MsoNormal>&nbsp;</p><p class=MsoNormal>Du thé ?</p>"
+    , ["Oui", "(De : Zoe|Envoyé : lundi|À : Sam|Objet : Thé: Du thé ?)"] )
+  , ( "<div>Yes</div><div id=Signature>Sam<br>Baker</div><div id=appendonsend></div><hr><div id=divRplyFwdMsg><b>Van:</b> Zoe<br><b>Verzonden:</b> maandag<br></div><div>Tea?</div>"
+    , ["Yes", "{Sam|Baker}", "(--------|Van: Zoe|Verzonden: maandag: Tea?)"] )
+  -- An indent isn't a quote unless something introduces it
+  , ("a<blockquote>b</blockquote>c", ["a||b|c"])
+  , ("a<div>On 3 March 2026 Zoe wrote:</div><blockquote>b</blockquote>c", ["a", "(On 3 March 2026 Zoe wrote:: b)", "c"])
+  ]
+
+others: List Check
+others =
+  [ plainly Other ("> Tea?\nSaid Zoe", [">Tea?|Said Zoe"])
+  , plainly Other ("From: Zoe\nDate: Monday\nTo: Sam\n\nTea?", ["From: Zoe|Date: Monday|To: Sam|Tea?"])
+  , plainly Other ("On 3 March 2026 Zoe wrote:\n> Tea?", ["(On 3 March 2026 Zoe wrote:: Tea?)"])
+  , plainly Forward ("FYI\n\nFrom: Zoe\nDate: Monday\nTo: Sam\n\nTea?\n> Milk?", ["FYI|From: Zoe|Date: Monday|To: Sam|Tea?|>Milk?"])
+  , plainly Other ("", [])
+  , plainly Reply (string/concat (string/repeat 100 ">") "Tea?", [nested])
+  ]
+
+-- | Quotes in quotes, as deep as it goes.
+nested: String
+nested = string/concat-all [string/repeat 60 "(: ", string/repeat 40 ">", "Tea?", string/repeat 60 ")"]
+
+natures: List Check
+natures =
+  [ assert-eq "an answer" ["reply", "reply", "reply", "reply", "reply"] (map (said False) ["Re: Tea", "RE:Tea", "[Staff] re[2]: Tea", "Aw: Tee", " Re : Tea"])
+  , assert-eq "one that says so elsewhere" "reply" (said True "Tea")
+  , assert-eq "something passed on" ["forward", "forward", "forward"] (map (said True) ["Fwd: Tea", "FW: Re: Tea", "[Staff] Fw: Tea"])
+  , assert-eq "others" ["other", "other", "other"] (map (said False) ["Tea: re: milk", "", "[Re: Tea"])
+  ]
+  where
+    said answers subject = case quote/nature subject answers of
+      Reply -> "reply"
+      Forward -> "forward"
+      Other -> "other"

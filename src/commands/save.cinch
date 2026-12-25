@@ -1,0 +1,120 @@
+-- `postie save` and `postie path`: attachments and messages as files.
+import algebra/semigroup
+import data/list as list
+import data/option as option
+import data/string (concat-all)
+import data/string as string
+
+import commands/describe as describe
+import commands/find as find
+import commands/read as read
+import commands/read (Rows, Asked)
+import commands/session (Failure, Session)
+import commands/session as session
+import commands/text as text
+import commands/text (Opened)
+import console (print)
+import files as files
+import index/lookup as lookup
+import index/lookup (Summary)
+import index/scan as folders
+import index/sqlite
+import lists
+import mail/body as body
+import mail/mime as mime
+import mail/mime (Part)
+import options as options
+import options (Given)
+import strings
+
+export run, path
+
+run: Given -> [IO] Result Failure Unit
+run given = case given.words of
+  [] -> Err (session/failure "save needs the ID of a message, and perhaps the names of some of its attachments")
+  id : names -> session/with-index (\database here -> do
+    one <-? the-message database here id
+    found <- text/opened here one
+    inside <-? (case found of
+      Some inside -> Ok inside
+      None -> Err (session/failure "the file of that message isn't where it was"))
+    let
+      parts = inside.body.attachments
+      every = list/zip (body/attachment-names parts) parts
+    wanted <-? wanted-of every names
+    let folder = option/from "." (options/value "to" given)
+    target <-? about folder (files/whole folder)
+    _ <-? about target (files/make-folders 493 target)
+    paths <-? each-ok (\(name, part) -> do
+      let contents = mime/contents inside.source part
+      about (folders/below target name) (write-new 1000 target name 1 contents)) wanted
+    print (concat-all (map (\one -> string/concat one "\n") paths))
+    Ok ())
+
+-- | Say which file couldn't be written.
+about: forall a. String -> ([IO] Result String a) -> [IO] Result Failure a
+about name action = do
+  outcome <- action
+  map-err (\why -> session/failure (concat-all [name, ": ", why])) outcome
+
+-- | The one message that an ID stands for, or the newest of those with its Message-ID.
+the-message: Ref Database -> Session -> String -> [IO] Result Failure Summary
+the-message database here id = do
+  picked <-? read/chosen database here [id]
+  found <-? (case picked of
+    Rows (row : _) -> find/reading (lookup/summary database row)
+    _ -> Ok None)
+  option/maybe (Err (session/failure (concat-all ["no message has the ID ", id]))) Ok found
+
+-- | The attachments with some names, or all of them. Part of a name is enough if only one
+-- has it.
+wanted-of: List (String, Part) -> List String -> [IO] Result Failure (List (String, Part))
+wanted-of every names =
+  if list/is-empty every then Err (session/failure "that message has no attachments")
+  else if list/is-empty names then Ok every
+  else each-ok (\name ->
+    let
+      lowered = strings/lowered name
+      exact = list/filter (\(other, _) -> strings/lowered other == lowered) every
+      partly = list/filter (\(other, _) -> string/has-substring lowered (strings/lowered other)) every
+      listed = string/join (map (\(other, _) -> other) every) ", "
+    in case (exact, partly) of
+      (one : _, _) -> Ok one
+      ([], [one]) -> Ok one
+      ([], []) -> Err (session/failure (concat-all ["there's no attachment called \"", name, "\". There are: ", listed]))
+      _ -> Err (session/failure (concat-all ["\"", name, "\" could be several attachments: ", listed]))) names
+
+-- | Write a new file, with a number after its name if that's taken. The first argument is
+-- how many more numbers to try.
+write-new: Nat -> String -> String -> Nat -> Bytes -> [IO] Result String String
+write-new tries target name number contents = do
+  let path = folders/below target (if number == 1 then name else body/with-number name number)
+  made <-? files/create path contents
+  if made then Ok path
+    else if tries == 0 then Err "there are too many files with that name"
+    else write-new (tries - 1) target name (number + 1) contents
+
+-- | The files of messages, one for each.
+path: Given -> [IO] Result Failure Unit
+path given =
+  if list/is-empty given.words then Err (session/failure "path needs the ID of a message")
+  else session/with-index (\database here -> do
+    picked <-? read/chosen database here given.words
+    rows <-? (case picked of
+      Rows rows -> Ok rows
+      Asked -> Err (session/failure (concat-all ["no message has the ID ", string/join given.words " "])))
+    found <-? find/reading (lookup/summaries database rows)
+    paths <-? each-ok (there-of here) found
+    print (concat-all (map (\one -> string/concat one "\n") paths))
+    Ok ())
+
+-- | A file of a message that's there.
+there-of: Session -> Summary -> [IO] Result Failure String
+there-of here one = do
+  found <- each (\copy -> do
+    let name = describe/path-of here copy
+    details <- files/details name
+    case details of
+      Ok (Some _) -> Some name
+      _ -> None) one.copies
+  option/maybe (Err (session/failure "the file of that message isn't where it was")) Ok (list/head (list/filter-map (\one -> one) found))

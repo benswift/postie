@@ -1,0 +1,107 @@
+-- The numbers that stand for messages, and how people write them.
+--
+-- A message is known by a hash of its Message-ID, so its ID stays the same wherever its
+-- files go. Written out, that's a digit, a letter and eleven letters or digits, which can't
+-- be mistaken for a number or a word. The first few are enough if no other message has
+-- the same ones.
+import data/bytes as bytes
+import data/bytes-builder as builder
+import data/bytes-builder (BytesBuilder)
+import data/list as list
+import data/machine
+import data/nat as nat
+import data/option as option
+import data/string as string
+import text/scan as scan
+
+import mail/message as message
+
+export hash, packed, unpacked, written, range, bare
+
+-- | A hash of 62 bits, which are never all of an `I64`'s, so it isn't negative.
+hash: Bytes -> I64
+hash source =
+  let digest = bytes/sha256-bytes source
+  in if bytes/len digest >= 8 then bit-and-i64 (wrapping-u64-to-i64 (bytes/load-le64 digest 0)) 4611686018427387903 else 0
+
+-- | Hashes in a buffer, eight bytes each.
+packed: List I64 -> Bytes
+packed hashes = builder/finish (push-all hashes (builder/new ()))
+
+push-all: List I64 -> BytesBuilder %1 -> BytesBuilder
+push-all hashes out = case hashes of
+  [] -> out
+  one : rest -> push-all rest (builder/push-u64-le out (wrapping-i64-to-u64 one))
+
+unpacked: Bytes -> List I64
+unpacked buffer = read-from buffer 0
+
+read-from: Bytes -> Nat -> List I64
+read-from buffer at =
+  if at + 8 <= bytes/len buffer then
+      let next = at + 8
+      in wrapping-u64-to-i64 (bytes/load-le64 buffer at) : read-from buffer next
+    else []
+
+-- | How many characters an ID has, and how many are needed to look for one.
+longest: Nat
+longest = 13
+
+shortest: Nat
+shortest = 4
+
+digits: List Char
+digits = string/unpack "23456789"
+
+letters: List Char
+letters = string/unpack "abcdefghjkmnpqrs"
+
+others: List Char
+others = string/unpack "0123456789abcdefghjkmnpqrstvwxyz"
+
+-- | The characters of each place, and how many bits it has.
+places: List (List Char, I64)
+places = (digits, 3) : (letters, 4) : list/replicate 11 (others, 5)
+
+-- | The whole ID of a hash. IDs sort as their hashes do.
+written: I64 -> String
+written number = string/pack (spelled number places 62)
+
+spelled: I64 -> List (List Char, I64) -> I64 -> List Char
+spelled number left bits = case left of
+  [] -> []
+  (choices, size) : rest ->
+    let
+      lower = wrapping-sub-i64 bits size
+      place = bit-and-i64 (wrapping-shr-i64 number (wrapping-i64-to-u32 lower)) (ones size)
+    in option/from '?' (list/nth (option/from 0 (nat/checked-from-i64 place)) choices) : spelled number rest lower
+
+-- | A number with this many bits, all of them set.
+ones: I64 -> I64
+ones size = wrapping-sub-i64 (wrapping-shl-i64 1 (wrapping-i64-to-u32 size)) 1
+
+-- | The lowest and the highest hash whose ID starts with a text, if any can.
+range: String -> Option (I64, I64)
+range text =
+  let wanted = string/unpack (scan/string-downcase-ascii text)
+  in if list/length-nat wanted < shortest || list/length-nat wanted > longest then None else ranged wanted places 62 0
+
+ranged: List Char -> List (List Char, I64) -> I64 -> I64 -> Option (I64, I64)
+ranged wanted left bits number = case wanted of
+  [] -> Some (number, bit-or-i64 number (ones bits))
+  letter : rest -> case left of
+    [] -> None
+    (choices, size) : others -> case position letter choices 0 of
+      None -> None
+      Some place ->
+        let lower = wrapping-sub-i64 bits size
+        in ranged rest others lower (bit-or-i64 number (wrapping-shl-i64 place (wrapping-i64-to-u32 lower)))
+
+position: Char -> List Char -> I64 -> Option I64
+position letter choices at = case choices of
+  [] -> None
+  one : rest -> if one == letter then Some at else position letter rest (wrapping-add-i64 at 1)
+
+-- | A Message-ID as the index knows it, from one that may be in its brackets.
+bare: String -> String
+bare text = if string/has-prefix "<" text then option/from text (message/identified text) else text

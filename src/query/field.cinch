@@ -1,0 +1,368 @@
+-- What a word of a query with a field means, and what it should be if it's written in the
+-- way of another program.
+import algebra/semigroup
+import data/list as list
+import data/nat as nat
+import data/option as option
+import data/string as string
+import data/time/date as date
+import data/time/date (Date)
+import text/scan as scan
+
+import index/ident as ident
+import index/words as words
+import index/words (Folding)
+import query/moment as moment
+import query/moment (Context)
+import query/token (Token, Word, Open, Close, Or, Minus, Plain)
+import query/tree
+import spelling as spelling
+import strings
+
+export Meaning (..), meaning
+
+data Meaning
+  | Means Search
+  | Nothing
+  -- ^ punctuation alone, which isn't searched for
+  | Wrong String (Option (List Token))
+  -- ^ what's the matter, and what to write
+
+-- | The fields that a query can use.
+fields: List String
+fields = ["from", "to", "cc", "with", "subject", "filename", "has", "is", "in", "account", "after", "before", "newer_than", "older_than", "id", "thread"]
+
+meaning: Folding -> Context -> Word -> Meaning
+meaning folding context word =
+  if word.field == "" then bare folding word
+  else if word.text == "" then
+    (if list/elem word.field fields then Wrong (string/concat word.field ": needs a value right after the colon") None
+      else bare folding ({ ..word, text = word.field, field = "" }))
+  else case word.field of
+    "from" -> person folding From word
+    "to" -> person folding To word
+    "cc" -> person folding Cc word
+    "with" -> person folding With word
+    "subject" -> spoken folding Subject word
+    "filename" -> spoken folding File word
+    "has" -> has word
+    "is" -> is word
+    "in" -> place word
+    "account" -> Means (Has (Account word.text))
+    "after" -> from-day context word
+    "newer" -> from-day context word
+    "before" -> to-day context word
+    "older" -> to-day context word
+    "newer_than" -> aged context "newer_than" word
+    "newer-than" -> aged context "newer_than" word
+    "older_than" -> aged context "older_than" word
+    "older-than" -> aged context "older_than" word
+    "id" -> Means (Has (Message (bare-id word.text)))
+    "msgid" -> Means (Has (Message (bare-id word.text)))
+    "rfc822msgid" -> Means (Has (Message (bare-id word.text)))
+    "thread" -> Means (Has (Conversation (bare-id word.text)))
+    _ -> other context word
+
+-- Words
+
+-- | A word without a field.
+bare: Folding -> Word -> Meaning
+bare folding word =
+  if word.quoted then spoken folding Anywhere word else case word.text of
+    "*" -> Means (All [])
+    "or" -> operator "or" "OR" [Or]
+    "and" -> operator "and" "nothing, or AND," []
+    "not" -> operator "not" "- before a word" [Minus]
+    text ->
+      if string/has-prefix "<" text && scan/string-contains "@" text && string/has-suffix ">" text then Means (Has (Message (bare-id text)))
+      else if list/is-empty (words/words folding text) then Nothing
+      else spoken folding Anywhere word
+
+operator: String -> String -> List Token -> Meaning
+operator word right instead =
+  Wrong (string/concat-all ["`", word, "` would be a word to search for. Write ", right, " for the operator, or \"", word, "\" in quotes for the word"]) (Some instead)
+
+spoken: Folding -> Column -> Word -> Meaning
+spoken folding column word =
+  let
+    more = string/has-suffix "*" word.text
+    text = if more then option/from "" (strings/before "*" word.text) else word.text
+    write written = Some [Plain ({ ..word, text = written })]
+  in if string/has-prefix "/" text && string/has-suffix "/" text && string/byte-length text > 2 then
+      Wrong "there are no patterns between slashes. Write the words" (Some (pattern word))
+    else if scan/string-contains "*" text then
+      Wrong "a * can only stand at the end of a word, for any ending" (write (option/from (after-stars word.text) (map (\(start, _) -> string/concat start "*") (strings/cut "*" (after-stars word.text)))))
+    else if list/is-empty (words/words folding text) then
+      Wrong (string/concat-all ["there's no word to search for in \"", word.text, "\""]) None
+    else Means (Has (Words column text more))
+
+after-stars: String -> String
+after-stars text = case scan/string-split-on "*" text of
+  "" : _ -> option/from "" (strings/after "*" (strings/replace "*." "*" text))
+  _ -> text
+
+-- | The words of a pattern, for the same field. Those on either side of a `|` are choices.
+pattern: Word -> List Token
+pattern word =
+  let
+    inside = string/slice word.text 1 (nat/saturating-sub (string/length word.text) 1)
+    plain text = scan/string-words (string/pack (map (\letter -> if is-letter letter then letter else ' ') (string/unpack text)))
+    choice text = map (\one -> Plain (Word { field = word.field, text = one, quoted = False })) (plain text)
+    choices = list/filter (\one -> not (list/is-empty one)) (map choice (scan/string-split-on "|" inside))
+  in case choices of
+    [only] -> only
+    _ -> [Open] <> between [Or] (map (\one -> case one of
+      [single] -> [single]
+      _ -> [Open] <> one <> [Close]) choices) <> [Close]
+
+is-letter: Char -> Bool
+is-letter letter = not (list/elem letter (string/unpack "^$.*+?()[]{}\\|/<>\"'"))
+
+between: forall a. List a -> List (List a) -> List a
+between gap parts = case parts of
+  [] -> []
+  [last] -> last
+  one : rest -> one <> gap <> between gap rest
+
+-- People
+
+person: Folding -> Header -> Word -> Meaning
+person folding header word =
+  let
+    bracketed = case (strings/cut "<" word.text) of
+      Some (_, rest) -> option/from word.text (map (\(address, _) -> address) (strings/cut ">" rest))
+      None -> word.text
+    text = scan/string-strip bracketed
+    has who = Means (Has (Person header who))
+  in if string/has-prefix "/" text && string/has-suffix "/" text && string/byte-length text > 2 then
+      Wrong "there are no patterns between slashes. Write part of a name or an address" (Some (pattern word))
+    else if scan/string-contains "*" text then
+      Wrong "part of a name or an address is enough, without a *" (Some [Plain ({ ..word, text = strings/replace "*" "" text })])
+    else if text == "me" && not word.quoted then has Me
+    else if string/has-prefix "@" text then has (Domain (strings/lowered (string/slice text 1 (string/length text))))
+    else if list/is-empty (words/words folding text) then Wrong (string/concat-all ["\"", word.text, "\" isn't a name or an address"]) None
+    else case strings/cut "@" text of
+      Some (_, host) | scan/string-contains "." host && not (scan/string-contains " " text) -> has (Address (strings/lowered text))
+      _ -> has (Named text)
+
+-- Qualities and places
+
+has: Word -> Meaning
+has word = case strings/lowered word.text of
+  "attachment" -> Means (Has Attachment)
+  "attachments" -> Means (Has Attachment)
+  _ -> Wrong (string/concat-all ["has:", word.text, " isn't known: has: only takes attachment"])
+    (if list/elem (strings/lowered word.text) ["attach", "file", "files", "document"] then Some [plain "has" "attachment"] else None)
+
+is: Word -> Meaning
+is word =
+  let known quality = Means (Has (Is quality))
+      instead field value = Wrong (string/concat-all ["is:", word.text, " isn't known"]) (Some [plain field value])
+  in case strings/lowered word.text of
+    "unread" -> known Unread
+    "read" -> known Read
+    "flagged" -> known Flagged
+    "starred" -> known Flagged
+    "answered" -> known Answered
+    "replied" -> instead "is" "answered"
+    "unanswered" -> Wrong "is:unanswered isn't known" (Some [Minus, plain "is" "answered"])
+    "unreplied" -> Wrong "is:unreplied isn't known" (Some [Minus, plain "is" "answered"])
+    "new" -> instead "is" "unread"
+    "seen" -> instead "is" "read"
+    "important" -> instead "is" "flagged"
+    "sent" -> instead "in" "sent"
+    "draft" -> instead "in" "drafts"
+    "spam" -> instead "in" "spam"
+    "trash" -> instead "in" "trash"
+    "trashed" -> instead "in" "trash"
+    "archived" -> instead "in" "archive"
+    _ -> Wrong (string/concat-all ["is:", word.text, " isn't known: is: takes unread, read, flagged or answered"]) None
+
+place: Word -> Meaning
+place word =
+  if scan/string-contains "*" word.text then Wrong "in: takes the whole name of a folder" None
+  else case strings/lowered word.text of
+    "anywhere" -> Means (Has (In Everywhere))
+    "any" -> Means (Has (In Everywhere))
+    "all" -> Means (Has (In Everywhere))
+    _ -> Means (Has (In (Folder (without-slashes word.text))))
+
+without-slashes: String -> String
+without-slashes text = if text == "/" then text else
+  let front = if string/has-prefix "/" text then string/slice text 1 (string/length text) else text
+  in option/from front (strings/before "/" front)
+
+plain: String -> String -> Token
+plain field text = Plain (Word { field, text, quoted = scan/string-contains " " text })
+
+-- | A Message-ID without its brackets.
+bare-id: String -> String
+bare-id text = ident/bare (option/from text (strings/after "msgid:" text))
+
+-- Dates
+
+from-day: Context -> Word -> Meaning
+from-day context word = case moment/day context word.text of
+  Some day -> Means (Has (Since (moment/start context day) (string/concat "after:" (moment/iso day))))
+  None -> Wrong (undated word) (case partial context word.text of
+    Some (first, _) -> Some [plain "after" (moment/iso first)]
+    None -> map (\age -> [plain "newer_than" age]) (an-age context word.text))
+
+to-day: Context -> Word -> Meaning
+to-day context word = case moment/day context word.text of
+  Some day -> Means (Has (Until (moment/start context day) (string/concat "before:" (moment/iso day))))
+  None -> Wrong (undated word) (case partial context word.text of
+    Some (first, _) -> Some [plain "before" (moment/iso first)]
+    None -> map (\age -> [plain "older_than" age]) (an-age context word.text))
+
+undated: Word -> String
+undated word = string/concat-all [word.field, ":", word.text, " isn't a date: write one such as ", word.field, ":2026-10-01"]
+
+aged: Context -> String -> Word -> Meaning
+aged context field word = case moment/ago context (strings/lowered word.text) of
+  Some time ->
+    let written = string/concat-all [field, ":", strings/lowered word.text]
+    in Means (Has (if field == "newer_than" then Since time written else Until time written))
+  None -> Wrong (string/concat-all [field, ":", word.text, " isn't an age: write one such as ", field, ":7d, with h, d, w, m or y"])
+    (option/or-else (map (\age -> [plain field age]) (an-age context word.text))
+      (map (\day -> [plain (if field == "newer_than" then "after" else "before") (moment/iso day)]) (moment/day context word.text)))
+
+-- | An age in its short form, also from words such as `week` or `2 days`.
+an-age: Context -> String -> Option String
+an-age context text =
+  let short = strings/lowered (strings/replace " " "" text)
+  in if option/is-some (moment/ago context short) then Some short else
+    list/head (list/filter-map (\(ending, unit) -> case strings/before ending (option/from short (strings/before "s" short)) of
+      Some "" -> Some (string/concat "1" unit)
+      Some count | option/is-some (strings/number count) -> Some (string/concat count unit)
+      _ -> None) [("hour", "h"), ("day", "d"), ("week", "w"), ("month", "m"), ("year", "y")])
+
+-- | The first day of a month or a year, and the first after it.
+partial: Context -> String -> Option (Date, Date)
+partial context text =
+  let whole = strings/replace "/" "-" text
+  in case string/byte-length whole of
+    4 -> ends (moment/day context (string/concat whole "-01-01")) (date/add-years-constrain 1)
+    7 -> ends (moment/day context (string/concat whole "-01")) (date/add-months-constrain 1)
+    _ -> None
+
+ends: Option Date -> (Date -> Option Date) -> Option (Date, Date)
+ends day next = do
+  first <-? day
+  last <-? next first
+  Some (first, last)
+
+-- | What `date:` with a range, a day, a month or a year stands for.
+dated: Context -> String -> Option (List Token)
+dated context text = case strings/cut ".." text of
+  Some (from, to) -> do
+    start <-? edge context "after" "newer_than" from
+    end <-? edge context "before" "older_than" to
+    Some (start <> end)
+  None -> case partial context text of
+    Some (first, after) -> Some [plain "after" (moment/iso first), plain "before" (moment/iso after)]
+    None -> do
+      day <-? moment/day context text
+      Some [plain "after" (moment/iso day), plain "before" (moment/iso (moment/next-day day))]
+
+-- | One end of a range. The last day of mu's belongs to it, and `before:` leaves its day out.
+edge: Context -> String -> String -> String -> Option (List Token)
+edge context field age written =
+  let end first after = moment/iso (if field == "after" then first else after)
+  in if written == "" || written == "now" then Some [] else case moment/day context written of
+    Some day -> Some [plain field (end day (moment/next-day day))]
+    None -> case partial context written of
+      Some (first, after) -> Some [plain field (end first after)]
+      None -> map (\short -> [plain age short]) (an-age context written)
+
+-- Other programs' fields
+
+other: Context -> Word -> Meaning
+other context word =
+  let
+    unknown = string/concat word.field ": isn't a search word"
+    renamed field text = Wrong unknown (Some [plain field text])
+    is-pattern = string/has-prefix "/" word.text && string/has-suffix "/" word.text
+    same field = Wrong unknown (Some (if is-pattern then pattern ({ ..word, field }) else [Plain ({ ..word, field })]))
+    range = case dated context (strings/lowered word.text) of
+      Some instead -> Wrong unknown (Some instead)
+      None -> Wrong (string/concat unknown ". Write after:2026-10-01, before:2026-10-31, newer_than:7d or older_than:1y") None
+    name = without-slashes (strings/replace "*" "" word.text)
+    folder = Wrong unknown (Some [plain (if scan/string-contains "*" word.text then "account" else "in") name])
+  in case word.field of
+    "date" -> range
+    "d" -> range
+    "sent" -> range
+    "received" -> range
+    "since" -> renamed "after" word.text
+    "until" -> case moment/day context word.text of
+      Some day -> renamed "before" (moment/iso (moment/next-day day))
+      None -> renamed "before" word.text
+    "f" -> same "from"
+    "sender" -> same "from"
+    "author" -> same "from"
+    "t" -> same "to"
+    "bcc" -> same "to"
+    "h" -> same "to"
+    "list" -> same "to"
+    "v" -> same "to"
+    "deliveredto" -> same "to"
+    "recip" -> same "to"
+    "recipient" -> same "to"
+    "c" -> same "cc"
+    "contact" -> same "with"
+    "person" -> same "with"
+    "people" -> same "with"
+    "participant" -> same "with"
+    "s" -> same "subject"
+    "title" -> same "subject"
+    "b" -> same ""
+    "body" -> same ""
+    "text" -> same ""
+    "content" -> same ""
+    "e" -> same ""
+    "embed" -> same ""
+    "file" -> same "filename"
+    "j" -> same "filename"
+    "attachment" -> same "filename"
+    "i" -> same "id"
+    "message-id" -> same "id"
+    "messageid" -> same "id"
+    "conversation" -> same "thread"
+    "maildir" -> folder
+    "m" -> folder
+    "folder" -> folder
+    "mailbox" -> folder
+    "label" -> folder
+    "l" -> folder
+    "flag" -> flagged word
+    "g" -> flagged word
+    _ -> case spelling/closest word.field fields of
+      Some field -> Wrong (string/concat-all [word.field, ": isn't a search word. Did you mean ", field, ":? For the words themselves, put quotes around them"]) (Some [Plain ({ ..word, field })])
+      None -> Wrong (string/concat-all [word.field, ": isn't a search word. There are ", string/join (map (\one -> string/concat one ":") fields) " ", ". For the words themselves, put quotes around them"])
+        (Some [Plain (Word { field = "", text = string/concat-all [word.field, ":", word.text], quoted = True })])
+
+-- | mu's flags in our words.
+flagged: Word -> Meaning
+flagged word =
+  let to instead = Wrong (string/concat word.field ": isn't a search word") (Some instead)
+  in case strings/lowered word.text of
+    "unread" -> to [plain "is" "unread"]
+    "u" -> to [plain "is" "unread"]
+    "new" -> to [plain "is" "unread"]
+    "seen" -> to [plain "is" "read"]
+    "read" -> to [plain "is" "read"]
+    "s" -> to [plain "is" "read"]
+    "flagged" -> to [plain "is" "flagged"]
+    "f" -> to [plain "is" "flagged"]
+    "replied" -> to [plain "is" "answered"]
+    "r" -> to [plain "is" "answered"]
+    "attach" -> to [plain "has" "attachment"]
+    "attachment" -> to [plain "has" "attachment"]
+    "a" -> to [plain "has" "attachment"]
+    "draft" -> to [plain "in" "drafts"]
+    "d" -> to [plain "in" "drafts"]
+    "trashed" -> to [plain "in" "trash"]
+    "t" -> to [plain "in" "trash"]
+    "personal" -> to [plain "to" "me"]
+    _ -> Wrong (string/concat word.field ": isn't a search word. Write is:unread, is:read, is:flagged, is:answered or has:attachment") None

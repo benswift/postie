@@ -1,0 +1,169 @@
+-- Address headers, made up.
+import algebra/semigroup
+import data/list as list
+import data/string as string
+import effect/test (Case, Check, assert-eq)
+import effect/test as test
+import effect/test/property as property
+import text/scan as scan
+
+import mail/address (Address)
+import mail/address as address
+import shows
+import tests/runner
+
+export cases
+
+cases: [IO] List Case
+cases = do
+  usual <- readings addresses
+  shown-again <- round-trips samples
+  long <- address/read (string/to-bytes (string/repeat 20000 "a@x.org, "))
+  commas <- address/read (string/to-bytes (string/repeat 20000 "word, " <> "<a@x.org>"))
+  words <- address/read (string/to-bytes (string/repeat 20000 "word " <> "a@x.org"))
+  broken <- address/read (string/to-bytes (string/repeat 100000 "<(\"=?"))
+  [ checks "reading addresses" usual
+  , checks "what is shown reads back" shown-again
+  , checks "long input"
+      [ assert-eq "many addresses" 20000 (list/length-nat long)
+      , assert-eq "many commas" 1 (list/length-nat commas)
+      , assert-eq "many words" 1 (list/length-nat words)
+      , assert-eq "nothing whole" 0 (list/length-nat broken)
+      ]
+  , test/Case "showing an address" (\_ -> shown <> [laws])
+  ]
+
+-- | An address with a name, and one without.
+named: String -> String -> Address
+named name email = Address { name = Some name, email }
+
+bare: String -> Address
+bare email = Address { name = None, email }
+
+addresses: List (String, List Address)
+addresses =
+  [ ("John Doe <john@example.org>", [named "John Doe" "john@example.org"])
+  , ("john@example.org (John Doe)", [named "John Doe" "john@example.org"])
+  , ("\"Doe, John\" <john@example.org>", [named "Doe, John" "john@example.org"])
+  , ("Doe, John <john@example.org>", [named "Doe, John" "john@example.org"])
+  , ("<a@x.org>", [bare "a@x.org"])
+  , ("< a@x.org >", [bare "a@x.org"])
+  , ("\"\" <a@x.org>", [bare "a@x.org"])
+  , ("=?utf-8?q?Jos=C3=A9?= <j@x.org>", [named "José" "j@x.org"])
+  , ("\"=?utf-8?q?Jos=C3=A9?=\" <j@x.org>", [named "José" "j@x.org"])
+  , ("=?utf-8?q?a?= =?utf-8?q?b?= <x@y.org>", [named "ab" "x@y.org"])
+  , ("=?utf-8?q?a,_b?= <x@y.org>", [named "a, b" "x@y.org"])
+  , ("=?utf-8?q?a<b>,c@d?= <x@y.org>", [named "a<b>,c@d" "x@y.org"])
+  , ("'quoted' <q@x.org>", [named "'quoted'" "q@x.org"])
+  , ("a@x.org <a@x.org>", [named "a@x.org" "a@x.org"])
+  , ("name@foo.com <real@x.org>", [named "name@foo.com" "real@x.org"])
+  , ("Name <a@x.org> trailing", [named "Name" "a@x.org", bare "trailing"])
+  , ("A <a@x.org> B <b@x.org>", [named "A" "a@x.org", named "B" "b@x.org"])
+  , ("a@x.org b@x.org", [bare "a@x.org", bare "b@x.org"])
+  , ("<a@x.org>,<b@y.org>", [bare "a@x.org", bare "b@y.org"])
+  , ("\"a\\\"b\" <e@x.org>", [named "a\"b" "e@x.org"])
+  , ("\"a\\\\b\" <a@x.org>", [named "a\\b" "a@x.org"])
+  , ("\"Doe\" John <d@x.org>", [named "Doe John" "d@x.org"])
+  , ("(comment) a@x.org", [bare "a@x.org"])
+  , ("a@x.org (c) (d)", [named "c" "a@x.org"])
+  , ("a@x.org (=?utf-8?q?caf=C3=A9?=)", [named "café" "a@x.org"])
+  , ("<a@x.org> (n)", [bare "a@x.org"])
+  , ("Name <a@x.org> (n)", [named "Name" "a@x.org"])
+  , ("Name (n) <a@x.org>", [named "Name" "a@x.org"])
+  , ("(n) Name (m (o)) <a@x.org>", [named "Name" "a@x.org"])
+  , ("(n) <a@x.org>", [bare "a@x.org"])
+  , ("a(n)@x.org", [bare "a@x.org"])
+  , ("Fred (the man) Bloggs <f@x.org>", [named "Fred (the man) Bloggs" "f@x.org"])
+  , ("Two   Spaces\t Tab <a@x.org>", [named "Two   Spaces  Tab" "a@x.org"])
+  , ("\"  padded  \" <a@x.org>", [named "padded" "a@x.org"])
+  , ("Name <a@x.org", [named "Name" "a@x.org"])
+  , ("\"unterminated <a@x.org>", [named "unterminated" "a@x.org"])
+  , ("\"john\"@x.org", [bare "\"john\"@x.org"])
+  , ("\"a b\"@x.org", [bare "\"a b\"@x.org"])
+  , ("N <@route,@other:a@x.org>", [named "N" "a@x.org"])
+  , ("caf\u{e9} <c@x.org>", [named "café" "c@x.org"])
+  , ("J. Smith <js@x.org>", [named "J. Smith" "js@x.org"])
+  , ("first@x.org, John <second@x.org>", [bare "first@x.org", named "John" "second@x.org"])
+  , ("a @ x . org", [bare "a@x.org"])
+  , ("a@[1.2.3.4]", [bare "a@[1.2.3.4]"])
+  , ("A@B.Org", [bare "A@B.Org"])
+  , ("MAILER-DAEMON", [bare "MAILER-DAEMON"])
+  , ("root, bob@x.org", [bare "root", bare "bob@x.org"])
+  , ("g: ;, a@x.org", [bare "a@x.org"])
+  , ("undisclosed-recipients:;", [])
+  , ("just words", [])
+  , ("<>", [])
+  , ("Real <>", [])
+  , ("x@", [])
+  , ("@y", [])
+  , ("", [])
+  , (" , ; ", [])
+  , (".", [])
+  , ("team: a@x.org, B <b@x.org>;, c@x.org", [bare "a@x.org", named "B" "b@x.org", bare "c@x.org"])
+  , ("x@y.org, g: a@x.org, b@x.org;", [bare "x@y.org", bare "a@x.org", bare "b@x.org"])
+  , ("A <a@x.org>; B <b@x.org>", [named "A" "a@x.org", named "B" "b@x.org"])
+  , ("a@x.org, , ;b@x.org", [bare "a@x.org", bare "b@x.org"])
+  , ("Name: <a@x.org>", [bare "a@x.org"])
+  , ("John Smith a@x.org", [named "John Smith" "a@x.org"])
+  , ("foo bar@x.org", [named "foo" "bar@x.org"])
+  , ("Me [x] <a@x.org>", [named "Me [x]" "a@x.org"])
+  , ("\"a@x.org\"", [bare "a@x.org"])
+  , (" \"John Doe <a@x.org>\" ", [named "John Doe" "a@x.org"])
+  , ("\"Undisclosed recipients\"", [])
+  ]
+
+readings: List (String, List Address) -> [IO] List Check
+readings all = case all of
+  [] -> []
+  (written, expected) : rest -> do
+    found <- address/read (string/to-bytes written)
+    others <- readings rest
+    assert-eq written expected found : others
+
+samples: List Address
+samples =
+  [ bare "a@x.org"
+  , named "John Doe" "a@x.org"
+  , named "Doe, John" "a@x.org"
+  , named "J. Smith" "a@x.org"
+  , named "a@x.org" "a@x.org"
+  , named "say \"hi\" \\ (there) <x>: [y];" "a@x.org"
+  , named "José Ünicode" "a@x.org"
+  , named "Ünicode, with commas <and> more" "a@x.org"
+  , named (string/repeat 40 "long ☃ ") "a@x.org"
+  ]
+
+-- | Addresses read back as they were, apart from a space at the end of a name.
+round-trips: List Address -> [IO] List Check
+round-trips all = case all of
+  [] -> []
+  sample : rest -> do
+    found <- address/read (string/to-bytes (address/show-address sample))
+    others <- round-trips rest
+    assert-eq (address/show-address sample) [trimmed sample] found : others
+
+trimmed: Address -> Address
+trimmed sample = { ..sample, name = map (\name -> scan/string-strip name) sample.name }
+
+shown: List Check
+shown =
+  [ assert-eq "no name" "a@x.org" (address/show-address (bare "a@x.org"))
+  , assert-eq "a plain name" "J. Smith <a@x.org>" (address/show-address (named "J. Smith" "a@x.org"))
+  , assert-eq "a comma" "\"Doe, John\" <a@x.org>" (address/show-address (named "Doe, John" "a@x.org"))
+  , assert-eq "a quote" "\"a\\\"b\" <a@x.org>" (address/show-address (named "a\"b" "a@x.org"))
+  , assert-eq "other marks" "a: [b] <c> (d) <a@x.org>" (address/show-address (named "a: [b] <c> (d)" "a@x.org"))
+  ]
+
+-- | A shown name has its quotes and backslashes escaped whatever it holds.
+laws: Check
+laws =
+  let pieces = property/gen-list 20 (property/gen-element ["a", " ", ",", "\"", "\\", "<", ">", "é", "@"])
+  in case property/prop-check pieces quotes-balance of
+    Ok _ -> test/assert "any name is shown with balanced quotes" True
+    Err failure ->
+      assert-eq "a counterexample" "" (string/concat-all (property/prop-failure-shrunk failure))
+
+quotes-balance: List String -> Bool
+quotes-balance parts =
+  let line = address/show-address (named (string/concat-all parts) "a@x.org")
+  in scan/string-ends-with "a@x.org>" line || line == "a@x.org"

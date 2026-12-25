@@ -1,0 +1,105 @@
+-- postie: an index of the mail in maildirs, and a search engine for it.
+import algebra/semigroup
+import data/json
+import data/list as list
+import data/option as option
+import data/string (concat-all)
+import data/string as string
+import effect/process as process
+
+import commands/describe as describe
+import commands/find as find
+import commands/help as help
+import commands/instead as instead
+import commands/read as read
+import commands/save as save
+import commands/session (Failure)
+import commands/update as update
+import console (complain, print)
+import options as options
+import options (Given)
+import spelling as spelling
+import version as version
+
+main: [IO] Int
+main = do
+  given <- process/args
+  case given of
+    Ok (command : words) -> started command words
+    _ -> do
+      print help/text
+      0
+
+started: String -> List String -> [IO] Int
+started command words =
+  if list/elem command ["help", "--help", "-h"] || list/elem "--help" words then do
+      print help/text
+      0
+    else if command == "--version" then do
+      print (concat-all ["postie ", version/version, "\n"])
+      0
+    else case takes command of
+      None -> mistaken words (concat-all ["there's no command \"", command, "\""]) (option/or-else (list/lookup command others) (spelling/closest command commands))
+      Some (alone, valued) -> case options/read command alone valued words of
+        Err problem -> mistaken words problem (Some command)
+        Ok given -> do
+          outcome <- run command given
+          case outcome of
+            Ok _ -> 0
+            Err why -> fails (options/has "json" given) (command /= "path") why
+
+commands: List String
+commands = ["find", "read", "save", "path", "update", "help"]
+
+-- | What other programs call them.
+others: List (String, String)
+others = [("search", "find"), ("view", "read"), ("show", "read"), ("cat", "read"), ("extract", "save"), ("index", "update"), ("init", "update"), ("sync", "update")]
+
+-- | The options of a command: those that stand alone, and those with a value.
+takes: String -> Option (List String, List String)
+takes command = case command of
+  "find" -> Some (["all", "threads", "json"], ["n"])
+  "read" -> Some (["thread", "quotes", "headers", "json"], [])
+  "save" -> Some ([], ["to"])
+  "path" -> Some ([], [])
+  "update" -> Some (["rebuild"], ["me", "maildir"])
+  _ -> None
+
+run: String -> Given -> [IO] Result Failure Unit
+run command given = case command of
+  "find" -> find/run given
+  "read" -> read/run given
+  "save" -> save/run given
+  "path" -> save/path given
+  _ -> update/run given
+
+-- | Say what's wrong with a command, and which one to run instead.
+mistaken: List String -> String -> Option String -> [IO] Int
+mistaken words problem meant = do
+  instead <- (case meant of
+    None -> Some (instead/whole ["help"])
+    Some name -> corrected name words)
+  fails (list/elem "--json" words) (meant /= Some "path") (Failure { problem, instead })
+
+-- | A command without options that it doesn't have, if it makes sense then.
+corrected: String -> List String -> [IO] Option String
+corrected name words =
+  let better = instead/without-habits words
+  in case takes name of
+    None -> Some (instead/whole [name])
+    Some (alone, valued) -> case options/read name alone valued better of
+      Err _ -> None
+      Ok given -> if name == "find" || name == "read" then do
+          text <- find/corrected name given
+          Some text
+        else Some (instead/whole (name : better))
+
+-- | Say what went wrong where the results would have been, because that's what gets read.
+-- `path` is for other programs, which would take a message for a path.
+fails: (as-json: Bool) -> (is-read: Bool) -> Failure -> [IO] Int
+fails as-json is-read why = do
+  let
+    text = concat-all (["postie: ", why.problem] <> option/maybe [] (\better -> ["\nTry: ", better]) why.instead)
+    fields = [("error", JStr why.problem)] <> option/maybe [] (\better -> [("instead", JStr better)]) why.instead
+  _ <- (if as-json then print (describe/print-json (describe/object fields)) else if is-read then print (string/concat text "\n") else complain text)
+  1

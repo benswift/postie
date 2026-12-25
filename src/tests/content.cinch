@@ -1,0 +1,90 @@
+-- What the index stores of texts, and what it leaves to other messages.
+import algebra/semigroup
+import data/bytes-builder as builder
+import data/list as list
+import data/option as option
+import data/string as string
+import effect/test (Case, Check, assert-eq)
+import text/scan as scan
+
+import index/among as among
+import index/content as content
+import index/content (Content)
+import index/piece as piece
+import index/piece (Stretch)
+import index/words as words
+import index/words (Folding)
+import mail/html as html
+import mail/line as line
+import mail/quote (Reply, Other)
+import shows
+import tests/runner
+
+export cases
+
+cases: [IO] List Case
+cases =
+  let folding = words/load
+  in [checks "own words, signatures and quotes" (kinds folding), checks "a text and its page" (versions folding), checks "quotes of other messages" (quotes folding)]
+
+plain: Folding -> String -> Content
+plain folding text = content/read folding Reply (line/plain text)
+
+shown: List Stretch -> List String
+shown stretches = map (\one -> string-of one) stretches
+
+string-of: Stretch -> String
+string-of one = tidy (option/from "?" (string/from-bytes (builder/finish (piece/push one (builder/new ())))))
+
+-- | A text without the mark at its end.
+tidy: String -> String
+tidy text = string/join (list/filter (\word -> word /= words/separator) (scan/string-words text)) " "
+
+kinds: Folding -> List Check
+kinds folding =
+  let found = plain folding "Tea, or COFFEE?\n-- \nSam\n\nOn 3 March 2026 Zoe wrote:\n> No café\n>> Milk\n> there"
+  in
+    [ assert-eq "own words" ["tea or coffee"] (shown found.written)
+    , assert-eq "a signature" ["sam"] (shown found.signed)
+    , assert-eq "quotes, each without those in it" [("on 3 march 2026 zoe wrote", ["no cafe", "there"]), ("", ["milk"])]
+        (map (\one -> (tidy (option/from "?" (string/from-bytes one.introduction)), shown one.text)) found.quoted)
+    ]
+
+versions: Folding -> List Check
+versions folding =
+  let
+    text = string/repeat 6 "The kettle in the kitchen on the second floor boils faster than any other one here. " <> "Zoe"
+    both = content/add folding Other (html/read ("<p>" <> text <> "<p>And a picture")) (plain folding text)
+    more = content/add folding Other (line/plain "Something else") both
+    signed = content/add folding Other [] (plain folding "-- \nSam")
+  in
+    [ assert-eq "a signature alone" ["sam"] (shown signed.signed)
+    , assert-eq "the page only adds what's new" 2 (list/length-nat both.written)
+    , assert-eq "and so does another text" 3 (list/length-nat more.written)
+    , assert-eq "nothing for nothing" 0 (list/length-nat (content/add folding Other [] content/nothing).written)
+    ]
+
+quotes: Folding -> List Check
+quotes folding =
+  let
+    said = string/repeat 3 "Does anybody know where the good biscuits went after the seminar on Thursday afternoon? "
+    first = plain folding said
+    reply = plain folding ("No.\n\nOn 3 March 2026 Zoe wrote:\n> " <> said)
+    alone = content/rest [] reply
+    beside = content/rest [among/packed (content/pieces first)] reply
+    echo = plain folding "Yes\n\nOn 3 March 2026 Zoe wrote:\n> Yes"
+    echoed = content/rest [] echo
+    page = content/rest [] (content/add folding Reply (html/read "<blockquote>On 3 March 2026 Zoe wrote:<blockquote>Yes</blockquote></blockquote>") (plain folding "Yes"))
+    introduced = content/rest [] (content/add folding Reply (html/read "<p>Tea<p>On 3 March 2026 Zoe wrote:<blockquote>Milk</blockquote>") (plain folding "Tea\n> Milk"))
+    known = content/rest [among/packed (content/pieces (plain folding "Yes"))] echo
+  in
+    [ assert-eq "of one that isn't here" True (scan/string-contains "zoe wrote ␞ does anybody" (text-of alone))
+    , assert-eq "of one that is" ("", 0) (tidy (text-of beside), list/length-nat beside.loose)
+    , assert-eq "not counting its own words" [] (list/filter (among/held alone.loose) (content/pieces reply))
+    , assert-eq "of one that says the same as the answer" ("on 3 march 2026 zoe wrote", 1) (tidy (text-of echoed), list/length-nat echoed.loose)
+    , assert-eq "and the same in its page" "on 3 march 2026 zoe wrote" (tidy (text-of page))
+    , assert-eq "of one that only the page introduces" "milk on 3 march 2026 zoe wrote milk" (tidy (text-of introduced))
+    , assert-eq "and once that one is here" ("", 0) (tidy (text-of known), list/length-nat known.loose)
+    ]
+  where
+    text-of rest = option/from "?" (string/from-bytes rest.words)
