@@ -43,8 +43,8 @@ case "$action" in
             printf '  run-cases (concat [%s])\n' "$names"
         } >"$root/entry.cinch"
         # shellcheck disable=SC2046
-        sh tools/cinch.sh build "$root/entry.cinch" $(sh tools/natives.sh) -o "$root/tests"
-        "$root/tests"
+        sh tools/cinch.sh build "$root/entry.cinch" $(sh tools/natives.sh) -o "$root/program"
+        "$root/program"
         ;;
     *)
         echo "usage: tools/module.sh check|test MODULE..." >&2
