@@ -144,6 +144,14 @@ def test_files_that_are_not_messages(world: World) -> None:
     assert world.names("") == ["tea"]
 
 
+def test_a_file_that_would_fill_the_memory_is_left_out(world: World) -> None:
+    world.put(letter(ALICE, HOME, "Tea", "At three?", name="tea"))
+    huge = world.put(letter(ALICE, HOME, "Films", "All of them", name="films"))
+    os.truncate(huge, 1_000_000_001)
+    assert f"Left out: {huge}: it's too large for a message\n" in world.make().errors
+    assert world.names("") == ["tea"]
+
+
 def test_several_at_once(world: World) -> None:
     corpus.write(world.root / "all", corpus.generate(seed=5, count=150))
     world.maildir.rmdir()

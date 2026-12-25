@@ -61,9 +61,9 @@ data Progress
   | Comparing I64
   -- ^ how many conversations are left whose quotes have to be compared
 
--- | The size in bytes of the largest file to read.
+-- | The size in bytes of the largest file to read. All of it has to fit in memory.
 largest: I64
-largest = 100000000
+largest = 1000000000
 
 -- | A folder that has changed, by its number and its path.
 data Changed = { folder: I64, path: String, stamp: String, fresh: List File, lost: List I64 }
