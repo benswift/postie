@@ -958,15 +958,13 @@ def edge_specs(rng: random.Random) -> list[Spec]:
 def generate(seed: int = 1, count: int = 260) -> list[File]:
     rng = random.Random(seed)
     specs = random_specs(rng, count) + edge_specs(rng)
-    files = [file_of(rng, serial, spec) for serial, spec in enumerate(specs)]
-    return files
+    return [file_of(rng, serial, spec) for serial, spec in enumerate(specs)]
 
 
 def write(root: Path, files: Sequence[File]) -> None:
     """Make the maildir tree under ``root``, which must not exist yet."""
     root.mkdir(parents=True)
-    maildirs = {m for m in [*MAILDIRS, ROOT_MAILDIR]}
-    for maildir in maildirs:
+    for maildir in {*MAILDIRS, ROOT_MAILDIR}:
         for subdir in ["cur", "new", "tmp"]:
             (root / maildir / subdir).mkdir(parents=True, exist_ok=True)
     for file in files:
