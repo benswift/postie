@@ -3,6 +3,7 @@ import data/char as char
 import data/list as list
 import data/option as option
 import data/string as string
+import function/combinators (on)
 
 import lists
 
@@ -18,10 +19,7 @@ closest written words =
     others = list/filter (\one -> string/byte-length one > 2 && near one) words
   in case list/find (\one -> letters one == letters written) words of
     Some word -> Some word
-    None -> list/head (list/sort-by (\one two -> by-size (distance written one) (distance written two)) others)
-
-by-size: Nat -> Nat -> Ordering
-by-size one two = if one < two then LT else if one == two then EQ else GT
+    None -> list/head (list/sort-by (on order (distance written)) others)
 
 -- | How many letters have to be added, taken out or changed to make one word of another.
 distance: String -> String -> Nat
