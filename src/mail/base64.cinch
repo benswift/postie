@@ -1,0 +1,63 @@
+-- Base64 as broken mail has it. What isn't in the alphabet is passed over, padding can be
+-- anywhere, and a group that's cut off gives the bytes that it holds.
+import data/bytes as bytes
+import data/bytes-builder (BytesBuilder)
+import data/bytes-builder as builder
+import data/machine
+
+import cursor
+import mail/byte as byte
+
+export decoded, Group, group, add, finish
+
+-- | The bytes that the characters between two offsets stand for.
+decoded: Bytes -> I64 -> I64 -> Bytes
+decoded source from to = builder/finish (finish (add source from to (group (builder/new ()))))
+
+-- | What has been decoded, after the `count` characters of a group that isn't complete.
+data %1 Group
+  | Group I64 I64 BytesBuilder
+
+group: BytesBuilder %1 -> Group
+group out = Group 0 0 out
+
+-- | Decode the characters between two offsets.
+add: Bytes -> I64 -> I64 -> Group %1 -> Group
+add source at end so-far =
+  if 0 <= at && at < bytes/len-i64 source && at < end then
+      let next = wrapping-add-i64 at 1
+      in add source next end (with-character (cursor/byte-at-i64 source at) so-far)
+    else so-far
+
+with-character: I64 -> Group %1 -> Group
+with-character character (Group bits count out) =
+  let value = digit character
+  in if character == 61 then Group 0 0 (flush bits count out)
+    else if value < 0 then Group bits count out
+    else
+      let all = wrapping-add-i64 (wrapping-shl-i64 bits 6) value
+      in if count < 3 then Group all (wrapping-add-i64 count 1) out
+        else
+          let
+            first = builder/push-u8 out (wrapping-i64-to-u8 (wrapping-shr-i64 all 16))
+            second = builder/push-u8 first (wrapping-i64-to-u8 (wrapping-shr-i64 all 8))
+          in Group 0 0 (builder/push-u8 second (wrapping-i64-to-u8 all))
+
+finish: Group %1 -> BytesBuilder
+finish (Group bits count out) = flush bits count out
+
+flush: I64 -> I64 -> BytesBuilder %1 -> BytesBuilder
+flush bits count out =
+  if count == 2 then builder/push-u8 out (wrapping-i64-to-u8 (wrapping-shr-i64 bits 4))
+  else if count == 3 then
+    builder/push-u8 (builder/push-u8 out (wrapping-i64-to-u8 (wrapping-shr-i64 bits 10))) (wrapping-i64-to-u8 (wrapping-shr-i64 bits 2))
+  else out
+
+digit: I64 -> I64
+digit character =
+  if character >= 65 && character <= 90 then wrapping-sub-i64 character 65
+  else if character >= 97 && character <= 122 then wrapping-sub-i64 character 71
+  else if byte/is-digit character then wrapping-add-i64 character 4
+  else if character == 43 then 62
+  else if character == 47 then 63
+  else -1

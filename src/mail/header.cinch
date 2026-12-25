@@ -13,10 +13,10 @@ import data/option as option
 import data/string as string
 
 import cursor as cursor
+import mail/byte as byte
 import strings as strings
-import mail/charset (byte-at)
 
-export Header (..), begins, read, find, find-all
+export Header (..), begins, read, find, find-last, find-all
 
 -- | The name is as written. The value is unfolded and trimmed, but still raw.
 data Header = { name: String, value: Bytes }
@@ -30,7 +30,7 @@ begins: Bytes -> Bool
 begins source =
   let
     name = cursor/run (\byte -> byte > 32 && not (byte == 58)) source 0
-    after = cursor/run is-blank source name
+    after = cursor/run byte/is-blank source name
     next = cursor/byte-at source after
     first = option/from "" (string/from-bytes-range source 0 name)
   in if name == 0 then next == 10 && after <= 1
@@ -59,9 +59,9 @@ lines source at end left current found =
         next = if newline < 0 then end else wrapping-add-i64 newline 1
         line-end = if newline < 0 then end else newline
         stop =
-          if line-end > at && byte-at source (wrapping-sub-i64 line-end 1) == 13
+          if line-end > at && cursor/byte-at-i64 source (wrapping-sub-i64 line-end 1) == 13
             then wrapping-sub-i64 line-end 1 else line-end
-        first = byte-at source at
+        first = cursor/byte-at-i64 source at
         fewer = left - 1
       in if stop <= at then (list/reverse (finish source current found), next)
         else if first == 32 || first == 9 then
@@ -82,7 +82,7 @@ opening source at stop =
   in if after <= at then None
     else
       let colon = blank-end source after stop
-      in if colon >= stop || not (byte-at source colon == 58) then None
+      in if colon >= stop || not (cursor/byte-at-i64 source colon == 58) then None
         else do
           name <-? string/from-bytes (slice source at after)
           Some (name, [Span { from = wrapping-add-i64 colon 1, to = stop }])
@@ -95,7 +95,7 @@ name-end: Bytes -> I64 -> I64 -> I64
 name-end source at stop =
   if 0 <= at && at < bytes/len-i64 source && at < stop then
       let
-        byte = byte-at source at
+        byte = cursor/byte-at-i64 source at
         next = wrapping-add-i64 at 1
       in if byte > 32 && byte < 127 && not (byte == 58) then name-end source next stop else at
     else at
@@ -104,22 +104,15 @@ blank-end: Bytes -> I64 -> I64 -> I64
 blank-end source at stop =
   if 0 <= at && at < bytes/len-i64 source && at < stop then
       let next = wrapping-add-i64 at 1
-      in if is-blank (byte-at source at) then blank-end source next stop else at
+      in if byte/is-blank (cursor/byte-at-i64 source at) then blank-end source next stop else at
     else at
 
 blank-start: Bytes -> I64 -> I64 -> I64
 blank-start source from at =
   if 0 <= from && from < at && at <= bytes/len-i64 source then
       let earlier = wrapping-sub-i64 at 1
-      in if is-blank (byte-at source earlier) then blank-start source from earlier else at
+      in if byte/is-blank (cursor/byte-at-i64 source earlier) then blank-start source from earlier else at
     else at
-
-is-blank: I64 -> Bool
-is-blank byte = case byte of
-  9 -> True
-  13 -> True
-  32 -> True
-  _ -> False
 
 finish: Bytes -> Option (String, List Span) -> List Header -> List Header
 finish source current found = case current of
@@ -150,6 +143,9 @@ find: String -> List Header -> Option Bytes
 find name headers =
   let wanted = strings/lowered name
   in map (\found -> found.value) (list/find (named wanted) headers)
+
+find-last: String -> List Header -> Option Bytes
+find-last name headers = list/last (find-all name headers)
 
 -- | The values of every header with a name, in order.
 find-all: String -> List Header -> List Bytes

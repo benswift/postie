@@ -1,0 +1,32 @@
+-- What a byte of a message is. A byte is a number here, or -1 past the end, as `cursor` has
+-- them.
+import data/machine
+
+import cursor
+
+export is-digit, is-letter, is-blank, hex-pair
+
+is-digit: I64 -> Bool
+is-digit byte = byte >= 48 && byte <= 57
+
+is-letter: I64 -> Bool
+is-letter byte = (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)
+
+-- | A space, a tab, or the return at the end of a line.
+is-blank: I64 -> Bool
+is-blank byte = byte == 32 || byte == 9 || byte == 13
+
+-- | The byte that two hexadecimal digits at an offset stand for, or -1.
+hex-pair: Bytes -> I64 -> I64
+hex-pair source at =
+  let
+    high = hex-digit (cursor/byte-at-i64 source at)
+    low = hex-digit (cursor/byte-at-i64 source (wrapping-add-i64 at 1))
+  in if high < 0 || low < 0 then -1 else wrapping-add-i64 (wrapping-mul-i64 high 16) low
+
+hex-digit: I64 -> I64
+hex-digit byte =
+  if is-digit byte then wrapping-sub-i64 byte 48
+  else if byte >= 65 && byte <= 70 then wrapping-sub-i64 byte 55
+  else if byte >= 97 && byte <= 102 then wrapping-sub-i64 byte 87
+  else -1

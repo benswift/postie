@@ -9,12 +9,10 @@ import data/bytes-builder as builder
 import data/list as list
 import data/machine
 import data/nat as nat
-import data/option as option
 import data/string as string
 import text/scan as scan
 
 import cursor as cursor
-import mail/charset (byte-at)
 import mail/charset as charset
 import mail/encoded as encoded
 import shows
@@ -307,20 +305,17 @@ unquoted: Bytes -> I64 -> I64 -> Bool -> BytesBuilder %1 -> BytesBuilder
 unquoted source at end literal out =
   if 0 <= at && at < bytes/len-i64 source && at < end then
       let
-        byte = byte-at source at
+        letter = cursor/byte-at-i64 source at
         next = wrapping-add-i64 at 1
-      in if not literal && next == end && (byte == 34 || byte == 41) then out
-        else if not literal && byte == 92 && next < end then unquoted source next end True out
-        else unquoted source next end False (builder/push-u8 out (wrapping-i64-to-u8 byte))
+      in if not literal && next == end && (letter == 34 || letter == 41) then out
+        else if not literal && letter == 92 && next < end then unquoted source next end True out
+        else unquoted source next end False (builder/push-u8 out (wrapping-i64-to-u8 letter))
     else out
 
 -- | `unquoted` for the inside of a token.
 inside-of: Bytes -> Token -> BytesBuilder %1 -> BytesBuilder
 inside-of source token out =
-  unquoted source (wrapping-add-i64 (signed token.from) 1) (signed token.to) False out
-
-signed: Nat -> I64
-signed at = option/from 0 (nat/checked-to-i64 at)
+  unquoted source (wrapping-add-i64 (cursor/signed token.from) 1) (cursor/signed token.to) False out
 
 bare-all: Bytes -> List (List Token) -> [IO] List Address
 bare-all source all = case all of

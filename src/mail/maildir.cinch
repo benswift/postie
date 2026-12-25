@@ -4,6 +4,7 @@ import data/bytes as bytes
 import data/string as string
 
 import cursor as cursor
+import mail/byte as byte
 import mail/flag (Flags, Draft, Flagged, Passed, Replied, Seen)
 import mail/flag as flag
 
@@ -83,22 +84,16 @@ digits-start: Bytes -> Nat -> Nat -> Nat
 digits-start raw start at =
   if at > start then
       let earlier = at - 1
-      in if is-digit (cursor/byte-at raw earlier) then digits-start raw start earlier else at
+      in if byte/is-digit (cursor/byte-at raw earlier) then digits-start raw start earlier else at
     else start
-
-is-digit: I64 -> Bool
-is-digit byte = byte >= 48 && byte <= 57
 
 -- | Add the flags of the letters that start at an offset.
 lettered: Bytes -> Nat -> Flags -> Flags
 lettered raw at found =
-  if at < bytes/len raw && is-letter (cursor/byte-at raw at) then
+  if at < bytes/len raw && byte/is-letter (cursor/byte-at raw at) then
       let next = at + 1
       in lettered raw next (with-letter (cursor/byte-at raw at) found)
     else found
-
-is-letter: I64 -> Bool
-is-letter byte = (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)
 
 with-letter: I64 -> Flags -> Flags
 with-letter byte found = case byte of

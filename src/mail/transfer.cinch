@@ -14,6 +14,8 @@ import data/string as string
 import text/scan as scan
 
 import cursor
+import mail/base64 as base64
+import mail/byte as byte
 
 export Encoding (..), named, is-identity, decode, unix-lines
 
@@ -62,13 +64,9 @@ decode encoding source from to =
     -- line breaks too, but slows down at each.
     Base64 -> case base64-encoding/decode-bytes base64-encoding/standard-encoding (builder/finish (one-line source start stop out)) of
       Ok plain -> plain
-      Err _ -> builder/finish (base64 source start stop 0 0 (builder/new ()))
-    QuotedPrintable ->
-      let
-        first = option/from 0 (nat/checked-to-i64 start)
-        last = option/from 0 (nat/checked-to-i64 stop)
-      -- Every step takes a byte or more, so this many are enough.
-      in builder/finish (quoted source first last (nat/saturating-sub stop start + 1) out)
+      Err _ -> base64/decoded source (cursor/signed start) (cursor/signed stop)
+    -- Every step takes a byte or more, so this many are enough.
+    QuotedPrintable -> builder/finish (quoted source (cursor/signed start) (cursor/signed stop) (nat/saturating-sub stop start + 1) out)
     Uuencode -> builder/finish (uuencoded source (begin-line source start stop) stop out)
 
 -- | The lines between two offsets, without their ends.
@@ -86,49 +84,6 @@ one-line source at end out =
         in one-line source next end (cursor/push source at stop out)
     else out
 
--- | Decode base64. `bits` holds the `count` characters of a group that isn't complete.
-base64: Bytes -> Nat -> Nat -> I64 -> I64 -> BytesBuilder %1 -> BytesBuilder
-base64 source at end bits count out =
-  if at < bytes/len source then
-      if at >= end then flush bits count out
-      else
-        let
-          byte = cursor/byte-at source at
-          digit = base64-digit byte
-        in if digit < 0 then
-            -- Padding ends a group, and another run may follow it.
-            if byte == 61 then base64 source (at + 1) end 0 0 (flush bits count out)
-            else base64 source (at + 1) end bits count out
-          else
-            let all = wrapping-add-i64 (wrapping-shl-i64 bits 6) digit
-            in if count < 3 then base64 source (at + 1) end all (wrapping-add-i64 count 1) out
-              else
-                let
-                  first = builder/push-u8 out (byte-of (wrapping-shr-i64 all 16))
-                  second = builder/push-u8 first (byte-of (wrapping-shr-i64 all 8))
-                  third = builder/push-u8 second (byte-of all)
-                in base64 source (at + 1) end 0 0 third
-    else flush bits count out
-
-flush: I64 -> I64 -> BytesBuilder %1 -> BytesBuilder
-flush bits count out =
-  if count == 2 then builder/push-u8 out (byte-of (wrapping-shr-i64 bits 4))
-  else if count == 3 then
-    builder/push-u8 (builder/push-u8 out (byte-of (wrapping-shr-i64 bits 10))) (byte-of (wrapping-shr-i64 bits 2))
-  else out
-
-byte-of: I64 -> U8
-byte-of value = wrapping-i64-to-u8 value
-
-base64-digit: I64 -> I64
-base64-digit byte =
-  if byte >= 97 then (if byte <= 122 then wrapping-sub-i64 byte 71 else -1)
-  else if byte >= 65 then (if byte <= 90 then wrapping-sub-i64 byte 65 else -1)
-  else if byte >= 48 then (if byte <= 57 then wrapping-add-i64 byte 4 else -1)
-  else if byte == 43 then 62
-  else if byte == 47 then 63
-  else -1
-
 -- | Decode quoted-printable, copying each run up to the next `=` in one go.
 -- The count is what ends the loop: the offsets are machine words, which a step past
 -- an escape could wrap, and `Nat` offsets take several times as long to compare.
@@ -137,15 +92,15 @@ quoted: Bytes -> I64 -> I64 -> Nat -> BytesBuilder %1 -> BytesBuilder
 quoted source at end left out =
   if at < end && left > 0 then
       let fewer = left - 1
-      in if byte-at source at == 61 then
-        let value = hex-pair source (wrapping-add-i64 at 1) end
-        in if value >= 0 then quoted source (wrapping-add-i64 at 3) end fewer (builder/push-u8 out (byte-of value))
+      in if cursor/byte-at-i64 source at == 61 then
+        let value = if wrapping-add-i64 at 2 < end then byte/hex-pair source (wrapping-add-i64 at 1) else -1
+        in if value >= 0 then quoted source (wrapping-add-i64 at 3) end fewer (builder/push-u8 out (wrapping-i64-to-u8 value))
           else
             let next = wrapping-add-i64 at 1
                 broken = blank-run source next end
             -- A soft line break, or an `=` that ends the body.
             in if broken >= end then out
-              else if byte-at source broken == 10 then quoted source (wrapping-add-i64 broken 1) end fewer out
+              else if cursor/byte-at-i64 source broken == 10 then quoted source (wrapping-add-i64 broken 1) end fewer out
               else quoted source next end fewer (builder/push-u8 out 61)
       else
         let
@@ -154,17 +109,10 @@ quoted source at end left out =
         in quoted source stop end fewer (builder/push-bytes-slice out source at (wrapping-sub-i64 stop at))
     else out
 
-byte-at: Bytes -> I64 -> I64
-byte-at source at =
-  if 0 <= at && at < bytes/len-i64 source then u8-to-i64 (bytes/get-u8-at source at) else -1
-
 -- | Where the spaces, tabs and returns at an offset end.
 blank-run: Bytes -> I64 -> I64 -> I64
 blank-run source at end =
-  if at < end && is-blank (byte-at source at) then blank-run source (wrapping-add-i64 at 1) end else at
-
-is-blank: I64 -> Bool
-is-blank byte = byte == 32 || byte == 9 || byte == 13
+  if at < end && byte/is-blank (cursor/byte-at-i64 source at) then blank-run source (wrapping-add-i64 at 1) end else at
 
 -- | Where the next byte with a value is before `end`, or `end`. Unlike
 -- `cursor/find` it looks no further, which would cost the rest of the message for
@@ -175,23 +123,6 @@ next-byte wanted source from end =
       let found = bytes/find-byte-from source (to-i64 from) (to-i64 end) wanted
       in if 0 <= found then from-i64 found else end
     else end
-
--- | The byte that two hexadecimal digits at an offset stand for, or -1.
-hex-pair: Bytes -> I64 -> I64 -> I64
-hex-pair source at end =
-  if wrapping-add-i64 at 1 >= end then -1
-  else
-    let
-      high = hex-digit (byte-at source at)
-      low = hex-digit (byte-at source (wrapping-add-i64 at 1))
-    in if high < 0 || low < 0 then -1 else wrapping-add-i64 (wrapping-mul-i64 high 16) low
-
-hex-digit: I64 -> I64
-hex-digit byte =
-  if byte >= 48 && byte <= 57 then wrapping-sub-i64 byte 48
-  else if byte >= 65 && byte <= 70 then wrapping-sub-i64 byte 55
-  else if byte >= 97 && byte <= 102 then wrapping-sub-i64 byte 87
-  else -1
 
 next-line: Bytes -> Nat -> Nat -> Nat
 next-line source at end =
@@ -245,9 +176,9 @@ uu-line source at end left out =
           c = uu-digit (cursor/byte-at source (at + 2))
           d = uu-digit (cursor/byte-at source (at + 3))
           group = bit-or-i64 (wrapping-shl-i64 a 18) (bit-or-i64 (wrapping-shl-i64 b 12) (bit-or-i64 (wrapping-shl-i64 c 6) d))
-          first = builder/push-u8 out (byte-of (wrapping-shr-i64 group 16))
-          second = if left > 1 then builder/push-u8 first (byte-of (wrapping-shr-i64 group 8)) else first
-          third = if left > 2 then builder/push-u8 second (byte-of group) else second
+          first = builder/push-u8 out (wrapping-i64-to-u8 (wrapping-shr-i64 group 16))
+          second = if left > 1 then builder/push-u8 first (wrapping-i64-to-u8 (wrapping-shr-i64 group 8)) else first
+          third = if left > 2 then builder/push-u8 second (wrapping-i64-to-u8 group) else second
         in uu-line source (at + 4) end (wrapping-sub-i64 left 3) third
     else out
 

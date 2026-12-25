@@ -5,6 +5,7 @@ import data/string as string
 import text/scan as scan
 
 import cursor
+import mail/byte as byte
 import strings
 
 export Token (..), Word (..), tokens, joined, shown
@@ -122,8 +123,8 @@ is-name: Bytes -> Nat -> Bool
 is-name raw at =
   if at < bytes/len raw then
       let
-        byte = cursor/byte-at raw at
-        fits = (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || (at > 0 && (byte == 95 || byte == 45 || (byte >= 48 && byte <= 57)))
+        letter = cursor/byte-at raw at
+        fits = byte/is-letter letter || (at > 0 && (letter == 95 || letter == 45 || byte/is-digit letter))
       in fits && (at + 1 >= bytes/len raw || is-name raw (at + 1))
     else False
 

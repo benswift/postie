@@ -21,6 +21,7 @@ import text/scan as scan
 import text/show
 
 import cursor
+import mail/byte as byte
 import mail/line (Line, Mark, Unmarked, Introduction, Headers, Signed)
 import mail/link as link
 import strings
@@ -194,15 +195,12 @@ reference-at source at = case token-reference source at False of
 tag-at: Bytes -> Nat -> (Token, Nat)
 tag-at source at =
   let second = cursor/byte-at source (at + 1)
-  in if is-letter second then opening source (at + 1)
-    else if second == 47 && is-letter (cursor/byte-at source (at + 2)) then closing source (at + 2)
+  in if byte/is-letter second then opening source (at + 1)
+    else if second == 47 && byte/is-letter (cursor/byte-at source (at + 2)) then closing source (at + 2)
     else if second == 33 && cursor/byte-at source (at + 2) == 45 && cursor/byte-at source (at + 3) == 45 then
       (Markup, after-comment source (at + 2))
     else if second == 33 || second == 63 || second == 47 then (Markup, after-byte 62 source (at + 2))
     else (Plain, at + 1)
-
-is-letter: I64 -> Bool
-is-letter c = (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
 
 is-space: I64 -> Bool
 is-space c = c == 32 || c == 9 || c == 10 || c == 12 || c == 13

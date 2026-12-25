@@ -5,14 +5,13 @@
 import data/bytes as bytes
 import data/list as list
 import data/machine
-import data/nat as nat
 import data/option as option
 import data/string as string
 import data/time/date as date
 import text/scan as scan
 
 import cursor as cursor
-import mail/charset (byte-at)
+import mail/byte as byte
 
 export read
 
@@ -74,7 +73,7 @@ word found text =
     first = cursor/byte-at raw 0
     size = bytes/len raw
   in if first == 43 || first == 45 then signed found raw
-    else if is-digit first then
+    else if byte/is-digit first then
       if cursor/byte-at raw (digits-end raw 0) == 58 then clock found raw
       else if scan/string-contains "/" text then numbered found (scan/string-split-on "/" text)
       else if scan/string-contains "-" text then dashed found text
@@ -88,7 +87,7 @@ run-together found raw =
   let
     size = bytes/len raw
     day-end = digits-end raw 0
-    month-end = cursor/run is-letter raw day-end
+    month-end = cursor/run byte/is-letter raw day-end
     month = month-named (cursor/text raw day-end month-end)
   in if option/is-none month || not (digits-end raw month-end == size) then found
     else
@@ -96,9 +95,6 @@ run-together found raw =
         dated = count { ..found, month } (value-of raw 0 0) day-end
         width = if month-end < size then size - month-end else 0
       in if width == 0 then dated else count dated (value-of raw month-end 0) width
-
-is-letter: I64 -> Bool
-is-letter byte = (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)
 
 -- | A numeric zone such as `+1000` or `+10:00`.
 signed: Found -> Bytes -> Found
@@ -124,27 +120,24 @@ two-digits raw at =
   let
     tens = cursor/byte-at raw at
     ones = cursor/byte-at raw (at + 1)
-  in if is-digit tens && is-digit ones then
+  in if byte/is-digit tens && byte/is-digit ones then
       wrapping-add-i64 (wrapping-mul-i64 (wrapping-sub-i64 tens 48) 10) (wrapping-sub-i64 ones 48)
     else -1
 
-is-digit: I64 -> Bool
-is-digit byte = byte >= 48 && byte <= 57
-
 digits-end: Bytes -> Nat -> Nat
-digits-end raw at = cursor/run is-digit raw at
+digits-end raw at = cursor/run byte/is-digit raw at
 
 -- | The number that starts at an offset. It stops growing at a million.
 value-of: Bytes -> Nat -> I64 -> I64
-value-of raw at so-far = digits-value raw (option/from 0 (nat/checked-to-i64 at)) so-far
+value-of raw at so-far = digits-value raw (cursor/signed at) so-far
 
 digits-value: Bytes -> I64 -> I64 -> I64
 digits-value raw at so-far =
   if 0 <= at && at < bytes/len-i64 raw then
       let
-        byte = byte-at raw at
+        byte = cursor/byte-at-i64 raw at
         next = wrapping-add-i64 at 1
-      in if not (is-digit byte) || so-far >= 1000000 then so-far
+      in if not (byte/is-digit byte) || so-far >= 1000000 then so-far
         else digits-value raw next (wrapping-add-i64 (wrapping-mul-i64 so-far 10) (wrapping-sub-i64 byte 48))
     else so-far
 
@@ -242,26 +235,18 @@ named found text =
 -- | A month from the start of its name, three letters or more.
 month-named: String -> Option I64
 month-named text =
-  let lowered = scan/string-downcase-ascii text
-  in if string/length lowered < 3 then None
-    else
-      let
-        size = string/length lowered
-        name = if size > 0 && scan/string-ends-with "." lowered then string/slice lowered 0 (size - 1) else lowered
-      in month-from name months 1
+  let
+    lowered = scan/string-downcase-ascii text
+    size = string/length lowered
+    name = if size > 0 && scan/string-ends-with "." lowered then string/slice lowered 0 (size - 1) else lowered
+  in if string/length name < 3 then None
+    else map (\place -> wrapping-add-i64 (cursor/signed place) 1) (list/find-index (scan/string-starts-with name) months)
 
 months: List String
 months =
   [ "january", "february", "march", "april", "may", "june", "july", "august", "september"
   , "october", "november", "december"
   ]
-
-month-from: String -> List String -> I64 -> Option I64
-month-from name rest number = case rest of
-  [] -> None
-  month : others ->
-    if string/length name >= 3 && scan/string-starts-with name month then Some number
-    else month-from name others (wrapping-add-i64 number 1)
 
 -- | Hours east of Greenwich, for the names that RFC 5322 gives a meaning and for its
 -- military letters.

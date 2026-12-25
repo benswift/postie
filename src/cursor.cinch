@@ -9,16 +9,26 @@ import data/bytes-builder (BytesBuilder)
 import data/bytes-builder as builder
 import data/bytes/search as search
 import data/machine
-import data/nat (from-i64, to-i64)
+import data/nat (from-i64, to-i64, checked-to-i64)
 import data/option as option
 import data/string as string
 
-export byte-at, run, find, find-bytes, beyond-ascii, later, joined, slice, text, push
+export byte-at, byte-at-i64, signed, run, find, find-bytes, beyond-ascii, later, joined, slice, text, push
 
 -- | The byte at an offset, or -1 past the end.
 #[inline]
 byte-at: Bytes -> Nat -> I64
 byte-at source at = if at < bytes/len source then u8-to-i64 (bytes/get-u8-at source (to-i64 at)) else -1
+
+-- | The same for an offset that's a machine word, or -1 before the start too. Loops that take
+-- one byte at a time use those, because a step on a `Nat` takes several times as long.
+#[inline]
+byte-at-i64: Bytes -> I64 -> I64
+byte-at-i64 source at = if 0 <= at && at < bytes/len-i64 source then u8-to-i64 (bytes/get-u8-at source at) else -1
+
+-- | An offset as a machine word.
+signed: Nat -> I64
+signed at = option/from 0 (checked-to-i64 at)
 
 -- | Where a run of bytes that pass a test ends.
 #[inline]

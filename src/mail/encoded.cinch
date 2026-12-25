@@ -9,13 +9,14 @@ import data/bytes-builder (BytesBuilder)
 import data/bytes-builder as builder
 import data/list as list
 import data/machine
-import data/nat as nat
 import data/option as option
 import data/string as string
 import text/scan as scan
 
 import cursor as cursor
-import mail/charset (byte-at)
+import mail/base64 as base64
+import mail/base64 (Group)
+import mail/byte as byte
 import mail/charset as charset
 
 export text, parameters, percent-decoded, word-end, comment-end
@@ -157,99 +158,33 @@ decoded source all = case all of
     others <- decoded source rest
     here : others
 
--- | What a run of words has given so far, and the `count` characters of a base64 group
--- that isn't complete.
-data %1 Group
-  | Group I64 I64 BytesBuilder
-
 -- | The bytes that a run of words holds. Base64 carries on from one word to the next.
 joined: Bytes -> List Encoded -> Bytes
-joined source held = builder/finish (join source held (Group 0 0 (builder/new ())))
+joined source held = builder/finish (join source held (base64/group (builder/new ())))
 
 join: Bytes -> List Encoded -> Group %1 -> BytesBuilder
 join source held group = case held of
-  [] -> flushed group
+  [] -> base64/finish group
   one : rest ->
-    if one.base64 then join source rest (from-base64 source (signed one.from) (signed one.to) group)
-    else join source rest (Group 0 0 (from-quoted source (signed one.from) (signed one.to) 0 (flushed group)))
-
-from-base64: Bytes -> I64 -> I64 -> Group %1 -> Group
-from-base64 source at end group =
-  if 0 <= at && at < bytes/len-i64 source && at < end then
-      let next = wrapping-add-i64 at 1
-      in from-base64 source next end (with-byte (byte-at source at) group)
-    else group
-
-with-byte: I64 -> Group %1 -> Group
-with-byte byte (Group bits count out) =
-  let digit = base64-digit byte
-  in if byte == 61 then Group 0 0 (flush bits count out)
-    else if digit < 0 then Group bits count out
-    else
-      let all = wrapping-add-i64 (wrapping-shl-i64 bits 6) digit
-      in if count < 3 then Group all (wrapping-add-i64 count 1) out
-        else
-          let
-            first = builder/push-u8 out (byte-of (wrapping-shr-i64 all 16))
-            second = builder/push-u8 first (byte-of (wrapping-shr-i64 all 8))
-          in Group 0 0 (builder/push-u8 second (byte-of all))
-
-flushed: Group %1 -> BytesBuilder
-flushed (Group bits count out) = flush bits count out
-
--- | The bytes that an incomplete group holds.
-flush: I64 -> I64 -> BytesBuilder %1 -> BytesBuilder
-flush bits count out =
-  if count == 2 then builder/push-u8 out (byte-of (wrapping-shr-i64 bits 4))
-  else if count == 3 then
-    builder/push-u8 (builder/push-u8 out (byte-of (wrapping-shr-i64 bits 10))) (byte-of (wrapping-shr-i64 bits 2))
-  else out
-
-byte-of: I64 -> U8
-byte-of value = wrapping-i64-to-u8 value
-
-base64-digit: I64 -> I64
-base64-digit byte =
-  if byte >= 65 && byte <= 90 then wrapping-sub-i64 byte 65
-  else if byte >= 97 && byte <= 122 then wrapping-sub-i64 byte 71
-  else if byte >= 48 && byte <= 57 then wrapping-add-i64 byte 4
-  else if byte == 43 then 62
-  else if byte == 47 then 63
-  else -1
+    let
+      from = cursor/signed one.from
+      to = cursor/signed one.to
+    in if one.base64 then join source rest (base64/add source from to group)
+      else join source rest (base64/group (from-quoted source from to 0 (base64/finish group)))
 
 -- | The `Q` encoding. An `=` without two hexadecimal digits stands for itself.
 from-quoted: Bytes -> I64 -> I64 -> I64 -> BytesBuilder %1 -> BytesBuilder
 from-quoted source at end skip out =
   if 0 <= at && at < bytes/len-i64 source && at < end then
       let
-        byte = byte-at source at
+        byte = cursor/byte-at-i64 source at
         next = wrapping-add-i64 at 1
-        value = if byte == 61 && wrapping-add-i64 at 2 < end then escaped source next else -1
+        value = if byte == 61 && wrapping-add-i64 at 2 < end then byte/hex-pair source next else -1
       in if skip > 0 then from-quoted source next end (wrapping-sub-i64 skip 1) out
         else if byte == 95 then from-quoted source next end 0 (builder/push-u8 out 32)
-        else if value < 0 then from-quoted source next end 0 (builder/push-u8 out (byte-of byte))
-        else from-quoted source next end 2 (builder/push-u8 out (byte-of value))
+        else if value < 0 then from-quoted source next end 0 (builder/push-u8 out (wrapping-i64-to-u8 byte))
+        else from-quoted source next end 2 (builder/push-u8 out (wrapping-i64-to-u8 value))
     else out
-
--- | An offset as a machine word, for the loops that take one byte at a time. A step of
--- one on a machine word is proved to end too, and costs much less than on a `Nat`.
-signed: Nat -> I64
-signed at = option/from 0 (nat/checked-to-i64 at)
-
--- | The byte that two hexadecimal digits at an offset stand for, or -1.
-escaped: Bytes -> I64 -> I64
-escaped source at =
-  let
-    high = hex-digit (byte-at source at)
-    low = hex-digit (byte-at source (wrapping-add-i64 at 1))
-  in if high < 0 || low < 0 then -1 else wrapping-add-i64 (wrapping-mul-i64 high 16) low
-
-hex-digit: I64 -> I64
-hex-digit byte =
-  if byte >= 48 && byte <= 57 then wrapping-sub-i64 byte 48
-  else if byte >= 65 && byte <= 70 then wrapping-sub-i64 byte 55
-  else if byte >= 97 && byte <= 102 then wrapping-sub-i64 byte 87
-  else -1
 
 -- | Make decoded text safe to show on one line.
 tidy: String -> String
@@ -313,7 +248,7 @@ value-end source at last out =
           in if last == 0 || last == 47 || cursor/byte-at source word == 47 || cursor/byte-at source word == 40
             then value-end source word last out
             else (builder/finish out, word)
-        else value-end source next byte (builder/push-u8 out (byte-of byte))
+        else value-end source next byte (builder/push-u8 out (wrapping-i64-to-u8 byte))
     else (builder/finish out, at)
 
 -- | The punctuation `;`, `,`, `:` and `=`.
@@ -371,7 +306,7 @@ scan-parameters source at room found =
                     close = quote-end source inside
                     semicolon = cursor/find 59 source close
                     later = cursor/later next semicolon
-                    value = builder/finish (unescaped source (signed inside) (signed close) False (builder/new ()))
+                    value = builder/finish (unescaped source (cursor/signed inside) (cursor/signed close) False (builder/new ()))
                   in scan-parameters source later left (written name value : found)
                 else
                   let
@@ -421,11 +356,11 @@ unescaped: Bytes -> I64 -> I64 -> Bool -> BytesBuilder %1 -> BytesBuilder
 unescaped source at end literal out =
   if 0 <= at && at < bytes/len-i64 source && at < end then
       let
-        byte = byte-at source at
+        byte = cursor/byte-at-i64 source at
         next = wrapping-add-i64 at 1
-        follower = byte-at source next
+        follower = cursor/byte-at-i64 source next
       in if not literal && byte == 92 && (follower == 34 || follower == 92) then unescaped source next end True out
-        else unescaped source next end False (builder/push-u8 out (byte-of byte))
+        else unescaped source next end False (builder/push-u8 out (wrapping-i64-to-u8 byte))
     else out
 
 -- | A value up to a space or a comment, as in `us-ascii (Plain text)`.
@@ -450,7 +385,7 @@ written name value = case scan/string-index-of "*" name of
 number: Bytes -> Nat -> I64 -> Option I64
 number digits at so-far =
   let byte = cursor/byte-at digits at
-  in if at < bytes/len digits && byte >= 48 && byte <= 57 && so-far < 100000 then
+  in if at < bytes/len digits && byte/is-digit byte && so-far < 100000 then
       let next = at + 1
       in number digits next (wrapping-add-i64 (wrapping-mul-i64 so-far 10) (wrapping-sub-i64 byte 48))
     else if at == 0 then None else Some so-far
@@ -532,10 +467,10 @@ percent: Bytes -> I64 -> I64 -> BytesBuilder %1 -> BytesBuilder
 percent source at skip out =
   if 0 <= at && at < bytes/len-i64 source then
       let
-        byte = byte-at source at
+        byte = cursor/byte-at-i64 source at
         next = wrapping-add-i64 at 1
-        value = if byte == 37 then escaped source next else -1
+        value = if byte == 37 then byte/hex-pair source next else -1
       in if skip > 0 then percent source next (wrapping-sub-i64 skip 1) out
-        else if value < 0 then percent source next 0 (builder/push-u8 out (byte-of byte))
-        else percent source next 2 (builder/push-u8 out (byte-of value))
+        else if value < 0 then percent source next 0 (builder/push-u8 out (wrapping-i64-to-u8 byte))
+        else percent source next 2 (builder/push-u8 out (wrapping-i64-to-u8 value))
     else out

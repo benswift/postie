@@ -5,6 +5,7 @@ import data/list as list
 import data/string as string
 import effect/test (Case, Check, assert-eq)
 
+import cursor
 import mail/charset as charset
 import shows
 import tests/runner
@@ -94,13 +95,13 @@ latin text =
 #[diverges]
 narrowed: Bytes -> I64 -> List U8 -> List U8
 narrowed wide at out =
-  let byte = charset/byte-at wide at
+  let byte = cursor/byte-at-i64 wide at
   in if byte < 0 then list/reverse out
     else if byte < 128 then narrowed wide (wrapping-add-i64 at 1) (wrapping-i64-to-u8 byte : out)
     else
       let
         high = wrapping-mul-i64 (bit-and-i64 byte 31) 64
-        point = wrapping-add-i64 high (bit-and-i64 (charset/byte-at wide (wrapping-add-i64 at 1)) 63)
+        point = wrapping-add-i64 high (bit-and-i64 (cursor/byte-at-i64 wide (wrapping-add-i64 at 1)) 63)
       in narrowed wide (wrapping-add-i64 at 2) (wrapping-i64-to-u8 point : out)
 
 filled: Nat -> InRange 0 255 Nat -> Bytes

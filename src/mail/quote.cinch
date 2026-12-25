@@ -11,6 +11,7 @@ import data/string as string
 import text/scan as scan
 
 import cursor
+import mail/byte as byte
 import strings
 import mail/line (Line, Mark, Unmarked, Introduction, Headers, Signed)
 import mail/line as line
@@ -77,10 +78,7 @@ is-letter: I64 -> Bool
 is-letter byte = byte >= 97 && byte <= 122
 
 is-count: I64 -> Bool
-is-count byte = byte == 32 || byte == 91 || byte == 93 || byte == 40 || byte == 41 || is-digit byte
-
-is-digit: I64 -> Bool
-is-digit byte = byte >= 48 && byte <= 57
+is-count byte = byte == 32 || byte == 91 || byte == 93 || byte == 40 || byte == 41 || byte/is-digit byte
 
 is-space: I64 -> Bool
 is-space byte = byte <= 32
@@ -215,7 +213,7 @@ says-who whole plain =
 -- | Whether a text has so many digits in a row, from an offset on.
 has-digits: (count: Nat) -> Bytes -> Nat -> Bool
 has-digits count raw at =
-  at < bytes/len raw && (cursor/run is-digit raw at >= at + count || has-digits count raw (at + 1))
+  at < bytes/len raw && (cursor/run byte/is-digit raw at >= at + count || has-digits count raw (at + 1))
 
 openings: List String
 openings =

@@ -9,6 +9,7 @@ import data/option as option
 import data/string as string
 
 import cursor
+import mail/byte as byte
 import mail/encoded as encoded
 
 export unwrapped
@@ -57,8 +58,8 @@ back source at =
   if at > 0 then
       let
         before = at - 1
-        byte = cursor/byte-at source before
-      in if (byte >= 48 && byte <= 57) || (byte >= 97 && byte <= 122) || (byte >= 65 && byte <= 90) then back source before else at
+        last = cursor/byte-at source before
+      in if byte/is-letter last || byte/is-digit last then back source before else at
     else at
 
 -- | The link in the parameter `url` of another.

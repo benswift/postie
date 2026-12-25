@@ -17,15 +17,11 @@ import text/scan as scan
 import buffer
 import cursor as cursor
 
-export decode, guess, byte-at
+export decode, guess
 
 foreign import ccall "iconv_open" iconv-open: I64 -> I64 -> [IO] I64
 foreign import ccall "iconv" iconv-convert: I64 -> I64 -> I64 -> I64 -> I64 -> [IO] I64
 foreign import ccall "iconv_close" iconv-close: I64 -> [IO] I32
-
--- | The byte at an offset, or -1 if there is none.
-byte-at: Bytes -> I64 -> I64
-byte-at source at = if 0 <= at && at < bytes/len-i64 source then u8-to-i64 (bytes/get-u8-at source at) else -1
 
 -- | Text from bytes in a named character set. Never fails.
 decode: String -> Bytes -> [IO] String
