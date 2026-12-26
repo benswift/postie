@@ -25,7 +25,7 @@ import cursor as cursor
 import index/ident as ident
 import index/lookup as lookup
 import index/lookup (Summary, Person, Unknown, Known, Several)
-import index/sqlite
+import index/sql (Index)
 import lists
 import local-time as local-time
 import mail/body as body
@@ -67,7 +67,7 @@ data Chosen
   -- ^ the words are a query
 
 -- | Find out whether some words are IDs, and of what.
-chosen: Ref Database -> Session -> List String -> [IO] Result Failure Chosen
+chosen: Ref Index -> Session -> List String -> [IO] Result Failure Chosen
 chosen database here written = do
   found <-? session/checked (each-ok (\one -> lookup/identify database (bare one)) written)
   let
@@ -101,7 +101,7 @@ looks-like-id written = bare written /= written || (option/is-some (ident/range 
 most-at-once: I64
 most-at-once = 10
 
-from-query: Ref Database -> Session -> Wants -> Given -> [IO] Result Failure Unit
+from-query: Ref Index -> Session -> Wants -> Given -> [IO] Result Failure Unit
 from-query database here wants given = do
   question <-? find/asked here "read" given
   found <-? find/trouble (search/run database (if wants.alone then Messages else Conversations) most-at-once question.search)
@@ -116,14 +116,14 @@ from-query database here wants given = do
     else wanted database here wants found.rows
 
 -- | Show some messages, or the whole conversations that they're in.
-wanted: Ref Database -> Session -> Wants -> List Hit -> [IO] Result Failure Unit
+wanted: Ref Index -> Session -> Wants -> List Hit -> [IO] Result Failure Unit
 wanted database here wants hits = if wants.alone then messages database here wants hits else do
   conversations <-? session/checked (each-ok (\hit -> lookup/conversation-of database hit.message) hits)
   whole-threads database here wants (unique (option/cat-options conversations))
 
 -- Messages
 
-messages: Ref Database -> Session -> Wants -> List Hit -> [IO] Result Failure Unit
+messages: Ref Index -> Session -> Wants -> List Hit -> [IO] Result Failure Unit
 messages database here wants hits = do
   _ <-? each-ok (\(at, hit) -> do
     _ <- (if at > 0 && not wants.as-json then print "\n" else ())
@@ -134,7 +134,7 @@ messages database here wants hits = do
 notes: Session -> [IO] Unit
 notes here = print (concat-all (map (\one -> concat-all ["Note: ", one, "\n"]) here.notes))
 
-message: Ref Database -> Session -> Wants -> Hit -> [IO] Result Failure Unit
+message: Ref Index -> Session -> Wants -> Hit -> [IO] Result Failure Unit
 message database here wants hit = do
   found <-? session/checked (lookup/summary database hit.message)
   case found of
@@ -156,7 +156,7 @@ present here one = do
   result/from-option session/moved found
 
 -- | How many messages people wrote later in the conversation, and the last of them.
-later: Ref Database -> Summary -> List (I64, Flags) -> [IO] Result Failure (Option (I64, Summary))
+later: Ref Index -> Summary -> List (I64, Flags) -> [IO] Result Failure (Option (I64, Summary))
 later database one members = do
   let
     (_, from-here) = list/break (\(row, _) -> row == one.row) members
@@ -238,7 +238,7 @@ raw-headers source =
   in map visible/line (scan/string-split-on "\n" (option/from "" (string/from-bytes (utf8/replace-invalid (cursor/slice source 0 stop)))))
 
 -- | A message as JSON: what `find` gives, and its text.
-as-json: Ref Database -> Session -> Wants -> Summary -> Opened -> List Response -> Option (I64, Summary) -> [IO] Result Failure Unit
+as-json: Ref Index -> Session -> Wants -> Summary -> Opened -> List Response -> Option (I64, Summary) -> [IO] Result Failure Unit
 as-json database here wants one inside replies last = do
   found <- meeting/first-meeting inside.body.calendars
   let
@@ -257,7 +257,7 @@ as-json database here wants one inside replies last = do
 
 -- Conversations
 
-whole-threads: Ref Database -> Session -> Wants -> List I64 -> [IO] Result Failure Unit
+whole-threads: Ref Index -> Session -> Wants -> List I64 -> [IO] Result Failure Unit
 whole-threads database here wants conversations = do
   _ <-? each-ok (thread database here wants) conversations
   _ <- (if wants.as-json then () else notes here)
@@ -265,7 +265,7 @@ whole-threads database here wants conversations = do
 
 -- | All that people wrote in a conversation, oldest first. The answers of calendar programs
 -- are summed up.
-thread: Ref Database -> Session -> Wants -> I64 -> [IO] Result Failure Unit
+thread: Ref Index -> Session -> Wants -> I64 -> [IO] Result Failure Unit
 thread database here wants conversation = do
   members <-? session/checked (lookup/conversation-members database conversation)
   let
@@ -289,7 +289,7 @@ thread database here wants conversation = do
 -- | A message of a conversation with what's in its file, and the lines that its sender wrote.
 data Present = { id: String, one: Summary, inside: Opened, meeting: Option Meeting, written: List String }
 
-one-of: Ref Database -> Session -> I64 -> [IO] Result Failure (Option Present)
+one-of: Ref Index -> Session -> I64 -> [IO] Result Failure (Option Present)
 one-of database here row = do
   found <-? session/checked (lookup/summary database row)
   case found of
@@ -300,7 +300,7 @@ one-of database here row = do
       id <-? session/checked (lookup/short-id database one.hash)
       Ok (Some (Present { id, one, inside, meeting = invited, written = (text/reading False inside.body).lines }))
 
-in-thread: Ref Database -> Session -> Wants -> List Response -> Present -> Option Ending -> [IO] Result Failure Unit
+in-thread: Ref Index -> Session -> Wants -> List Response -> Present -> Option Ending -> [IO] Result Failure Unit
 in-thread database here wants replies known shown =
   if wants.as-json then as-json database here wants known.one known.inside replies None else do
     print (describe/lined (["", describe/one-line here known.id "" known.one] <> attachment-lines known.inside

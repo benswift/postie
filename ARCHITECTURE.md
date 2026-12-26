@@ -20,11 +20,11 @@ Each module starts with a comment that says what it does.
 
 ## The index
 
-The index is an SQLite database with a full-text table. `src/index/schema.cinch`
+The index is an SQLite database with a full-text table. `src/index/schema.sql`
 has the tables, with a comment on each column that needs one. It can always be
 made again from the maildir, so commits don't wait for the disk. Raise `version`
-there when the tables change, or what is stored of a message. `postie update`
-then makes a new index with the same maildir and addresses.
+in `src/index/sql.cinch` when the tables change, or what is stored of a message.
+`postie update` then makes a new index with the same maildir and addresses.
 
 - `message` has a row for each message, and `place` one for each file. Files are
   copies of one message if they have the same Message-ID and the same `digest`,
@@ -39,6 +39,14 @@ then makes a new index with the same maildir and addresses.
   and `read` get what they show from the files.
 - `word` splits its text at spaces alone. `src/index/words.cinch` decides what a
   word is, for messages and for queries.
+
+The program uses SQLite through
+[cinch-sqlite](https://github.com/benswift/cinch-sqlite), whose tool checks
+`src/index/statements.sql` against the tables before the program is built.
+`mise run sql` writes what it finds to `sql.json`, and the compiler gives each
+statement its types from that. Only the statements that depend on a question are
+put together at run time, in `src/query/search.cinch`, and the condition that
+they share with `src/index/lookup.cinch`.
 
 ## Updating
 

@@ -19,6 +19,9 @@ in Cinch. Read [ARCHITECTURE.md](ARCHITECTURE.md) for how it works, and
   word changes, change src/commands/help.cinch with it, and keep it short.
 - Set `TMPDIR` to a folder inside `.work`, and run builds and long tests under
   `nice`.
+- SQL goes in src/index/schema.sql and statements.sql, unless it depends on what
+  somebody asks. `mise run sql` checks it and writes sql.json, which belongs in
+  the same commit.
 - Put C in native/ only for what Cinch can't reach.
 - Commit small steps with `scope: description` subjects, only when the checks
   pass.

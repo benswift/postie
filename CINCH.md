@@ -20,15 +20,14 @@ seed. Try a small program before relying on any of this with another revision.
   its own type, with a constructor that stays private to the module that checks
   the rules. The seed has no `newtype`.
 - Name things for what they are and import modules qualified, as in
-  `import index/sqlite as sqlite`. Don't put the type's name in a function's
-  name.
+  `import index/store as store`. Don't put the type's name in a function's name.
 - List every constructor of a closed type in a `case`. The compiler then names
   the places to change when someone adds one.
 - Return a `Result` with the module's own error type from anything that changes
   something and can fail. Keep `[IO]` in thin outer functions and logic in pure
   ones.
 - Give something that must be closed exactly once a linear type (`data %1`), as
-  `Database` in src/index/sqlite.cinch does.
+  `Converter` in src/mail/charset.cinch does.
 - Use `<-?` to leave a `do` block early on `None` or `Err`. It works for
   `Option`, `Result` and either of them under `[IO]`.
 - Start a module with a comment that says what it holds, then the imports, then
@@ -109,7 +108,7 @@ seed. Try a small program before relying on any of this with another revision.
   fields. An update needs the type's name in scope too, or the "record
   constructor is not visible".
 - A record can hold a borrow if its region is a parameter with its kind, as in
-  `data Session (r: Region) = { database: Ref r Database }`. Without the kind,
+  `data Session (r: Region) = { database: Ref r Index }`. Without the kind,
   "regions do not match" where a function that takes the borrow builds the
   record. Functions can take a `Session r` without a `forall`.
 - `Ordering` has no `Eq`, and `Ord` can't be derived. `list/sort-by` is stable
@@ -134,14 +133,14 @@ seed. Try a small program before relying on any of this with another revision.
   that comes first in the file, "multiplicity mismatch: %aff vs %many".
 - `list/foldl` can't carry a linear value. Write a loop.
 - A linear value can't be borrowed inside a lambda. Pass it to a named function
-  as a `Ref`. A record can't hold borrows from different regions either, which
-  is why src/index/sqlite.cinch has `run-each`.
+  as a `Ref`. A record can't hold borrows from different regions either.
 - To drop a `Result` on purpose, use `ignore`.
 - A callback that borrows its argument, such as `a -> Ref Row -> [IO] a`, needs
-  `borrow` at the call: `combine so-far (borrow (Row compiled))`.
+  `borrow` at the call: `combine so-far (borrow row)`. A function in a `let`
+  can't be one, because its argument is taken for a plain `Row`. Use a lambda or
+  a function with a signature.
 - A value can't be consumed while something made from a borrow of it is live.
-  Copy the machine word out first, as `compiled-of` in src/index/sqlite.cinch
-  does.
+  Copy the machine word out first with `copyOut`.
 - `Bytes` is mutable. A type that depends on its contents copies them on the way
   in and out.
 
@@ -307,14 +306,13 @@ shared machine.
   arguments are passed another way.
 - `prim/sys` has different functions on Linux and macOS, so import from the C
   library instead.
-- SQLite is linked straight from its object file. Only src/index/sqlite.cinch
-  calls it.
+- SQLite is linked straight from its object file. Only cinch-sqlite calls it.
 
 ## Building
 
 - The compiler looks for modules beside its entry file.
-  `tools/module.sh check index/sqlite` and `tools/module.sh test tests/sqlite`
-  make an entry for one module, which takes a few seconds.
+  `tools/module.sh check index/store` and `tools/module.sh test tests/query` make
+  an entry for one module, which takes a few seconds.
 - `cinch check` finds type errors. Errors in foreign declarations and inline
   LLVM only show up in `cinch build`.
 - The default build isn't optimised. Release builds use `--opt-level 3` and

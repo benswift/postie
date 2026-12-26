@@ -5,6 +5,7 @@ import data/option as option
 import data/path as path
 import data/string (concat-all)
 import data/string as string
+import sqlite as sqlite
 import text/scan as scan
 
 import commands/describe as describe
@@ -12,8 +13,7 @@ import commands/session (Failure)
 import commands/session as session
 import console (print, complain)
 import files as files
-import index/sqlite
-import index/sqlite as sqlite
+import index/sql (Index)
 import index/store as store
 import index/store (Problem, Absent, Outdated, Broken)
 import index/update as update
@@ -56,7 +56,7 @@ locked path given = do
       replaced path wanted
     Err Absent -> made path wanted
     Err (Broken failed) | not (options/has "rebuild" given) && not (options/has "me" given) -> Err (Failure
-      { problem = string/concat "the index can't be read: " (sqlite/show-error failed), instead = Some "postie update --rebuild" })
+      { problem = string/concat "the index can't be read: " (sqlite/message failed), instead = Some "postie update --rebuild" })
     Err _ -> replaced path wanted
 
 -- | What an index was made with, whatever version of the program made it.
@@ -65,7 +65,7 @@ source-in path = do
   there <- files/details path
   case there of
     Ok (Some _) -> do
-      opened <- sqlite/open sqlite/ReadOnly path
+      opened <- sqlite/open-read-only path
       case opened of
         Err _ -> None
         Ok database -> do
@@ -106,7 +106,7 @@ made path wanted = do
   outcome
 
 -- | Note what a new index is made with, and fill it.
-begun: Ref Database -> Source -> [IO] Result Failure Unit
+begun: Ref Index -> Source -> [IO] Result Failure Unit
 begun database wanted = do
   _ <-? session/checked (store/set database "maildir" wanted.root)
   _ <-? session/checked (store/set database "me" wanted.mine)
@@ -127,10 +127,10 @@ replaced path wanted = do
     ignore removed) ["-wal", "-shm"]
   Ok ()
 
-filled: Ref Database -> Source -> [IO] Result Failure Unit
+filled: Ref Index -> Source -> [IO] Result Failure Unit
 filled database wanted = do
   let mine = scan/string-split-on "," wanted.mine
-  tally <-? session/checked (update/update database (update/Session { mine, root = wanted.root, most = 9223372036854775807 }) report)
+  tally <-? session/about "the index" (update/update database (update/Session { mine, root = wanted.root, most = 9223372036854775807 }) report)
   zone <- local-time/here
   _ <- each (\one -> complain (string/concat "Left out: " (visible/line one))) tally.problems
   print (concat-all [string/join (said tally) ", ", "; as of ", local-time/formatted "%Y-%m-%d %H:%M" zone tally.fetched, "\n"])

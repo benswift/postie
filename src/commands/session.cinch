@@ -5,11 +5,12 @@ import data/string (concat-all)
 import data/string as string
 import data/time/zone (Zone)
 import effect/env as env
+import sqlite as sqlite
+import sqlite (Error)
 import text/scan as scan
 
 import files as files
-import index/sqlite
-import index/sqlite as sqlite
+import index/sql (Index)
 import index/store as store
 import index/store (Absent, Outdated, Broken)
 import index/update as update
@@ -42,7 +43,7 @@ checked action = do
   map-err database-failure outcome
 
 database-failure: Error -> Failure
-database-failure failed = failure (string/concat "the index: " (sqlite/show-error failed))
+database-failure failed = failure (string/concat "the index: " (sqlite/message failed))
 
 data Session =
   { zone: Zone
@@ -79,7 +80,7 @@ few = 3000
 
 -- | Open the index and bring it up to date. The first makes one and may take minutes, so
 -- this leaves that to `postie update`.
-with-index: (Ref Database -> Session -> [IO] Result Failure Unit) -> [IO] Result Failure Unit
+with-index: (Ref Index -> Session -> [IO] Result Failure Unit) -> [IO] Result Failure Unit
 with-index act = do
   path <- index-path
   opened <- store/open-index path
@@ -92,7 +93,7 @@ with-index act = do
       sqlite/close database
       outcome
 
-opened-index: String -> Ref Database -> (Ref Database -> Session -> [IO] Result Failure Unit) -> [IO] Result Failure Unit
+opened-index: String -> Ref Index -> (Ref Index -> Session -> [IO] Result Failure Unit) -> [IO] Result Failure Unit
 opened-index path database act = do
   (root, mine, whole, stored) <-? checked (settings database)
   zone <- local-time/here
@@ -105,12 +106,12 @@ opened-index path database act = do
     case updated of
       Err why -> noted (string/concat "the index wasn't brought up to date: " why)
       Ok None -> start
-      Ok (Some (Err failed)) -> noted (string/concat "the index wasn't brought up to date: " (sqlite/show-error failed))
+      Ok (Some (Err failed)) -> noted (string/concat "the index wasn't brought up to date: " failed)
       Ok (Some (Ok tally)) -> { ..start, fetched = tally.fetched, notes = if tally.left == 0 then [] else
         [concat-all [string/from-i64 tally.left, " new messages aren't in the index yet: run postie update"]] })
   act database session
 
-settings: Ref Database -> [IO] Result Error (String, List String, Bool, I64)
+settings: Ref Index -> [IO] Result Error (String, List String, Bool, I64)
 settings database = do
   root <-? store/setting database "maildir"
   mine <-? store/setting database "me"

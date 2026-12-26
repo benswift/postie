@@ -15,13 +15,15 @@ import data/nat as nat
 import data/option as option
 import data/string as string
 import function/combinators (fst, snd, on, flip)
+import sqlite as sqlite
+import sqlite (Error, Row, Value, Integer, Text)
 import text/scan as scan
 
 import index/ident as ident
 import index/lookup as lookup
 import index/lookup (Identity, Unknown, Known, Several, Mailbox)
-import index/sqlite
-import index/sqlite as sqlite
+import index/sql as sql
+import index/sql (Index)
 import index/words as words
 import lists
 import mail/flag as flag
@@ -73,7 +75,7 @@ data Condition
 
 -- | Find the newest messages, or conversations, that a query asks for: up to so many of
 -- them, or all if that's less than zero.
-run: Ref Database -> Order -> I64 -> Search -> [IO] Result Trouble Found
+run: Ref Index -> Order -> I64 -> Search -> [IO] Result Trouble Found
 run database order limit search = do
   places <-? failing (lookup/folders database)
   let parts = case search of
@@ -93,11 +95,12 @@ run database order limit search = do
       Messages -> "SELECT coalesce(sum(hidden = 0), 0), coalesce(sum(hidden), 0), 0 FROM hit UNION ALL SELECT * FROM (SELECT whole, 0, id FROM hit WHERE hidden = 0 ORDER BY date DESC, id DESC LIMIT ?)"
       -- The conversation whose last message is the newest comes first
       Conversations -> "SELECT count(DISTINCT CASE hidden WHEN 0 THEN conversation END), count(DISTINCT conversation) - count(DISTINCT CASE hidden WHEN 0 THEN conversation END), 0 FROM hit UNION ALL SELECT * FROM (SELECT 1, 0, max(id) FROM hit WHERE hidden = 0 GROUP BY conversation ORDER BY (SELECT max(n.date) FROM message n WHERE n.conversation = hit.conversation) DESC, conversation DESC LIMIT ?)"
-  rows <-? failing (sqlite/rows database (string/concat hits listed) (values <> [Integer limit]) (\row -> do
-    one <- integer row 0
-    other <- integer row 1
-    id <- integer row 2
-    ((one, other), id)))
+  let statement = sqlite/dynamic (string/concat hits listed) (\row -> do
+        one <-? sqlite/integer row 0
+        other <-? sqlite/integer row 1
+        id <-? sqlite/integer row 2
+        Ok ((one, other), id))
+  rows <-? failing (sqlite/query database statement (values <> [Integer limit]))
   case rows of
     ((total, hidden), _) : found -> Ok (Found { total, hidden, rows = map (\((whole, _), id) -> Hit { message = id, whole = whole == 1 }) found })
     [] -> Ok (Found { total = 0, hidden = 0, rows = [] })
@@ -110,18 +113,23 @@ is-dated part = case part of
 
 -- | Whether the dates in a query leave few messages. It's quicker then to look up the people
 -- and places of each than to list all messages that have those.
-leaves-few: Ref Database -> (dates: List Condition) -> [IO] Result Error Bool
+leaves-few: Ref Index -> (dates: List Condition) -> [IO] Result Error Bool
 leaves-few database dates = if list/is-empty dates then Ok False else do
   let (sql, values) = where-clause (together dates)
-  few <-? sqlite/first-row database (string/concat "SELECT " (are-few (string/concat "message m WHERE " sql))) values (\row -> integer row 0)
-  Ok (few == Some 1)
+  is-true database (string/concat "SELECT " (are-few (string/concat "message m WHERE " sql))) values
+
+-- | Whether the first column of the only row is true.
+is-true: Ref Index -> String -> List Value -> [IO] Result Error Bool
+is-true database sql values = do
+  found <-? sqlite/query-one database (sqlite/dynamic sql (\row -> sqlite/integer row 0)) values
+  Ok (found == 1)
 
 are-few: String -> String
 are-few rows = string/concat-all ["((SELECT count(*) FROM (SELECT 1 FROM ", rows, " LIMIT 20000)) < 20000)"]
 
 -- | Conditions with the quickest way to check places. That's a list of all messages in them,
 -- unless it would be long and the rest of the query leaves few to look up one by one.
-placing: Ref Database -> List Condition -> [IO] Result Error (List Condition)
+placing: Ref Index -> List Condition -> [IO] Result Error (List Condition)
 placing database conditions =
   let (places, rest) = list/partition is-place conditions
   in if list/is-empty places || list/is-empty rest then Ok conditions else do
@@ -129,8 +137,8 @@ placing database conditions =
       (sql, values) = where-clause (together rest)
       inside = string/concat-all ["place WHERE folder IN (", numbers (list/concat-map folders-of places), ")"]
       statement = string/concat-all ["SELECT NOT ", are-few inside, " AND ", are-few (string/concat "message m WHERE " sql)]
-    quicker <-? sqlite/first-row database statement values (\row -> integer row 0)
-    Ok (if quicker == Some 1 then rest <> map looked-up places else conditions)
+    quicker <-? is-true database statement values
+    Ok (if quicker then rest <> map looked-up places else conditions)
 
 is-place: Condition -> Bool
 is-place condition = not (list/is-empty (folders-of condition))
@@ -151,11 +159,11 @@ has-copy: List I64 -> String
 has-copy folders = string/concat-all ["EXISTS (SELECT 1 FROM place c WHERE c.message = m.id AND c.folder IN (", numbers folders, "))"]
 
 -- | Full-text expressions by how many messages match them, the fewest first.
-rarest-first: Ref Database -> List String -> [IO] Result Error (List String)
+rarest-first: Ref Index -> List String -> [IO] Result Error (List String)
 rarest-first database expressions = if list/length-nat expressions < 2 then Ok expressions else do
   counted <-? each-ok (\one -> do
-    found <-? sqlite/first-row database "SELECT count(*) FROM (SELECT 1 FROM word WHERE word MATCH ? LIMIT 50000)" [Text one] (\row -> integer row 0)
-    Ok (option/from 0 found, one)) expressions
+    found <-? sqlite/query-one database sql/count-matches one
+    Ok (found, one)) expressions
   Ok (map snd (list/sort-by (on order fst) counted))
 
 -- | The start of a statement: a table `hit` of the messages that meet some conditions. `said`
@@ -215,7 +223,7 @@ bits flags = string/from-i64 (flag/to-bits (flag/from-list flags))
 
 -- | How many messages each part of a query matches by itself. A query that isn't made of
 -- several parts has none.
-alone: Ref Database -> Search -> [IO] Result Trouble (List (String, I64))
+alone: Ref Index -> Search -> [IO] Result Trouble (List (String, I64))
 alone database search = case search of
   All parts | list/length-nat parts > 1 -> each-ok (\part -> do
     found <-? run database Messages 0 part
@@ -223,7 +231,7 @@ alone database search = case search of
   _ -> Ok []
 
 -- | The places that a query names, if no folder is in all of them.
-apart: Ref Database -> Search -> [IO] Result Trouble (List String)
+apart: Ref Index -> Search -> [IO] Result Trouble (List String)
 apart database search = case search of
   All parts -> do
     places <-? failing (lookup/folders database)
@@ -274,7 +282,7 @@ in-folders folders = string/concat-all ["IN (SELECT message FROM place WHERE fol
 
 -- | What a part of a query comes to. If there are `few` messages to check, it looks up the
 -- people of each. Otherwise it lists all messages that those people are in.
-resolved: Ref Database -> List Mailbox -> (few: Bool) -> Search -> [IO] Result Trouble Condition
+resolved: Ref Index -> List Mailbox -> (few: Bool) -> Search -> [IO] Result Trouble Condition
 resolved database places few search = case search of
   All parts -> do
     found <-? resolved-all database places few parts
@@ -294,7 +302,7 @@ resolved database places few search = case search of
       Where sql values -> Where (string/concat-all ["NOT (", sql, ")"]) values)
   Has term -> of-term database places few term
 
-resolved-all: Ref Database -> List Mailbox -> (few: Bool) -> List Search -> [IO] Result Trouble (List Condition)
+resolved-all: Ref Index -> List Mailbox -> (few: Bool) -> List Search -> [IO] Result Trouble (List Condition)
 resolved-all database places few parts = case parts of
   [] -> Ok []
   one : rest -> do
@@ -391,7 +399,7 @@ joined: String -> List (String, List Value) -> (String, List Value)
 joined operator parts =
   (string/join (map (\(sql, _) -> string/concat-all ["(", sql, ")"]) parts) operator, list/concat-map snd parts)
 
-of-term: Ref Database -> List Mailbox -> (few: Bool) -> Term -> [IO] Result Trouble Condition
+of-term: Ref Index -> List Mailbox -> (few: Bool) -> Term -> [IO] Result Trouble Condition
 of-term database places few term = case term of
   Words column text more ->
     let found = expression column text more
@@ -421,7 +429,7 @@ of-term database places few term = case term of
 
 -- | A condition on the messages that an ID stands for, made from a list of their rows, or
 -- else the one for an ID of no message.
-identified: Ref Database -> String -> Condition -> (String -> String) -> [IO] Result Trouble Condition
+identified: Ref Index -> String -> Condition -> (String -> String) -> [IO] Result Trouble Condition
 identified database name other condition = do
   found <-? failing (lookup/identify database name)
   case found of
@@ -510,7 +518,7 @@ data Contact =
 -- | How many addresses have a text in them or in a name that goes with them, and the first
 -- few. Those that the owner wrote to come first, the latest before the others. Each has the
 -- name that most messages give it, or none if that only repeats an address.
-people: Ref Database -> (limit: I64) -> String -> [IO] Result Error (I64, List Contact)
+people: Ref Index -> (limit: I64) -> String -> [IO] Result Error (I64, List Contact)
 people database limit wanted = do
   let
     (sql, values) = who-is (Named wanted)
@@ -521,18 +529,22 @@ people database limit wanted = do
       , ", row_number() OVER (PARTITION BY q.address ORDER BY q.name = '' OR ", repeats, ", count(*) DESC, q.id) AS place"
       , " FROM person q CROSS JOIN party y ON y.person = q.id CROSS JOIN message m ON m.id = y.message WHERE m.flags & ", bits [Hidden], " = 0"
       , if sql == "" then "" else string/concat " AND " sql, " GROUP BY q.id) WHERE place = 1 ORDER BY written DESC, last DESC, address LIMIT ?" ]
-  found <-? sqlite/rows database statement (values <> [Integer limit]) (\row -> do
-    address <- text row 0
-    name <- text row 1
-    mine <- integer row 2
-    written <- optional integer row 3
-    last <- integer row 4
-    total <- integer row 5
-    (total, Contact { person = lookup/Person { address, name, mine = mine == 1 }, written, last }))
+  found <-? sqlite/query database (sqlite/dynamic statement contact) (values <> [Integer limit])
   Ok (option/maybe 0 fst (list/head found), map snd found)
 
+-- | A row of that: how many there are, and one of them.
+contact: Ref Row -> [IO] Result Error (I64, Contact)
+contact row = do
+  address <-? sqlite/text row 0
+  name <-? sqlite/text row 1
+  mine <-? sqlite/integer row 2
+  written <-? sqlite/nullable sqlite/integer row 3
+  last <-? sqlite/integer row 4
+  total <-? sqlite/integer row 5
+  Ok (total, Contact { person = lookup/Person { address, name, mine = mine == 1 }, written, last })
+
 -- | The names in a query that nobody has, each with those that are most like it.
-nearest: Ref Database -> Search -> [IO] Result Error (List (String, List String))
+nearest: Ref Index -> Search -> [IO] Result Error (List (String, List String))
 nearest database search = do
   found <-? each-ok (like database) (unique (names search))
   Ok (option/cat-options found)
@@ -546,27 +558,28 @@ names search = case search of
     Person _ (Named name) -> [name]
     _ -> []
 
-like: Ref Database -> String -> [IO] Result Error (Option (String, List String))
+like: Ref Index -> String -> [IO] Result Error (Option (String, List String))
 like database name = do
   let (sql, values) = who-is (Named name)
-  known <-? sqlite/first-row database (string/concat-all ["SELECT 1 FROM person q WHERE ", sql, " LIMIT 1"]) values (\row -> integer row 0)
+  known <-? sqlite/query-opt database (sqlite/dynamic (string/concat-all ["SELECT 1 FROM person q WHERE ", sql, " LIMIT 1"]) (\row -> sqlite/integer row 0)) values
   let
     wanted = words/words name
     parts = unique (list/concat-map three-letters wanted)
   if option/is-some known then Ok None else if list/is-empty parts then Ok (Some (name, [])) else do
-    some <-? sqlite/rows database (string/concat-all ["SELECT q.id, q.name, q.address FROM person q WHERE ", string/join (map (\_ -> "instr(q.words, ?)") parts) " OR "]) (map Text parts) (\row -> do
-      id <- integer row 0
-      written <- text row 1
-      address <- text row 2
-      let far = list/foldl (\total word -> total + least-distance word (words/words (string/concat-all [written, " ", address]))) 0 wanted
-      (far, (id, if written == "" then address else string/concat-all [written, " <", address, ">"])))
+    let similar = sqlite/dynamic (string/concat-all ["SELECT q.id, q.name, q.address FROM person q WHERE ", string/join (map (\_ -> "instr(q.words, ?)") parts) " OR "]) (\row -> do
+          id <-? sqlite/integer row 0
+          written <-? sqlite/text row 1
+          address <-? sqlite/text row 2
+          let far = list/foldl (\total word -> total + least-distance word (words/words (string/concat-all [written, " ", address]))) 0 wanted
+          Ok (far, (id, if written == "" then address else string/concat-all [written, " <", address, ">"])))
+    some <-? sqlite/query database similar (map Text parts)
     let
       close = list/filter (\(far, _) -> far <= list/length-nat wanted * 2) some
       best = list/foldl (\least (far, _) -> if far < least then far else least) 1000 close
       ties = list/take 200 (list/filter (\(far, _) -> far == best) close)
     counted <-? each-ok (\(_, (id, shown)) -> do
-      total <-? sqlite/first-row database "SELECT count(*) FROM party WHERE person = ?" [Integer id] (\row -> integer row 0)
-      Ok (option/from 0 total, shown)) ties
+      total <-? sqlite/query-one database sql/count-messages-of id
+      Ok (total, shown)) ties
     Ok (Some (name, list/take 5 (map snd (list/sort-by (flip (on order fst)) (list/filter (\(total, _) -> total > 0) counted)))))
 
 least-distance: String -> List String -> Nat

@@ -27,7 +27,7 @@ import mail/message as message
 import mail/message (Message)
 import mail/quote as quote
 
-export Entry (..), read, texts
+export Entry (..), read, Texts (..), texts
 
 data Entry =
   { hash: I64
@@ -111,16 +111,18 @@ digest entry =
     text = list/concat-map (\one -> 0 : list/concat-map (\each -> map (\piece -> piece.hash) each.pieces) one) parts
   in ident/hash (cursor/joined [string/to-bytes headers, among/packed text])
 
--- | The words of each column of the full-text table, given those of the quotes that it
--- should have.
-texts: Entry -> Bytes -> List Bytes
-texts entry rest =
-  [ words-of [entry.subject]
-  , words-of (list/concat-map (\one -> [option/from "" one.name, one.email]) (entry.from <> entry.to <> entry.cc <> entry.bcc))
-  , piece/joined entry.content.written
+-- | The words of a message, for each column of the full-text table.
+data Texts = { subject: Bytes, people: Bytes, text: Bytes, rest: Bytes, files: Bytes }
+
+-- | Those words, given the ones of the quotes that it should have.
+texts: Entry -> Bytes -> Texts
+texts entry rest = Texts
+  { subject = words-of [entry.subject]
+  , people = words-of (list/concat-map (\one -> [option/from "" one.name, one.email]) (entry.from <> entry.to <> entry.cc <> entry.bcc))
+  , text = piece/joined entry.content.written
   , rest
-  , words-of entry.files
-  ]
+  , files = words-of entry.files
+  }
 
 words-of: List String -> Bytes
 words-of parts = words/listed (string/join parts "\n")

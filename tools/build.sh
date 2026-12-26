@@ -26,7 +26,7 @@ output=${2:-.work/$program}
 root=.work/build/$(printf '%s' "$level.$output" | tr '/' '-')
 rm -rf "$root"
 mkdir -p "$root"
-for entry in src/*; do
+for entry in src/* .work/cinch-sqlite/src/*; do
     ln -s "../../../$entry" "$root/"
 done
 # shellcheck disable=SC2046

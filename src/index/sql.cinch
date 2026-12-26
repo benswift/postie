@@ -1,0 +1,17 @@
+-- The tables of the index, in schema.sql, and its statements, in statements.sql.
+--
+-- `mise run sql` checks both files with SQLite and writes sql.json. From that the compiler
+-- makes `schema`, the text of the first, and a value for each statement of the second: for
+-- `add-place`, one that takes an `AddPlaceParams`.
+import sqlite (Conn, ReadWrite)
+import sqlite/reflect
+
+snapshot sql = "sql.json"
+
+-- | An open index.
+type Index = Conn ReadWrite
+
+-- | Raise this when the tables, or what `index/entry` makes of a message, change. An index
+-- with another version has to be built again.
+version: I64
+version = 4

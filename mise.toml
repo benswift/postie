@@ -12,15 +12,21 @@ _.path = [
 ]
 
 [tasks.setup]
-description = "Fetch and build the compiler and SQLite"
+description = "Fetch and build the compiler, SQLite and cinch-sqlite"
 run = "sh tools/setup.sh"
+
+[tasks.sql]
+description = "Check the SQL of the index, and write what the compiler has to know of it"
+run = "sh tools/sql.sh"
 
 [tasks.check]
 description = "Type-check every module"
+depends = ["sql"]
 run = "sh tools/module.sh check $(find src -name '*.cinch' | sed 's|^src/||; s|\\.cinch$||' | grep -vE '^build/|^postie$')"
 
 [tasks.build]
 description = "Build the optimised program as .work/postie"
+depends = ["sql"]
 run = "sh tools/build.sh postie"
 
 [tasks.install]
@@ -29,6 +35,7 @@ run = [{ task = "build" }, "mkdir -p ~/.local/bin && install .work/postie ~/.loc
 
 [tasks.test]
 description = "Test the modules, and then the program on made-up mail"
+depends = ["sql"]
 run = [
   "sh tools/module.sh test $(ls src/tests | sed -n 's/\\.cinch$//p' | grep -vE '^(runner|folder)$' | sed 's|^|tests/|')",
   "sh tools/build.sh --quick postie .work/postie-test",
@@ -41,9 +48,10 @@ env = { CINCH_RC_DEBUG = "1" }
 run = [{ task = "test" }]
 
 [tasks.lint]
-description = "Check the shell scripts, the Python code and the imports of the Cinch code"
+description = "Check the shell scripts, the Python code, the SQL and the imports of the Cinch code"
 run = [
   "shellcheck tools/*.sh",
+  "sh tools/sql.sh --check",
   "cd tests && uv run ruff check --config pyproject.toml . ../tools && uv run ruff format --config pyproject.toml --check . ../tools && uv run ty check .",
   "uv run tools/imports.py",
 ]

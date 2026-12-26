@@ -18,7 +18,7 @@ import files as files
 import index/lookup as lookup
 import index/lookup (Summary)
 import index/scan as folders
-import index/sqlite
+import index/sql (Index)
 import lists
 import mail/body as body
 import mail/mime as mime
@@ -49,7 +49,7 @@ run given = case given.words of
     Ok ())
 
 -- | The one message that an ID stands for, or the newest of those with its Message-ID.
-the-message: Ref Database -> Session -> String -> [IO] Result Failure Summary
+the-message: Ref Index -> Session -> String -> [IO] Result Failure Summary
 the-message database here id = do
   picked <-? read/chosen database here [id]
   found <-? (case picked of

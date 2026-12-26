@@ -70,8 +70,9 @@ mise run install
 ```
 
 That puts `postie` in `~/.local/bin`. It needs no other files. `mise run setup`
-fetches and builds the Cinch compiler and SQLite under `.work`, which takes
-about 1.5 GB. It doesn't need root.
+fetches and builds the Cinch compiler, SQLite and
+[cinch-sqlite](https://github.com/benswift/cinch-sqlite) under `.work`, which
+takes about 1.5 GB. It doesn't need root.
 
 [ARCHITECTURE.md](ARCHITECTURE.md) explains how it works, and
 [CINCH.md](CINCH.md) has notes on the language and its compiler.

@@ -1,12 +1,12 @@
 #!/bin/sh
 # Check or test some modules on their own, without building a whole program:
 #
-#   tools/module.sh check index/sqlite mail/flag
+#   tools/module.sh check index/store mail/flag
 #   tools/module.sh test tests/flag
 #
 # The compiler looks for modules beside its entry file, so this gives it an entry
-# file among links to everything in src. A test module exports `cases`. What it built
-# stays in .work/module only if something fails.
+# file among links to everything in src and to cinch-sqlite's modules. A test module
+# exports `cases`. What it built stays in .work/module only if something fails.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -15,7 +15,7 @@ shift
 root=.work/module/$action.$(printf '%s ' "$@" | cksum | cut -d ' ' -f 1)
 rm -rf "$root"
 mkdir -p "$root"
-for entry in src/*; do
+for entry in src/* .work/cinch-sqlite/src/*; do
     ln -s "../../../$entry" "$root/"
 done
 

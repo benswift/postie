@@ -6,13 +6,14 @@ import data/option as option
 import data/string (concat-all)
 import data/string as string
 import data/time/zone as zone
+import sqlite (Error)
 
 import commands/describe as describe
 import commands/session (Session)
 import commands/text as text
 import index/lookup as lookup
 import index/lookup (Summary)
-import index/sqlite
+import index/sql (Index)
 import lists
 import local-time as local-time
 import mail/calendar as calendar
@@ -35,7 +36,7 @@ first-meeting calendars = case calendars of
 data Response = { about: When, guest: Guest }
 
 -- | The answers in a conversation, oldest first.
-responses: Ref Database -> Session -> List (I64, Flags) -> [IO] Result Error (List Response)
+responses: Ref Index -> Session -> List (I64, Flags) -> [IO] Result Error (List Response)
 responses database here members = do
   found <-? each-ok (\(row, _) -> do
     known <-? lookup/summary database row

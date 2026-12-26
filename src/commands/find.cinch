@@ -16,7 +16,7 @@ import commands/text as text
 import console (print)
 import index/lookup as lookup
 import index/lookup (Summary)
-import index/sqlite
+import index/sql (Index)
 import lists
 import local-time as local-time
 import options as options
@@ -73,13 +73,13 @@ trouble action = do
 -- Rows
 
 -- | One result: a line with what there is to say `about` it, or JSON with more fields.
-row: Ref Database -> Session -> (as-json: Bool) -> Summary -> (about: String) -> List (String, Json) -> [IO] Result Failure String
+row: Ref Index -> Session -> (as-json: Bool) -> Summary -> (about: String) -> List (String, Json) -> [IO] Result Failure String
 row database here as-json one about fields =
   if as-json then Ok (describe/json-line (describe/message-fields here one <> fields)) else do
     id <-? session/checked (lookup/short-id database one.hash)
     Ok (string/concat (describe/one-line here id about one) "\n")
 
-message: Ref Database -> Session -> (as-json: Bool) -> List Bytes -> Hit -> [IO] Result Failure String
+message: Ref Index -> Session -> (as-json: Bool) -> List Bytes -> Hit -> [IO] Result Failure String
 message database here as-json wanted hit = do
   found <-? session/checked (lookup/summary database hit.message)
   case found of
@@ -109,7 +109,7 @@ said-before: Hit -> String
 said-before hit = if hit.whole then "" else "words in an earlier message"
 
 -- | A conversation by the last message that somebody wrote in it, given one that matches.
-conversation: Ref Database -> Session -> (as-json: Bool) -> Hit -> [IO] Result Failure String
+conversation: Ref Index -> Session -> (as-json: Bool) -> Hit -> [IO] Result Failure String
 conversation database here as-json hit = do
   number <-? session/checked (lookup/conversation-of database hit.message)
   members <-? session/checked (lookup/conversation-members database (option/from 0 number))
@@ -133,7 +133,7 @@ phrases query = case query of
 -- The end
 
 -- | What a reader has to know besides the rows.
-ending: Ref Database -> Session -> (as-json: Bool) -> (threads: Bool) -> Question -> Found -> [IO] Result Failure String
+ending: Ref Index -> Session -> (as-json: Bool) -> (threads: Bool) -> Question -> Found -> [IO] Result Failure String
 ending database here as-json threads question found =
   if as-json then Ok (totals here question found) else do
     why <-? (if found.total == 0 then explained database here question else Ok [])
@@ -160,7 +160,7 @@ more shown = concat-all [" (-n ", string/from-i64 (if shown < 50 then 50 else wr
 
 -- | Why nothing was found: how many messages each part of a query matches by itself, and
 -- the names that are most like one that nobody has.
-explained: Ref Database -> Session -> Question -> [IO] Result Failure (List String)
+explained: Ref Index -> Session -> Question -> [IO] Result Failure (List String)
 explained database here question = do
   parts <-? trouble (search/alone database question.search)
   near <-? session/checked (search/nearest database question.search)
