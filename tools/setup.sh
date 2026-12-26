@@ -38,24 +38,34 @@ if [ "$(cat .work/sqlite-stamp 2>/dev/null || true)" != "$built" ]; then
 fi
 
 revision=$(cat tools/cinch-revision)
-checkout .work/cinch https://github.com/iand675/cinch.git "$revision"
-
 seed=.work/cinch/seed
 stamp=$seed/target/release/postie-stamp
 runtime=$seed/runtime/target/release/libcinchruntime.a
 wanted="$revision $(rustc --version)"
-if [ "$(cat "$stamp" 2>/dev/null || true)" = "$wanted" ]; then
-    # The compiler rebuilds its runtime when a source file is newer, and a
-    # restored cache is older than a fresh checkout.
-    if [ -f "$runtime" ]; then
-        touch "$runtime"
-    fi
+
+# A machine can keep one compiler of each revision for all its projects.
+shared=$HOME/.cache/cinch-toolchains/$(cut -c1-12 tools/cinch-revision)
+if [ -e "$shared/build/ready" ]; then
+    # `ln` would put the link inside a folder that's there.
+    [ -L .work/cinch ] || rm -rf .work/cinch
+    ln -sfn "$shared" .work/cinch
 else
-    # The seed's own Cargo configuration allows one job. CARGO_BUILD_JOBS limits
-    # the build on a shared machine.
-    cargo build --release --locked -j "${CARGO_BUILD_JOBS:-$(getconf _NPROCESSORS_ONLN)}" \
-        --manifest-path "$seed/Cargo.toml" --bin cinch
-    printf '%s\n' "$wanted" >"$stamp"
+    # Never build through the link, in the folder that others use.
+    [ ! -L .work/cinch ] || rm .work/cinch
+    checkout .work/cinch https://github.com/iand675/cinch.git "$revision"
+    if [ "$(cat "$stamp" 2>/dev/null || true)" = "$wanted" ]; then
+        # The compiler rebuilds its runtime when a source file is newer, and a
+        # restored cache is older than a fresh checkout.
+        if [ -f "$runtime" ]; then
+            touch "$runtime"
+        fi
+    else
+        # The seed's own Cargo configuration allows one job. CARGO_BUILD_JOBS limits
+        # the build on a shared machine.
+        cargo build --release --locked -j "${CARGO_BUILD_JOBS:-$(getconf _NPROCESSORS_ONLN)}" \
+            --manifest-path "$seed/Cargo.toml" --bin cinch
+        printf '%s\n' "$wanted" >"$stamp"
+    fi
 fi
 
 # The library, and its tool that checks the SQL
