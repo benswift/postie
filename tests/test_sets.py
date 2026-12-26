@@ -76,6 +76,12 @@ def written(query) -> str:
             return "(" + " OR ".join(map(written, query[1])) + ")"
 
 
+def both_ways(query) -> list:
+    """The query, and the same with a date that every message has. If the dates leave few
+    messages, a search looks up the people and places of each."""
+    return [query, ("all", [query, ("part", "after:1900-01-01")])]
+
+
 def expected(world: World, query) -> frozenset[str]:
     """What the parts of a query say of the messages that match, each taken by itself."""
     match query:
@@ -200,12 +206,13 @@ def completing(world: World, query) -> list[set[str]]:
 
 @given(queries)
 def test_operators(everything: World, query) -> None:
-    rows = found(everything, written(query))
-    whole = expected(everything, query) & found(everything, "")
-    assert whole <= rows
-    rest = rows - whole
-    some = completing(everything, query)
-    assert len(rest) == len(some) and all(len(rest & one) == 1 for one in some)
+    for one in both_ways(query):
+        rows = found(everything, written(one))
+        whole = expected(everything, one) & found(everything, "")
+        assert whole <= rows
+        rest = rows - whole
+        some = completing(everything, one)
+        assert len(rest) == len(some) and all(len(rest & first) == 1 for first in some)
 
 
 @given(queries)
@@ -250,4 +257,5 @@ def scattered(tmp_path_factory: pytest.TempPathFactory) -> World:
 @settings(max_examples=300)
 @given(places)
 def test_places(scattered: World, query) -> None:
-    assert found(scattered, written(query)) == expected(scattered, query)
+    for one in both_ways(query):
+        assert found(scattered, written(one)) == expected(scattered, one)

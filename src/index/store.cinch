@@ -404,19 +404,17 @@ drop-or-refresh database id = do
       _ <-? refresh database id
       Ok None
     else do
-      found <-? sqlite/first-row database "SELECT m.conversation, d.names, d.people FROM message m JOIN detail d ON d.message = m.id WHERE m.id = ?" [Integer id] (\row -> do
+      found <-? sqlite/first-row database "SELECT m.conversation, d.names FROM message m JOIN detail d ON d.message = m.id WHERE m.id = ?" [Integer id] (\row -> do
         conversation <- integer row 0
         names <- blob row 1
-        people <- text row 2
-        (conversation, (ident/unpacked names, roles people)))
+        (conversation, ident/unpacked names))
       case found of
         None -> Ok None
-        Some (conversation, (names, people)) -> do
+        Some (conversation, names) -> do
           _ <-? sqlite/run-each database "DELETE FROM name WHERE hash = ?" (map (\one -> [Integer one]) names)
-          _ <-? sqlite/run-each database "DELETE FROM party WHERE person = ? AND role = ? AND message = ?" (parties id people 1)
           _ <-? each-ok (\statement -> sqlite/run database statement [Integer id])
-            [ "DELETE FROM answer WHERE message = ?", "DELETE FROM word WHERE rowid = ?"
-            , "DELETE FROM detail WHERE message = ?", "DELETE FROM message WHERE id = ?" ]
+            [ "DELETE FROM party WHERE message = ?", "DELETE FROM answer WHERE message = ?"
+            , "DELETE FROM word WHERE rowid = ?", "DELETE FROM detail WHERE message = ?", "DELETE FROM message WHERE id = ?" ]
           Ok (Some conversation)
 
 -- | The numbers of people in each role, as `detail` has them. Roles at the end that nobody

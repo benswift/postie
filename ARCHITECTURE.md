@@ -115,7 +115,9 @@ affected are read again.
 - `src/query/parse.cinch` makes a `Search` (`src/query/tree.cinch`) of them, or
   says what's wrong. `OR` binds tighter than a space.
 - `src/query/search.cinch` turns that into SQL. Parts that only ask for words
-  become one full-text expression, and the others conditions on `message`.
+  become one full-text expression, and the others conditions on `message`. It
+  checks people and places with a list of all their messages. If the dates in a
+  query leave few messages, it looks up the people and places of each instead.
 
 Quotes aren't indexed twice, so an answer lacks the words of the message that it
 quotes. The words of a query can therefore be in earlier messages of a

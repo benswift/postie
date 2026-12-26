@@ -75,10 +75,13 @@ data Condition
 run: Ref Database -> Order -> I64 -> Search -> [IO] Result Trouble Found
 run database order limit search = do
   places <-? failing (lookup/folders database)
-  every <-? resolved-all database places (case search of
-    All parts -> parts
-    _ -> [search])
-  conditions <-? failing (placing database (of-one-copy every))
+  let parts = case search of
+        All several -> several
+        _ -> [search]
+  dates <-? resolved-all database places False (list/filter is-dated parts)
+  few <-? failing (leaves-few database dates)
+  every <-? resolved-all database places few parts
+  conditions <-? (if few then Ok (map looked-up (of-one-copy every)) else failing (placing database (of-one-copy every)))
   said <-? failing (rarest-first database (list/filter-map (\one -> case one of
     Saying expression -> Some expression
     _ -> None) conditions))
@@ -98,6 +101,23 @@ run database order limit search = do
     ((total, hidden), _) : found -> Ok (Found { total, hidden, rows = map (\((whole, _), id) -> Hit { message = id, whole = whole == 1 }) found })
     [] -> Ok (Found { total = 0, hidden = 0, rows = [] })
 
+is-dated: Search -> Bool
+is-dated part = case part of
+  Has (Since _ _) -> True
+  Has (Until _ _) -> True
+  _ -> False
+
+-- | Whether the dates in a query leave few messages. It's quicker then to look up the people
+-- and places of each than to list all messages that have those.
+leaves-few: Ref Database -> (dates: List Condition) -> [IO] Result Error Bool
+leaves-few database dates = if list/is-empty dates then Ok False else do
+  let (sql, values) = where-clause (together dates)
+  few <-? sqlite/first-row database (string/concat "SELECT " (are-few (string/concat "message m WHERE " sql))) values (\row -> integer row 0)
+  Ok (few == Some 1)
+
+are-few: String -> String
+are-few rows = string/concat-all ["((SELECT count(*) FROM (SELECT 1 FROM ", rows, " LIMIT 20000)) < 20000)"]
+
 -- | Conditions with the quickest way to check places. That's a list of all messages in them,
 -- unless it would be long and the rest of the query leaves few to look up one by one.
 placing: Ref Database -> List Condition -> [IO] Result Error (List Condition)
@@ -106,9 +126,8 @@ placing database conditions =
   in if list/is-empty places || list/is-empty rest then Ok conditions else do
     let
       (sql, values) = where-clause (together rest)
-      statement = string/concat-all
-        [ "SELECT (SELECT count(*) FROM (SELECT 1 FROM place WHERE folder IN (", numbers (list/concat-map folders-of places)
-        , ") LIMIT 20000)) = 20000 AND (SELECT count(*) FROM (SELECT 1 FROM message m WHERE ", sql, " LIMIT 20000)) < 20000" ]
+      inside = string/concat-all ["place WHERE folder IN (", numbers (list/concat-map folders-of places), ")"]
+      statement = string/concat-all ["SELECT NOT ", are-few inside, " AND ", are-few (string/concat "message m WHERE " sql)]
     quicker <-? sqlite/first-row database statement values (\row -> integer row 0)
     Ok (if quicker == Some 1 then rest <> map looked-up places else conditions)
 
@@ -207,7 +226,7 @@ apart: Ref Database -> Search -> [IO] Result Trouble (List String)
 apart database search = case search of
   All parts -> do
     places <-? failing (lookup/folders database)
-    conditions <-? resolved-all database places parts
+    conditions <-? resolved-all database places False parts
     let
       named = list/filter-map (\(part, condition) -> case condition of
         Placed folders -> Some (tree/written part, folders)
@@ -252,16 +271,18 @@ matching = "IN (SELECT rowid FROM word WHERE word MATCH ?)"
 in-folders: List I64 -> String
 in-folders folders = string/concat-all ["IN (SELECT message FROM place WHERE folder IN (", numbers folders, "))"]
 
-resolved: Ref Database -> List Mailbox -> Search -> [IO] Result Trouble Condition
-resolved database places search = case search of
+-- | What a part of a query comes to. If there are `few` messages to check, it looks up the
+-- people of each. Otherwise it lists all messages that those people are in.
+resolved: Ref Database -> List Mailbox -> (few: Bool) -> Search -> [IO] Result Trouble Condition
+resolved database places few search = case search of
   All parts -> do
-    found <-? resolved-all database places parts
+    found <-? resolved-all database places few parts
     Ok (together found)
   Any parts -> do
-    found <-? resolved-all database places parts
+    found <-? resolved-all database places few parts
     Ok (either-of found)
   Not inner -> do
-    found <-? resolved database places inner
+    found <-? resolved database places few inner
     Ok (case found of
       Saying expression -> Avoiding expression
       Avoiding expression -> Saying expression
@@ -270,14 +291,14 @@ resolved database places search = case search of
       Placed folders -> Unplaced folders
       Unplaced folders -> Placed folders
       Where sql values -> Where (string/concat-all ["NOT (", sql, ")"]) values)
-  Has term -> of-term database places term
+  Has term -> of-term database places few term
 
-resolved-all: Ref Database -> List Mailbox -> List Search -> [IO] Result Trouble (List Condition)
-resolved-all database places parts = case parts of
+resolved-all: Ref Database -> List Mailbox -> (few: Bool) -> List Search -> [IO] Result Trouble (List Condition)
+resolved-all database places few parts = case parts of
   [] -> Ok []
   one : rest -> do
-    here <-? resolved database places one
-    others <-? resolved-all database places rest
+    here <-? resolved database places few one
+    others <-? resolved-all database places few rest
     Ok (here : others)
 
 -- | What the places in a query come to. They're about one copy, so `account:work in:inbox`
@@ -369,8 +390,8 @@ joined: String -> List (String, List Value) -> (String, List Value)
 joined operator parts =
   (string/join (map (\(sql, _) -> string/concat-all ["(", sql, ")"]) parts) operator, list/concat-map snd parts)
 
-of-term: Ref Database -> List Mailbox -> Term -> [IO] Result Trouble Condition
-of-term database places term = case term of
+of-term: Ref Database -> List Mailbox -> (few: Bool) -> Term -> [IO] Result Trouble Condition
+of-term database places few term = case term of
   Words column text more ->
     let found = expression column text more
     in Ok (case column of
@@ -378,8 +399,11 @@ of-term database places term = case term of
       _ -> Matching found)
   Person From Me -> Ok (Where (string/concat-all ["m.flags & ", bits [Mine]]) [])
   Person header who ->
-    let (sql, values) = who-is who
-    in Ok (Where (string/concat-all ["m.id IN (SELECT y.message FROM person q CROSS JOIN party y ON y.person = q.id WHERE ", sql, " AND y.role IN (", roles header, "))"]) values)
+    let
+      (sql, values) = who-is who
+      people = if few then "EXISTS (SELECT 1 FROM party y CROSS JOIN person q ON q.id = y.person WHERE y.message = m.id AND "
+        else "m.id IN (SELECT y.message FROM person q CROSS JOIN party y ON y.person = q.id WHERE "
+    in Ok (Where (string/concat-all [people, sql, " AND y.role IN (", roles header, "))"]) values)
   Attachment -> Ok (Where (string/concat-all ["m.flags & ", bits [Attached]]) [])
   Is quality -> Ok (Where (quality-sql quality) [])
   In place -> case place of

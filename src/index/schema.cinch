@@ -6,7 +6,7 @@ export version, create
 -- | Raise this when the tables, or what `index/entry` makes of a message, change. An index
 -- with another version has to be built again.
 version: I64
-version = 3
+version = 4
 
 -- | The statements that make an empty index.
 create: String
@@ -74,6 +74,7 @@ create = concat-all
       message INTEGER NOT NULL,
       PRIMARY KEY (person, role, message)
     ) STRICT, WITHOUT ROWID;
+    CREATE INDEX party_message ON party (message);
 
     -- What links the messages of a conversation: hashes of Message-IDs and Thread-Indexes
     CREATE TABLE name (hash INTEGER PRIMARY KEY, conversation INTEGER NOT NULL) STRICT;
