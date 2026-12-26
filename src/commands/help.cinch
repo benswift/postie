@@ -14,6 +14,7 @@ postie finds and reads mail in a local copy. It can't send, move or change any.
   postie read from:alice subject:lunch       up to ten messages that match
   postie save 7kq2m4 plan.pdf --to ~/tmp     attachments, all of them without a name
   postie path 7kq2m4                         the file of a message
+  postie people alice                        names and addresses with this in them
 
 What to search for, as in Gmail:
   words                 all of them, in the subject, the text, attachments' names and
@@ -43,10 +44,11 @@ answer to a message that has them.
 find    -n N (how many), --all, --threads (a line for each conversation), --json
 read    --thread, --quotes (with what's quoted), --headers, --json
 save    --to DIR (or the current folder). It never replaces a file
-update  takes in new mail. find, read, save and path do so by themselves
+people  -n N, --all, --json. Those you wrote to last come first
+update  takes in new mail. The other commands do so by themselves
         the first time: postie update --me=ADDRESS,ADDRESS… [--maildir=DIR]
         --rebuild makes the index again
---json gives an object on each line. find ends with one that has the total.
+--json gives an object on each line. find and people end with one that has the total.
 Errors go to standard output with exit status 1. Finding nothing isn't one.
 
 """

@@ -30,13 +30,12 @@ import query/token as token
 import query/tree
 import visible as visible
 
-export run, asked, corrected, trouble, ending, said-before
+export run, asked, corrected, trouble, ending, said-before, more, nobody
 
 run: Given -> [IO] Result Failure Unit
 run given = do
-  limit <-? map-err session/failure (options/number "n" given)
+  most <-? map-err session/failure (options/most given)
   let
-    most = if options/has "all" given then -1 else option/from 20 limit
     as-json = options/has "json" given
     threads = options/has "threads" given
   session/with-index (\database here -> do
@@ -150,11 +149,14 @@ outcome threads found =
   let
     kind = if threads then "conversation" else "message"
     shown = count found.rows
-    more = if shown < 50 then 50 else wrapping-mul-i64 shown 2
   in if found.total == 0 then concat-all ["No ", kind, "s"]
     else if shown < found.total then
-      concat-all [string/from-i64 shown, " of ", string/from-i64 found.total, if threads then " conversations" else "", ", newest first (-n ", string/from-i64 more, ", or --all)"]
+      concat-all [string/from-i64 shown, " of ", string/from-i64 found.total, if threads then " conversations" else "", ", newest first", more shown]
     else string/concat (describe/plural found.total kind) (if found.total > 1 then ", newest first" else "")
+
+-- | How to see more than some rows.
+more: I64 -> String
+more shown = concat-all [" (-n ", string/from-i64 (if shown < 50 then 50 else wrapping-mul-i64 shown 2), ", or --all)"]
 
 -- | Why nothing was found: how many messages each part of a query matches by itself, and
 -- the names that are most like one that nobody has.
@@ -165,10 +167,13 @@ explained database here question = do
   apart <-? trouble (search/apart database question.search)
   Ok ((if list/is-empty apart then [] else [concat-all ["No folder is both ", string/join apart " and ", ". Write OR between them to look in each"]])
     <> (if list/is-empty parts then [] else [string/concat "By itself, each part matches: " (string/join (map (\(part, total) -> concat-all [part, " ", string/from-i64 total]) parts) ", ")])
-    <> map (\(name, close) -> concat-all ["Nobody has \"", visible/line name, "\" in a name or an address", if list/is-empty close then "" else string/concat ". The closest: " (string/join (map visible/line close) ", ")]) near)
+    <> map nobody near)
+
+-- | A name that nobody has, and those that are most like it.
+nobody: (String, List String) -> String
+nobody (name, close) = concat-all ["Nobody has \"", visible/line name, "\" in a name or an address", if list/is-empty close then "" else string/concat ". The closest: " (string/join (map visible/line close) ", ")]
 
 totals: Session -> Question -> Found -> String
 totals here question found = describe/json-line
   ([ ("total", describe/whole-number found.total), ("shown", describe/whole-number (count found.rows)), ("hidden", describe/whole-number found.hidden)
-   , ("as_of", JStr (local-time/formatted "%Y-%m-%dT%H:%M:%S%:z" here.zone here.fetched)), ("query", JStr (written question.search)) ]
-    <> (if list/is-empty here.notes then [] else [("notes", describe/texts here.notes)]))
+   , ("query", JStr (written question.search)) ] <> describe/state here)

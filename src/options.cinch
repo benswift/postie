@@ -12,7 +12,7 @@ import cursor as cursor
 import spelling as spelling
 import strings
 
-export Given (..), read, has, value, number
+export Given (..), read, has, value, number, most
 
 -- | What a command line gave: each option with its value, and the other words in order.
 data Given = { options: List (String, String), words: List String }
@@ -76,6 +76,12 @@ has name given = any (\(other, _) -> other == name) given.options
 -- | The value of an option, the last one if it was given more than once.
 value: String -> Given -> Option String
 value name given = list/lookup name given.options
+
+-- | How many results to print: `-n`, or 20. `--all` is a limit of -1, which is none.
+most: Given -> Result String I64
+most given = do
+  limit <-? number "n" given
+  Ok (if has "all" given then -1 else option/from 20 limit)
 
 -- | An option's value as a number above zero.
 number: String -> Given -> Result String (Option I64)

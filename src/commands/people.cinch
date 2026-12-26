@@ -1,0 +1,57 @@
+-- `postie people`: the names and addresses in the mail.
+import algebra/semigroup
+import data/json
+import data/option as option
+import data/string (concat-all)
+import data/string as string
+
+import commands/describe as describe
+import commands/find as find
+import commands/session (Failure, Session)
+import commands/session as session
+import console (print)
+import lists
+import local-time as local-time
+import options as options
+import options (Given)
+import query/search as search
+import query/search (Contact)
+import query/tree
+
+export run
+
+run: Given -> [IO] Result Failure Unit
+run given = do
+  most <-? map-err session/failure (options/most given)
+  let
+    as-json = options/has "json" given
+    wanted = string/join given.words " "
+  session/with-index (\database here -> do
+    (total, found) <-? session/checked (search/people database most wanted)
+    near <-? (if total == 0 then session/checked (search/nearest database (Has (Person With (Named wanted)))) else Ok [])
+    print (if as-json then concat-all (map (object here) found <> [totals here total (count found)])
+      else describe/lined (map (line here) found <> [ending here total (count found)] <> map find/nobody near <> map (string/concat "Note: ") here.notes))
+    Ok ())
+
+line: Session -> Contact -> String
+line here one =
+  let on-day = local-time/formatted "%Y-%m-%d" here.zone
+  in concat-all
+    [ describe/people [one.person], "  ["
+    , if one.person.mine then "you" else option/maybe (string/concat "last in mail on " (on-day one.last)) (\date -> string/concat "you last wrote on " (on-day date)) one.written
+    , "]" ]
+
+ending: Session -> I64 -> I64 -> String
+ending here total shown = concat-all
+  [ if total == 0 then "Nobody" else if total == 1 then "1 person" else concat-all
+      [ if shown < total then string/concat (string/from-i64 shown) " of " else "", string/from-i64 total, " people, those you wrote to last first"
+      , if shown < total then find/more shown else "" ]
+  , "; ", session/as-of here ]
+
+object: Session -> Contact -> String
+object here one =
+  let time date = JStr (local-time/formatted "%Y-%m-%dT%H:%M:%S%:z" here.zone date)
+  in describe/json-line (describe/person-fields one.person <> [("mine", JBool one.person.mine), ("written", option/maybe JNull time one.written), ("last", time one.last)])
+
+totals: Session -> I64 -> I64 -> String
+totals here total shown = describe/json-line ([("total", describe/whole-number total), ("shown", describe/whole-number shown)] <> describe/state here)

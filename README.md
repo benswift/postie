@@ -44,10 +44,11 @@ Yes, a big one.
   prints a whole conversation.
 - `postie save` writes attachments to files, and never over one that's there.
 - `postie path` prints the file of a message, for other programs.
+- `postie people` lists names and addresses, those that you wrote to last first.
 - `postie help` has the rest.
 
-With `--json`, `find` and `read` print an object on each line. It has the full
-Message-ID, the conversation and the paths.
+With `--json`, `find`, `read` and `people` print an object on each line. That of
+a message has the full Message-ID, the conversation and the paths.
 
 ## Building
 

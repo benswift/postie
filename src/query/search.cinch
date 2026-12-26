@@ -31,7 +31,7 @@ import query/tree
 import spelling as spelling
 import strings
 
-export Found (..), Hit (..), Trouble (..), Order (..), run, alone, apart, nearest
+export Found (..), Hit (..), Trouble (..), Order (..), Contact (..), run, alone, apart, people, nearest
 
 data Found =
   { total: I64
@@ -498,6 +498,38 @@ above: String -> List String
 above path = list/drop 1 (list/reverse (scan/string-split-on "/" path))
 
 -- Names
+
+data Contact =
+  { person: lookup/Person
+  , written: Option I64
+  -- ^ when the owner last wrote to them
+  , last: I64
+  -- ^ the date of the last message that they're in
+  }
+
+-- | How many addresses have a text in them or in a name that goes with them, and the first
+-- few. Those that the owner wrote to come first, the latest before the others. Each has the
+-- name that most messages give it, or none if that only repeats an address.
+people: Ref Database -> (limit: I64) -> String -> [IO] Result Error (I64, List Contact)
+people database limit wanted = do
+  let
+    (sql, values) = who-is (Named wanted)
+    repeats = "(q.name GLOB '*@*' AND q.name NOT GLOB '* *')"
+    statement = string/concat-all
+      [ "SELECT address, iif(repeats, '', name), mine, written, last, count(*) OVER () FROM (SELECT q.address AS address, q.name AS name, q.mine AS mine, ", repeats, " AS repeats"
+      , ", max(max(iif(y.role > 1 AND m.flags & ", bits [Mine], ", m.date, NULL))) OVER (PARTITION BY q.address) AS written, max(max(m.date)) OVER (PARTITION BY q.address) AS last"
+      , ", row_number() OVER (PARTITION BY q.address ORDER BY q.name = '' OR ", repeats, ", count(*) DESC, q.id) AS place"
+      , " FROM person q CROSS JOIN party y ON y.person = q.id CROSS JOIN message m ON m.id = y.message WHERE m.flags & ", bits [Hidden], " = 0"
+      , if sql == "" then "" else string/concat " AND " sql, " GROUP BY q.id) WHERE place = 1 ORDER BY written DESC, last DESC, address LIMIT ?" ]
+  found <-? sqlite/rows database statement (values <> [Integer limit]) (\row -> do
+    address <- text row 0
+    name <- text row 1
+    mine <- integer row 2
+    written <- optional integer row 3
+    last <- integer row 4
+    total <- integer row 5
+    (total, Contact { person = lookup/Person { address, name, mine = mine == 1 }, written, last }))
+  Ok (option/maybe 0 fst (list/head found), map snd found)
 
 -- | The names in a query that nobody has, each with those that are most like it.
 nearest: Ref Database -> Search -> [IO] Result Error (List (String, List String))

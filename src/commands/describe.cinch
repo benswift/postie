@@ -23,7 +23,7 @@ import strings
 import visible as visible
 
 export one-line, first-line, lined, who, people, path-of, plural
-export json-line, object, array, texts, thing, whole-number, message-fields
+export json-line, object, array, texts, thing, whole-number, message-fields, person-fields, state
 
 -- Lines
 
@@ -123,7 +123,16 @@ message-fields session one =
   where is quality = JBool (flag/has quality one.flags)
 
 person-object: Person -> Json
-person-object one = object [("name", JStr (visible/line one.name)), ("address", JStr one.address)]
+person-object one = object (person-fields one)
+
+person-fields: Person -> List (String, Json)
+person-fields one = [("name", JStr (visible/line one.name)), ("address", JStr one.address)]
+
+-- | What to know of the index: when mail was last fetched, and what may be missing.
+state: Session -> List (String, Json)
+state session =
+  [("as_of", JStr (local-time/formatted "%Y-%m-%dT%H:%M:%S%:z" session.zone session.fetched))]
+    <> (if list/is-empty session.notes then [] else [("notes", texts session.notes)])
 
 path-of: Session -> Copy -> String
 path-of session copy = concat-all [folders/below session.root copy.folder, "/", copy.name]

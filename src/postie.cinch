@@ -11,6 +11,7 @@ import commands/describe as describe
 import commands/find as find
 import commands/help as help
 import commands/instead as instead
+import commands/people as people
 import commands/read as read
 import commands/save as save
 import commands/session (Failure)
@@ -49,11 +50,11 @@ started command words =
             Err why -> fails (options/has "json" given) (command /= "path") why
 
 commands: List String
-commands = ["find", "read", "save", "path", "update", "help"]
+commands = ["find", "read", "save", "path", "people", "update", "help"]
 
 -- | What other programs call them.
 others: List (String, String)
-others = [("search", "find"), ("view", "read"), ("show", "read"), ("cat", "read"), ("extract", "save"), ("index", "update"), ("init", "update"), ("sync", "update")]
+others = [("search", "find"), ("view", "read"), ("show", "read"), ("cat", "read"), ("extract", "save"), ("contacts", "people"), ("cfind", "people"), ("index", "update"), ("init", "update"), ("sync", "update")]
 
 -- | The options of a command: those that stand alone, and those with a value.
 takes: String -> Option (List String, List String)
@@ -62,6 +63,7 @@ takes command = case command of
   "read" -> Some (["thread", "quotes", "headers", "json"], [])
   "save" -> Some ([], ["to"])
   "path" -> Some ([], [])
+  "people" -> Some (["all", "json"], ["n"])
   "update" -> Some (["rebuild"], ["me", "maildir"])
   _ -> None
 
@@ -71,6 +73,7 @@ run command given = case command of
   "read" -> read/run given
   "save" -> save/run given
   "path" -> save/path given
+  "people" -> people/run given
   _ -> update/run given
 
 -- | Say what's wrong with a command, and which one to run instead.
