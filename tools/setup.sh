@@ -1,6 +1,6 @@
 #!/bin/sh
-# Fetch and build everything the project needs under .work, without root: the pinned
-# Cinch compiler, SQLite, cinch-sqlite, and on Linux Clang 21.
+# Build everything the project needs under .work, without root: the pinned Cinch
+# compiler, SQLite, whose source mise has fetched, cinch-sqlite, and on Linux Clang 21.
 set -eu
 
 mkdir -p .work
@@ -27,20 +27,14 @@ if [ "$(uname -s)" = Linux ] && [ ! -x /usr/lib/llvm-21/bin/clang ] && [ ! -x "$
     rm -r .work/llvm/debs
 fi
 
-# SQLite's own amalgamation, so that both systems run the same version. The check of the
-# statements needs the column metadata.
-sqlite="sqlite-amalgamation-3550000"
-if [ ! -f ".work/$sqlite/sqlite3.c" ]; then
-    curl -fsSL -o .work/sqlite.zip "https://sqlite.org/2026/$sqlite.zip"
-    printf '%s  .work/sqlite.zip\n' "$(cat tools/sqlite-sha256)" | shasum -a 256 -c -
-    (cd .work && unzip -qo sqlite.zip && rm sqlite.zip)
-fi
-mkdir -p .work/include
-ln -sf "../$sqlite/sqlite3.h" .work/include/sqlite3.h
-if [ ! -f .work/sqlite3.o ] || [ tools/setup.sh -nt .work/sqlite3.o ]; then
+# Both systems run the same version. The check of the statements needs the column metadata.
+sqlite=$(mise where http:sqlite)
+built="$sqlite $(cksum <tools/setup.sh)"
+if [ "$(cat .work/sqlite-stamp 2>/dev/null || true)" != "$built" ]; then
     clang -O2 -DSQLITE_ENABLE_FTS5 -DSQLITE_DQS=0 -DSQLITE_OMIT_LOAD_EXTENSION \
         -DSQLITE_DEFAULT_MEMSTATUS=0 -DSQLITE_THREADSAFE=2 -DSQLITE_ENABLE_COLUMN_METADATA \
-        -c ".work/$sqlite/sqlite3.c" -o .work/sqlite3.o
+        -c "$sqlite/sqlite3.c" -o .work/sqlite3.o
+    printf '%s\n' "$built" >.work/sqlite-stamp
 fi
 
 revision=$(cat tools/cinch-revision)

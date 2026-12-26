@@ -7,7 +7,7 @@ for source in native/*.c; do
     [ -e "$source" ] || continue
     object=.work/$(basename "$source" .c).o
     if [ ! -f "$object" ] || [ "$source" -nt "$object" ]; then
-        clang -O2 -Wall -Wextra -Werror -I .work/include -c "$source" -o "$object.$$"
+        clang -O2 -Wall -Wextra -Werror -c "$source" -o "$object.$$"
         mv "$object.$$" "$object"
     fi
     printf -- '--native-object %s ' "$object"

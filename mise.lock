@@ -2,6 +2,39 @@
 
 lockfile_version = 5
 
+[[tools."http:sqlite"]]
+version = "2026.3550000"
+backend = "http:sqlite"
+specifiers = ["latest"]
+
+[tools."http:sqlite"."platforms.linux-arm64"]
+checksum = "sha256:c3408626159420e3096ff78825648787eb92e3e1250ecbae1ea096cfeb1fd782"
+url = "https://sqlite.org/2026/sqlite-amalgamation-3550000.zip"
+
+[tools."http:sqlite"."platforms.linux-arm64-musl"]
+checksum = "sha256:c3408626159420e3096ff78825648787eb92e3e1250ecbae1ea096cfeb1fd782"
+url = "https://sqlite.org/2026/sqlite-amalgamation-3550000.zip"
+
+[tools."http:sqlite"."platforms.linux-x64"]
+checksum = "sha256:c3408626159420e3096ff78825648787eb92e3e1250ecbae1ea096cfeb1fd782"
+url = "https://sqlite.org/2026/sqlite-amalgamation-3550000.zip"
+
+[tools."http:sqlite"."platforms.linux-x64-musl"]
+checksum = "sha256:c3408626159420e3096ff78825648787eb92e3e1250ecbae1ea096cfeb1fd782"
+url = "https://sqlite.org/2026/sqlite-amalgamation-3550000.zip"
+
+[tools."http:sqlite"."platforms.macos-arm64"]
+checksum = "sha256:c3408626159420e3096ff78825648787eb92e3e1250ecbae1ea096cfeb1fd782"
+url = "https://sqlite.org/2026/sqlite-amalgamation-3550000.zip"
+
+[tools."http:sqlite"."platforms.macos-x64"]
+checksum = "sha256:c3408626159420e3096ff78825648787eb92e3e1250ecbae1ea096cfeb1fd782"
+url = "https://sqlite.org/2026/sqlite-amalgamation-3550000.zip"
+
+[tools."http:sqlite"."platforms.windows-x64"]
+checksum = "sha256:c3408626159420e3096ff78825648787eb92e3e1250ecbae1ea096cfeb1fd782"
+url = "https://sqlite.org/2026/sqlite-amalgamation-3550000.zip"
+
 [[tools.python]]
 version = "3.14.11"
 backend = "core:python"

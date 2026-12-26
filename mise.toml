@@ -4,6 +4,15 @@ python = "3.14"
 uv = "latest"
 shellcheck = "latest"
 
+# The amalgamation, which tools/setup.sh compiles. The address has the year of the release and
+# SQLite's own form of the number, so the version here is both: 2026.3550000 is 3.55.0.
+[tools."http:sqlite"]
+version = "latest"
+url = 'https://sqlite.org/{{ version | replace(from=".", to="/sqlite-amalgamation-") }}.zip'
+version_list_url = "https://sqlite.org/download.html"
+version_regex = 'PRODUCT,[\d.]+,(\d+/sqlite-amalgamation-\d+)\.zip'
+version_expr = 'map(versions, { replace(#, "/sqlite-amalgamation-", ".") })'
+
 [env]
 _.path = [
   ".work/llvm/usr/lib/llvm-21/bin",
