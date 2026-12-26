@@ -64,10 +64,11 @@ lay-out database = do
     set database "version" (string/from-i64 schema/version))
 
 -- | Settings of a connection. An index can be made again, so a commit doesn't have to
--- wait for the disk.
+-- wait for the disk. SQLite's own small cache is the quickest for a search, because getting
+-- memory for a big one takes longer than reading a page twice.
 prepare: Ref Database -> [IO] Result Error Unit
 prepare database =
-  sqlite/script database "PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -262144"
+  sqlite/script database "PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY"
 
 -- | Open an index that this version of the program made.
 open-index: String -> [IO] Result Problem Database
