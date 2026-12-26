@@ -171,14 +171,20 @@ look database session last path = do
 lasting: I64 -> String -> String
 lasting now stamp = if any (\one -> option/from 0 (strings/number one) > wrapping-sub-i64 now 2000000000) (scan/string-split-on " " stamp) then "" else stamp
 
--- | Pair lost files with new ones in the same folder that only differ in their flags. The
--- part of a name before those is never used twice.
+-- | Pair lost files with new ones in the same folder that only differ in their flags. If a
+-- file was copied too, only one of the new ones is paired, and the other is read.
 renames: Ref Database -> Changed -> [IO] Result Error (List (I64, Place))
 renames database one =
   if list/is-empty one.lost || list/is-empty one.fresh then Ok [] else do
     names <-? sqlite/each-first database "SELECT name FROM place WHERE id = ?" (map (\id -> [Integer id]) one.lost) (\row -> text row 0)
-    let stems = list/foldl (\so-far (id, name) -> hash-map/insert (maildir/stem (option/from "" name)) id so-far) hash-map/empty (list/zip one.lost names)
-    Ok (list/filter-map (\place -> map (\id -> (id, place)) (hash-map/lookup (maildir/stem place.name) stems)) one.fresh)
+    let
+      stems = list/foldl (\so-far (id, name) -> hash-map/insert (maildir/stem (option/from "" name)) id so-far) hash-map/empty (list/zip one.lost names)
+      (_, pairs) = map-accum (\left place ->
+        let stem = maildir/stem place.name
+        in case hash-map/lookup stem left of
+          Some id -> (hash-map/delete stem left, Some (id, place))
+          None -> (left, None)) stems one.fresh
+    Ok (option/cat-options pairs)
 
 -- | New files by the date of their messages. A message then comes after those that it
 -- quotes, or nearly always, and needn't be read again on their account.

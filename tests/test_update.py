@@ -69,6 +69,17 @@ def test_an_id_outlives_a_move_and_new_flags(world: World) -> None:
     assert world.says("path", before["id"][:6]) == f"{target}\n"
 
 
+def test_two_new_names_for_one_file_are_two_copies(world: World) -> None:
+    path = world.put(letter(ALICE, HOME, "Tea", "Tea?", name="tea"), flags="")
+    world.make()
+    copies = [path.with_name(path.name + flag) for flag in ("F", "S")]
+    shutil.copy(path, copies[0])
+    path.rename(copies[1])
+    found = world.objects("find", "tea")[0]
+    assert sorted(place["path"] for place in found["places"]) == [str(copy) for copy in copies]
+    assert (found["unread"], found["flagged"]) == (False, True)
+
+
 def test_much_new_mail_is_left_to_update(world: World) -> None:
     world.put(letter(ALICE, HOME, "Tea", "Tea?", name="tea"))
     world.make()
