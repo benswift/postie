@@ -51,6 +51,8 @@ data Quality
   | Read
   | Flagged
   | Answered
+  | Invites
+  -- ^ to a meeting
 
 data Location
   | Everywhere
@@ -84,6 +86,7 @@ term-written term = case term of
     Read -> "is:read"
     Flagged -> "is:flagged"
     Answered -> "is:answered"
+    Invites -> "is:invitation"
   In place -> case place of
     Everywhere -> "in:anywhere"
     Folder name -> string/concat "in:" (quoted name)

@@ -166,6 +166,10 @@ def test_did_we_ever_send_her_this_document(mail: World) -> None:
     assert "[work/Sent Items; 1 file]" in mail.says("find", "from:me to:alice filename:plan")
 
 
+def test_what_am_i_invited_to(mail: World) -> None:
+    assert mail.names("is:invitation") == ["invite"]
+
+
 def test_who_has_said_yes_and_who_has_not_answered(mail: World) -> None:
     text = mail.says("read", "id:invite@mail.example")
     assert "Accepted: Bob O'Hara\n" in text

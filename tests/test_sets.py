@@ -23,7 +23,7 @@ WORDS = [
 PARTS = [
     *WORDS, "from:me", "to:me", "from:quinn", "with:zoe",
     "cc:jimbo", "from:@example.org", "from:example.com", "subject:report", "subject:re", "filename:pdf", "has:attachment",
-    "is:unread", "is:read", "is:flagged", "is:answered", "in:inbox", "in:sent", "in:archive", "in:drafts", "in:lists/dev",
+    "is:unread", "is:read", "is:flagged", "is:answered", "is:invitation", "in:inbox", "in:sent", "in:archive", "in:drafts", "in:lists/dev",
     "account:archive", "after:2026-12-01", "before:2025-06-01", "newer_than:2y", "older_than:3y",
 ]  # fmt: skip
 

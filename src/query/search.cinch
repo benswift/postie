@@ -24,7 +24,7 @@ import index/sqlite as sqlite
 import index/words as words
 import lists
 import mail/flag as flag
-import mail/flag (Flag, Seen, Mine, Hidden, Attached)
+import mail/flag (Flag, Seen, Mine, Hidden, Invitation, Attached)
 import mail/mailbox as mailbox
 import query/tree
 import spelling as spelling
@@ -471,6 +471,7 @@ quality-sql quality = case quality of
   Read -> string/concat-all ["m.flags & ", bits [Seen]]
   Flagged -> string/concat-all ["m.flags & ", bits [flag/Flagged]]
   Answered -> lookup/answered-sql
+  Invites -> string/concat-all ["m.flags & ", bits [Invitation]]
 
 -- Folders
 

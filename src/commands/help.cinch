@@ -22,7 +22,7 @@ What to search for, as in Gmail:
   from: to: cc: with:   part of a name or address, @example.org, or me
                         (to: covers Bcc too, and with: all of them)
   subject: filename:    words there
-  has:attachment  is:unread  is:read  is:flagged  is:answered
+  has:attachment  is:unread  is:read  is:flagged  is:answered  is:invitation
   in:inbox  in:sent  in:archive  in:drafts  in:trash  in:spam  in:anywhere
                         or a folder's name. Trash and spam only count if named
   account:work          a mail account, going by the maildir's folders. Its inbox is

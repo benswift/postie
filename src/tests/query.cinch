@@ -95,7 +95,7 @@ cases =
     , checks "mistakes"
         [ problem "after:2026-13-01" "after:2026-13-01 isn't a date: write one such as after:2026-10-01"
         , problem "newer_than:soon" "newer_than:soon isn't an age: write one such as newer_than:7d, with h, d, w, m or y"
-        , problem "is:happy" "is:happy isn't known: is: takes unread, read, flagged or answered"
+        , problem "is:happy" "is:happy isn't known: is: takes unread, read, flagged, answered or invitation"
         , problem "from: alice" "from: needs a value right after the colon"
         , problem "(tea OR coffee" "a bracket isn't closed"
         , problem "tea)" "there's a closing bracket without an opening one"

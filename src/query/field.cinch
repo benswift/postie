@@ -160,6 +160,8 @@ is word =
     "flagged" -> known Flagged
     "starred" -> known Flagged
     "answered" -> known Answered
+    "invitation" -> known Invites
+    "invite" -> instead "is" "invitation"
     "replied" -> instead "is" "answered"
     "unanswered" -> Wrong "is:unanswered isn't known" (Some [Minus, plain "is" "answered"])
     "unreplied" -> Wrong "is:unreplied isn't known" (Some [Minus, plain "is" "answered"])
@@ -172,7 +174,7 @@ is word =
     "trash" -> instead "in" "trash"
     "trashed" -> instead "in" "trash"
     "archived" -> instead "in" "archive"
-    _ -> Wrong (string/concat-all ["is:", word.text, " isn't known: is: takes unread, read, flagged or answered"]) None
+    _ -> Wrong (string/concat-all ["is:", word.text, " isn't known: is: takes unread, read, flagged, answered or invitation"]) None
 
 place: Word -> Meaning
 place word =
