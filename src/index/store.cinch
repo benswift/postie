@@ -121,7 +121,7 @@ complete database = do
 folder-number: Ref Index -> String -> [IO] Result Error I64
 folder-number database path = do
   _ <-? sqlite/exec database sql/add-folder (sql/AddFolderParams { path, kind = mailbox/number (mailbox/kind path) })
-  sqlite/query-one database sql/folder-called path
+  sqlite/query-unique database sql/folder-called path
 
 -- Adding
 

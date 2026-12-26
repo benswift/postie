@@ -32,7 +32,7 @@ INSERT OR IGNORE INTO folder (path, kind, stamp) VALUES (:path, :kind, '');
 SELECT id FROM folder WHERE path = :path;
 
 -- name: message-like
-SELECT m.id FROM message m JOIN detail d ON d.message = m.id WHERE m.hash = :hash AND d.digest = :digest;
+SELECT m.id FROM message m JOIN detail d ON d.message = m.id WHERE m.hash = :hash AND d.digest = :digest LIMIT 1;
 
 -- name: next-message
 -- gives: INTEGER
@@ -87,7 +87,6 @@ UPDATE message SET date = :date, position = :position, flags = :flags WHERE id =
 SELECT p.id, p.name, p.folder, f.path, f.kind FROM place p JOIN folder f ON f.id = p.folder WHERE p.message = :message ORDER BY f.kind, f.path, p.name;
 
 -- name: set-flags
--- takes: kept INTEGER, added INTEGER
 UPDATE message SET flags = (flags & :kept) | :added WHERE id = :id;
 
 -- Conversations
@@ -135,7 +134,6 @@ SELECT message FROM place WHERE id = :id;
 DELETE FROM place WHERE id = :id;
 
 -- name: mixed-at
--- takes: mixed INTEGER
 SELECT p.message FROM place p JOIN message m ON m.id = p.message WHERE p.id = :id AND m.flags & :mixed <> 0;
 
 -- name: count-places
@@ -189,7 +187,6 @@ SELECT address, name, mine FROM person WHERE id = :id;
 
 -- The hashes on either side of a message's own
 -- name: neighbours
--- gives: before INTEGER?, after INTEGER?
 SELECT (SELECT max(hash) FROM message WHERE hash < :hash) AS before, (SELECT min(hash) FROM message WHERE hash > :hash) AS after;
 
 -- name: messages-between
