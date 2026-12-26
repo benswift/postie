@@ -201,9 +201,6 @@ library, so nothing that parses mail can run in a task.
 work in spite of them. With `CINCH_RC_DEBUG=1`, a program that uses freed memory
 ends with status 71.
 
-- In a function with linear variables, the seed can free another value that's
-  still in use. It knows linear variables by numbers, and those change when it
-  inlines code. Run the memory tests after changing such a function.
 - A type whose constructors all lack fields is a bare number at run time. When a
   function gets such a value from an `if` or from a call, and is inlined into a
   `case` on its result, the program can use that number as a pointer and crash
@@ -265,11 +262,6 @@ functions. In text that is read one byte at a time, these made the difference:
   bits.
 - `process/run` gives the standard output only, and takes the input as a
   `String`.
-- `foreign/managed` never runs its reclaimer, so what it holds leaks. The
-  runtime's `dispose_fast` (seed/runtime/src/rc.rs) frees a small block of kind
-  `KIND_FINALIZED` without finalising it. `CINCH_RC_DEBUG=1` takes the other
-  path and hides the fault.
-- `nub` in `data/list` only removes repeats of the first element.
 - `decode-bytes` in `text/base64/encoding` takes line breaks, but leaves its
   fast loop at each. Take them out first, as src/mail/transfer.cinch does.
 - `string/to-bytes` and `string/from-bytes` copy. Convert a text once and pass
