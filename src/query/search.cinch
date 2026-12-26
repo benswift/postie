@@ -17,6 +17,7 @@ import data/string as string
 import function/combinators (fst, snd, on, flip)
 import text/scan as scan
 
+import index/ident as ident
 import index/lookup as lookup
 import index/lookup (Identity, Unknown, Known, Several, Mailbox)
 import index/sqlite
@@ -413,15 +414,18 @@ of-term database places few term = case term of
     (list/filter (\one -> list/elem (strings/lowered name) (map strings/lowered (above one.path <> [string/join (list/reverse (above one.path)) "/"]))) places)
   Since time _ -> Ok (Where "m.date >= ?" [Integer time])
   Until time _ -> Ok (Where "m.date < ?" [Integer time])
-  Message name -> identified database name (\rows -> string/concat-all ["m.id IN (", rows, ")"])
-  Conversation name -> identified database name (\rows -> string/concat-all ["m.conversation IN (SELECT conversation FROM message WHERE id IN (", rows, "))"])
+  Message name -> identified database name (Where "0" []) (\rows -> string/concat-all ["m.id IN (", rows, ")"])
+  -- One that's gone, or never came, may have left answers
+  Conversation name -> identified database name (Where "m.conversation = (SELECT conversation FROM name WHERE hash = ?)" [Integer (ident/hash (string/to-bytes name))])
+    (\rows -> string/concat-all ["m.conversation IN (SELECT conversation FROM message WHERE id IN (", rows, "))"])
 
--- | A condition on the messages that an ID stands for, made from a list of their rows.
-identified: Ref Database -> String -> (String -> String) -> [IO] Result Trouble Condition
-identified database name condition = do
+-- | A condition on the messages that an ID stands for, made from a list of their rows, or
+-- else the one for an ID of no message.
+identified: Ref Database -> String -> Condition -> (String -> String) -> [IO] Result Trouble Condition
+identified database name other condition = do
   found <-? failing (lookup/identify database name)
   case found of
-    Unknown -> Ok (Where "0" [])
+    Unknown -> Ok other
     Known rows -> Ok (Where (condition (numbers rows)) [])
     Several count -> Err (Mistaken (string/concat-all [name, " could be any of ", string/from-i64 count, " messages: write more of the ID"]))
 

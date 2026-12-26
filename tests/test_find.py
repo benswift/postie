@@ -243,6 +243,18 @@ def test_words_of_a_conversation(world: World) -> None:
     assert "  [words in an earlier message; home/INBOX; " in world.says("read", "from:me lantern")
 
 
+def test_the_answers_to_a_message_that_is_gone(world: World) -> None:
+    question = world.put(letter(ALICE, HOME, "Tea?", "At ten?", name="question"))
+    world.put(letter(HOME, ALICE, "Re: Tea?", "Yes", name="answer", answers=("question",)))
+    world.make()
+    question.unlink()
+    for _ in range(2):
+        assert world.names("thread:question@mail.example") == ["answer"]
+        assert world.names("id:question@mail.example") == []
+        world.make("--rebuild")
+    assert world.names("thread:other@mail.example") == []
+
+
 def test_nothing_found_says_which_part_ruled_it_out(mail: World) -> None:
     text = mail.says("find", "from:alice wombat report")
     assert re.fullmatch(

@@ -80,7 +80,8 @@ Every message has names: the hashes of its Message-ID, of those in References
 and In-Reply-To, and of the first 22 bytes of its Thread-Index. `name` says
 which conversation each belongs to. A new message joins the conversation that
 knows one of its names. If several do, they become one. When a message goes, its
-conversation is divided again by the names that are left.
+conversation is divided again by the names that are left. Its own name stays if
+an answer has it, so `thread:` still finds the answer.
 
 `answer` has the messages that the owner's messages answer, by Message-ID or by
 position in the Thread-Index. `is:answered` looks there, so it knows about
