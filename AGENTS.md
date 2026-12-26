@@ -22,3 +22,5 @@ in Cinch. Read [ARCHITECTURE.md](ARCHITECTURE.md) for how it works, and
 - Put C in native/ only for what Cinch can't reach.
 - Commit small steps with `scope: description` subjects, only when the checks
   pass.
+- To release, raise `version` in src/version.cinch, tag that commit with it, as
+  in `v0.1.0`, and push the one tag. CI tests and publishes the programs.

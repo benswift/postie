@@ -50,6 +50,16 @@ Yes, a big one.
 With `--json`, `find`, `read` and `people` print an object on each line. That of
 a message has the full Message-ID, the conversation and the paths.
 
+## Installing
+
+The [releases](https://github.com/benswift/postie/releases) have the program for
+Linux on x86-64 and for macOS on Apple silicon. [mise](https://mise.jdx.dev/)
+can install it:
+
+```sh
+mise use -g github:benswift/postie
+```
+
 ## Building
 
 ```sh
