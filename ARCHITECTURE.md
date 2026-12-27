@@ -44,9 +44,11 @@ The program uses SQLite through
 [cinch-sqlite](https://github.com/benswift/cinch-sqlite), whose tool checks
 `src/index/statements.sql` against the tables before the program is built.
 `mise run sql` writes what it finds to `sql.json`, and the compiler gives each
-statement its types from that. Only the statements that depend on a question are
-put together at run time, in `src/query/search.cinch`, and the condition that
-they share with `src/index/lookup.cinch`.
+statement its types from that. The `-- type:` lines at the top of the statements
+name the columns that have a type of the program, such as the kind of a folder
+and the number of a message (`src/index/number.cinch`). Only the statements that
+depend on a question are put together at run time, in `src/query/search.cinch`,
+and the condition that they share with `src/index/lookup.cinch`.
 
 ## Updating
 

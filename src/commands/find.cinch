@@ -112,7 +112,9 @@ said-before hit = if hit.whole then "" else "words in an earlier message"
 conversation: Ref Index -> Session -> (as-json: Bool) -> Hit -> [IO] Result Failure String
 conversation database here as-json hit = do
   number <-? session/checked (lookup/conversation-of database hit.message)
-  members <-? session/checked (lookup/conversation-members database (option/from 0 number))
+  members <-? (case number of
+    Some one -> session/checked (lookup/conversation-members database one)
+    None -> Ok [])
   let
     there = lookup/without-hidden members
     last = option/or-else (list/last (list/filter lookup/is-written there)) (list/last there)

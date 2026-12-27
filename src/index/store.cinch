@@ -21,6 +21,7 @@ import index/content as content
 import index/content (Rest)
 import index/entry as entry
 import index/entry (Entry)
+import index/number (ConversationNumber, MessageNumber)
 import index/sql as sql
 import index/sql (Index)
 import index/words as words
@@ -141,13 +142,13 @@ put database mine place written entry = do
   _ <-? add-place database place message
   refresh database message
 
-add-place: Ref Index -> Place -> (message: I64) -> [IO] Result Error Unit
+add-place: Ref Index -> Place -> MessageNumber -> [IO] Result Error Unit
 add-place database place message =
   sqlite/exec database sql/add-place (sql/AddPlaceParams { id = place.id, folder = place.folder, message, name = place.name })
 
 -- | Take in what another copy of a message says differently. Mail servers change some
 -- headers, so copies can name other messages. All of those count, whichever came first.
-mix: Ref Index -> I64 -> (written: I64) -> Entry -> [IO] Result Error Unit
+mix: Ref Index -> MessageNumber -> (written: I64) -> Entry -> [IO] Result Error Unit
 mix database id written entry = do
   found <-? sqlite/query-opt database sql/facts id
   case found of
@@ -175,10 +176,14 @@ mix database id written entry = do
 
 -- | Remember a file that isn't a message, so that no other update reads it again.
 pass-over: Ref Index -> Place -> [IO] Result Error Unit
-pass-over database place = add-place database place 0
+pass-over database place = add-place database place no-message
+
+-- | What a file that isn't a message has in place of the number of one.
+no-message: MessageNumber
+no-message = MessageNumber 0
 
 -- | Work out the flags of a message from its files.
-refresh: Ref Index -> I64 -> [IO] Result Error Unit
+refresh: Ref Index -> MessageNumber -> [IO] Result Error Unit
 refresh database message = do
   copies <-? sqlite/query database sql/copies message
   let added = merged (map (\one -> copy-flags one.name one.kind) copies)
@@ -202,7 +207,7 @@ merged copies = case copies of
   [] -> flag/none
   first : rest -> flag/both (flag/common of-any (list/foldl flag/both first rest)) (flag/common of-all (list/foldl flag/common first rest))
 
-add: Ref Index -> (mine: List String) -> I64 -> Entry -> [IO] Result Error I64
+add: Ref Index -> (mine: List String) -> (date: I64) -> Entry -> [IO] Result Error MessageNumber
 add database mine date new = do
   known <-? sqlite/query-each database sql/conversation-named new.names
   conversation <-? (case list/sort (unique (option/cat-options known)) of
@@ -233,18 +238,18 @@ add database mine date new = do
   Ok id
 
 -- | Remember which messages one of the owner's answers.
-note-answers: Ref Index -> I64 -> Bool -> Entry -> [IO] Result Error Unit
+note-answers: Ref Index -> MessageNumber -> Bool -> Entry -> [IO] Result Error Unit
 note-answers database id is-mine new =
   if is-mine && not (flag/has Forward new.flags) then
       sqlite/exec-each database sql/add-answer (map (\parent -> sql/AddAnswerParams { parent, message = id }) new.parents)
     else Ok ()
 
-insert-words: Ref Index -> I64 -> Entry -> Rest -> [IO] Result Error Unit
+insert-words: Ref Index -> MessageNumber -> Entry -> Rest -> [IO] Result Error Unit
 insert-words database id new found =
   let texts = entry/texts new found.words
   in sqlite/exec database sql/add-words (sql/AddWordsParams { message = id, subject = texts.subject, people = texts.people, text = texts.text, rest = texts.rest, file = texts.files })
 
-parties: I64 -> List (List I64) -> I64 -> List sql/AddPartyParams
+parties: MessageNumber -> List (List I64) -> I64 -> List sql/AddPartyParams
 parties message people role = case people of
   [] -> []
   here : rest -> map (\person -> sql/AddPartyParams { person, role, message }) here <> parties message rest (wrapping-add-i64 role 1)
@@ -270,10 +275,10 @@ person-number database mine one = do
 -- Conversations
 
 -- | What the messages of a conversation have to know of each other.
-data Member = { id: I64, date: I64, hash: I64, digest: I64, flags: Flags, pieces: Bytes, loose: Bytes }
+data Member = { id: MessageNumber, date: I64, hash: I64, digest: I64, flags: Flags, pieces: Bytes, loose: Bytes }
 
 -- | The messages of a conversation in the order in which their quotes are compared.
-members: Ref Index -> I64 -> [IO] Result Error (List Member)
+members: Ref Index -> ConversationNumber -> [IO] Result Error (List Member)
 members database conversation = do
   found <-? sqlite/query database sql/members conversation
   Ok (map (\one -> Member { id = one.id, date = one.date, hash = one.hash, digest = one.digest, flags = one.flags, pieces = one.pieces, loose = one.loose }) found)
@@ -290,21 +295,21 @@ is-before one other =
   other.date < one.date || (other.date == one.date && (other.hash < one.hash || (other.hash == one.hash && other.digest < one.digest)))
 
 -- | Note that the quotes of a conversation have to be compared again.
-soil: Ref Index -> Bool -> I64 -> [IO] Result Error Unit
+soil: Ref Index -> Bool -> ConversationNumber -> [IO] Result Error Unit
 soil database entirely conversation = sqlite/exec database sql/soil (sql/SoilParams { conversation, entirely })
 
 -- | Give names to a conversation.
-link: Ref Index -> I64 -> List I64 -> [IO] Result Error Unit
+link: Ref Index -> ConversationNumber -> List I64 -> [IO] Result Error Unit
 link database conversation names = sqlite/exec-each database sql/add-name (map (\hash -> sql/AddNameParams { hash, conversation }) names)
 
 -- | The names that the messages of a conversation have, for each of them.
-names-in: Ref Index -> I64 -> [IO] Result Error (List (I64, List I64))
+names-in: Ref Index -> ConversationNumber -> [IO] Result Error (List (MessageNumber, List I64))
 names-in database conversation = do
   found <-? sqlite/query database sql/names-in conversation
   Ok (map (\one -> (one.id, ident/unpacked one.names)) found)
 
 -- | Make one conversation of two.
-merge: Ref Index -> I64 -> I64 -> [IO] Result Error Unit
+merge: Ref Index -> (into: ConversationNumber) -> (other: ConversationNumber) -> [IO] Result Error Unit
 merge database into other = do
   linked <-? names-in database other
   _ <-? link database into (list/concat-map snd linked)
@@ -314,7 +319,7 @@ merge database into other = do
   soil database (option/from False entirely) into
 
 -- | Put other words in place of a message's, after its quotes have been compared again.
-reword: Ref Index -> I64 -> Entry -> Rest -> [IO] Result Error Unit
+reword: Ref Index -> MessageNumber -> Entry -> Rest -> [IO] Result Error Unit
 reword database id new found = do
   _ <-? sqlite/exec database sql/set-loose (sql/SetLooseParams { loose = among/packed found.loose, message = id })
   _ <-? sqlite/exec database sql/remove-words id
@@ -326,7 +331,7 @@ reword database id new found = do
 move: Ref Index -> I64 -> Place -> [IO] Result Error Unit
 move database from place = do
   found <-? sqlite/query-opt database sql/message-at from
-  let message = option/from 0 found
+  let message = option/from no-message found
   _ <-? sqlite/exec database sql/remove-place from
   _ <-? add-place database place message
   refresh database message
@@ -351,10 +356,10 @@ mixed-with database places = do
   Ok (map (\one -> Place { id = one.id, name = one.name, folder = one.folder, path = one.path }) (list/filter (\one -> not (is-lost one.id)) (list/concat copies)))
 
 -- | Remove a message without files, and give the number of the conversation that it leaves.
-drop-or-refresh: Ref Index -> I64 -> [IO] Result Error (Option I64)
+drop-or-refresh: Ref Index -> MessageNumber -> [IO] Result Error (Option ConversationNumber)
 drop-or-refresh database id = do
   left <-? sqlite/query-one database sql/count-places id
-  if left > 0 || id == 0 then do
+  if left > 0 || id == no-message then do
       _ <-? refresh database id
       Ok None
     else do
@@ -373,7 +378,7 @@ roles: String -> List (List I64)
 roles written = map (\role -> list/filter-map strings/number (scan/string-split-on "," role)) (scan/string-split-on ";" written)
 
 -- | Name and divide a conversation again after messages have left it.
-regroup: Ref Index -> I64 -> [IO] Result Error Unit
+regroup: Ref Index -> ConversationNumber -> [IO] Result Error Unit
 regroup database conversation = do
   linked <-? names-in database conversation
   case grouped linked of
@@ -385,19 +390,19 @@ regroup database conversation = do
         settle-group database next group) others
       Ok ()
 
-settle-group: Ref Index -> I64 -> Group -> [IO] Result Error Unit
+settle-group: Ref Index -> ConversationNumber -> Group -> [IO] Result Error Unit
 settle-group database conversation group = do
   _ <-? sqlite/exec-each database sql/set-conversation (map (\id -> sql/SetConversationParams { conversation, id }) group.members)
   _ <-? link database conversation group.names
   soil database True conversation
 
 -- | Messages with names in common, and all of their names.
-data Group = { members: List I64, names: List I64 }
+data Group = { members: List MessageNumber, names: List I64 }
 
-grouped: List (I64, List I64) -> List Group
+grouped: List (MessageNumber, List I64) -> List Group
 grouped linked = list/foldl with-message [] linked
 
-with-message: List Group -> (I64, List I64) -> List Group
+with-message: List Group -> (MessageNumber, List I64) -> List Group
 with-message groups (id, names) =
   let
     is-own = among/held names

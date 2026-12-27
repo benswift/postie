@@ -13,6 +13,7 @@ import commands/session (Session)
 import commands/text as text
 import index/lookup as lookup
 import index/lookup (Summary)
+import index/number (MessageNumber)
 import index/sql (Index)
 import lists
 import local-time as local-time
@@ -36,7 +37,7 @@ first-meeting calendars = case calendars of
 data Response = { about: When, guest: Guest }
 
 -- | The answers in a conversation, oldest first.
-responses: Ref Index -> Session -> List (I64, Flags) -> [IO] Result Error (List Response)
+responses: Ref Index -> Session -> List (MessageNumber, Flags) -> [IO] Result Error (List Response)
 responses database here members = do
   found <-? each-ok (\(row, _) -> do
     known <-? lookup/summary database row

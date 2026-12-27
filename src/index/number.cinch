@@ -1,0 +1,25 @@
+-- The numbers that the index gives to messages and conversations. Each has a type of its
+-- own, so that one can't stand for the other.
+import sqlite (Stored)
+
+export MessageNumber (..), ConversationNumber (..)
+
+data MessageNumber
+  | MessageNumber I64
+  deriving (Eq, Stored)
+
+instance Ord MessageNumber
+  (<) (MessageNumber one) (MessageNumber other) = one < other
+  (<=) (MessageNumber one) (MessageNumber other) = one <= other
+  (>) (MessageNumber one) (MessageNumber other) = one > other
+  (>=) (MessageNumber one) (MessageNumber other) = one >= other
+
+data ConversationNumber
+  | ConversationNumber I64
+  deriving (Eq, Stored)
+
+instance Ord ConversationNumber
+  (<) (ConversationNumber one) (ConversationNumber other) = one < other
+  (<=) (ConversationNumber one) (ConversationNumber other) = one <= other
+  (>) (ConversationNumber one) (ConversationNumber other) = one > other
+  (>=) (ConversationNumber one) (ConversationNumber other) = one >= other

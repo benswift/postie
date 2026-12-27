@@ -25,6 +25,7 @@ import cursor as cursor
 import index/ident as ident
 import index/lookup as lookup
 import index/lookup (Summary, Person, Unknown, Known, Several)
+import index/number (ConversationNumber, MessageNumber)
 import index/sql (Index)
 import lists
 import local-time as local-time
@@ -61,7 +62,7 @@ data Wants = { quotes: Bool, headers: Bool, as-json: Bool, alone: Bool }
 -- Choosing
 
 data Chosen
-  | Rows (List I64)
+  | Rows (List MessageNumber)
   -- ^ those that some IDs stand for
   | Asked
   -- ^ the words are a query
@@ -156,10 +157,10 @@ present here one = do
   result/from-option session/moved found
 
 -- | How many messages people wrote later in the conversation, and the last of them.
-later: Ref Index -> Summary -> List (I64, Flags) -> [IO] Result Failure (Option (I64, Summary))
+later: Ref Index -> Summary -> List (MessageNumber, Flags) -> [IO] Result Failure (Option (I64, Summary))
 later database one members = do
   let
-    (_, from-here) = list/break (\(row, _) -> row == one.row) members
+    (_, from-here) = list/break (\(number, _) -> number == one.number) members
     after = list/filter (\each -> lookup/is-shown each && lookup/is-written each) (list/drop 1 from-here)
   case list/last after of
     None -> Ok None
@@ -257,7 +258,7 @@ as-json database here wants one inside replies last = do
 
 -- Conversations
 
-whole-threads: Ref Index -> Session -> Wants -> List I64 -> [IO] Result Failure Unit
+whole-threads: Ref Index -> Session -> Wants -> List ConversationNumber -> [IO] Result Failure Unit
 whole-threads database here wants conversations = do
   _ <-? each-ok (thread database here wants) conversations
   _ <- (if wants.as-json then () else notes here)
@@ -265,7 +266,7 @@ whole-threads database here wants conversations = do
 
 -- | All that people wrote in a conversation, oldest first. The answers of calendar programs
 -- are summed up.
-thread: Ref Index -> Session -> Wants -> I64 -> [IO] Result Failure Unit
+thread: Ref Index -> Session -> Wants -> ConversationNumber -> [IO] Result Failure Unit
 thread database here wants conversation = do
   members <-? session/checked (lookup/conversation-members database conversation)
   let
@@ -289,7 +290,7 @@ thread database here wants conversation = do
 -- | A message of a conversation with what's in its file, and the lines that its sender wrote.
 data Present = { id: String, one: Summary, inside: Opened, meeting: Option Meeting, written: List String }
 
-one-of: Ref Index -> Session -> I64 -> [IO] Result Failure (Option Present)
+one-of: Ref Index -> Session -> MessageNumber -> [IO] Result Failure (Option Present)
 one-of database here row = do
   found <-? session/checked (lookup/summary database row)
   case found of

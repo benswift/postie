@@ -22,6 +22,7 @@ import text/scan as scan
 import index/ident as ident
 import index/lookup as lookup
 import index/lookup (Identity, Unknown, Known, Several, Mailbox)
+import index/number (MessageNumber)
 import index/sql as sql
 import index/sql (Index)
 import index/words as words
@@ -44,7 +45,7 @@ data Found =
   }
 
 data Hit =
-  { message: I64
+  { message: MessageNumber
   , whole: Bool
   -- ^ whether it has all the words itself
   }
@@ -102,7 +103,7 @@ run database order limit search = do
         Ok ((one, other), id))
   rows <-? failing (sqlite/query database statement (values <> [Integer limit]))
   case rows of
-    ((total, hidden), _) : found -> Ok (Found { total, hidden, rows = map (\((whole, _), id) -> Hit { message = id, whole = whole == 1 }) found })
+    ((total, hidden), _) : found -> Ok (Found { total, hidden, rows = map (\((whole, _), id) -> Hit { message = MessageNumber id, whole = whole == 1 }) found })
     [] -> Ok (Found { total = 0, hidden = 0, rows = [] })
 
 is-dated: Search -> Bool
@@ -434,7 +435,7 @@ identified database name other condition = do
   found <-? failing (lookup/identify database name)
   case found of
     Unknown -> Ok other
-    Known rows -> Ok (Where (condition (numbers rows)) [])
+    Known messages -> Ok (Where (condition (numbers (map (\(MessageNumber one) -> one) messages))) [])
     Several count -> Err (Mistaken (string/concat-all [name, " could be any of ", string/from-i64 count, " messages: write more of the ID"]))
 
 numbers: List I64 -> String

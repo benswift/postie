@@ -25,6 +25,7 @@ import index/among as among
 import index/content as content
 import index/entry as entry
 import index/entry (Entry)
+import index/number (ConversationNumber)
 import index/scan as folders
 import index/sql as sql
 import index/sql (Index)
@@ -283,7 +284,7 @@ settle-all database session report = do
   dirty <-? sqlite/query database sql/dirty ()
   settle-some database session report (count dirty) (in-groups 100 (map (\one -> (one.conversation, one.entirely)) dirty))
 
-settle-some: Ref Index -> Session -> (Progress -> [IO] Unit) -> I64 -> List (List (I64, Bool)) -> [IO] Result Error Unit
+settle-some: Ref Index -> Session -> (Progress -> [IO] Unit) -> I64 -> List (List (ConversationNumber, Bool)) -> [IO] Result Error Unit
 settle-some database session report left groups = case groups of
   [] -> Ok ()
   group : rest -> do
@@ -293,7 +294,7 @@ settle-some database session report left groups = case groups of
       Ok ())
     settle-some database session report (wrapping-sub-i64 left (count group)) rest
 
-settle: Ref Index -> Session -> (I64, Bool) -> [IO] Result Error Unit
+settle: Ref Index -> Session -> (ConversationNumber, Bool) -> [IO] Result Error Unit
 settle database session (conversation, entirely) = do
   members <-? store/members database conversation
   _ <-? settle-from database session entirely [] [] members

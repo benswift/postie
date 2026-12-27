@@ -1,6 +1,14 @@
 -- The statements that ask for something in the index or change it. The compiler makes a
 -- typed value of each: see sql.cinch. query/search has those that depend on what's asked.
 
+-- type: message.id MessageNumber
+-- type: detail.message MessageNumber
+-- type: place.message MessageNumber
+-- type: party.message MessageNumber
+-- type: answer.message MessageNumber
+-- type: message.conversation ConversationNumber
+-- type: name.conversation ConversationNumber
+-- type: dirty.conversation ConversationNumber
 -- type: folder.kind Kind
 -- type: message.flags Flags
 -- type: person.mine Bool
@@ -40,11 +48,11 @@ SELECT id FROM folder WHERE path = :path;
 SELECT m.id FROM message m JOIN detail d ON d.message = m.id WHERE m.hash = :hash AND d.digest = :digest LIMIT 1;
 
 -- name: next-message
--- gives: INTEGER
+-- gives: INTEGER AS MessageNumber
 SELECT coalesce(max(id), 0) + 1 FROM message;
 
 -- name: next-conversation
--- gives: INTEGER
+-- gives: INTEGER AS ConversationNumber
 SELECT coalesce(max(conversation), 0) + 1 FROM message;
 
 -- A file that isn't a message has the message 0.
@@ -59,7 +67,7 @@ INSERT INTO detail (message, digest, message_id, subject, people, files, names, 
 VALUES (:message, :digest, :message_id, :subject, :people, :files, :names, :pieces, :loose);
 
 -- name: add-words
--- takes: message INTEGER, subject UTF8, people UTF8, text UTF8, rest UTF8, file UTF8
+-- takes: message MessageNumber, subject UTF8, people UTF8, text UTF8, rest UTF8, file UTF8
 INSERT INTO word (rowid, subject, people, text, rest, file) VALUES (:message, :subject, :people, :text, :rest, :file);
 
 -- name: add-party
@@ -157,6 +165,7 @@ DELETE FROM party WHERE message = :message;
 DELETE FROM answer WHERE message = :message;
 
 -- name: remove-words
+-- takes: message MessageNumber
 DELETE FROM word WHERE rowid = :message;
 
 -- name: remove-detail
