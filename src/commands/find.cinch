@@ -25,7 +25,7 @@ import query/moment (Context)
 import query/parse as parse
 import query/parse (Question, Mistake)
 import query/search as search
-import query/search (Found, Hit, Trouble, Mistaken, Failed, Messages, Conversations)
+import query/search (Found, Hit, Trouble, Mistaken, Failed, Messages, Conversations, Newest, Best)
 import query/token as token
 import query/tree
 import visible as visible
@@ -40,7 +40,8 @@ run given = do
     threads = options/has "threads" given
   session/with-index (\database here -> do
     question <-? asked here "find" given
-    found <-? trouble (search/run database (if threads then Conversations else Messages) most question.search)
+    let order = if options/has "newest" given then Newest else Best here.now
+    found <-? trouble (search/run database (if threads then Conversations else Messages) order most question.search)
     rows <-? each-ok (if threads then conversation database here as-json else message database here as-json (phrases question.search)) found.rows
     last <-? ending database here as-json threads question found
     print (string/concat-all (rows <> [last]))
@@ -151,14 +152,15 @@ outcome threads found =
   let
     kind = if threads then "conversation" else "message"
     shown = count found.rows
+    order = if found.ranked then ", best first" else ", newest first"
   in if found.total == 0 then concat-all ["No ", kind, "s"]
     else if shown < found.total then
-      concat-all [string/from-i64 shown, " of ", string/from-i64 found.total, if threads then " conversations" else "", ", newest first", more shown]
-    else string/concat (describe/plural found.total kind) (if found.total > 1 then ", newest first" else "")
+      concat-all [string/from-i64 shown, " of ", string/from-i64 found.total, if threads then " conversations" else "", order, more shown (if found.ranked then "--all, or --newest" else "or --all")]
+    else string/concat (describe/plural found.total kind) (if found.total > 1 then order else "")
 
--- | How to see more than some rows.
-more: I64 -> String
-more shown = concat-all [" (-n ", string/from-i64 (if shown < 50 then 50 else wrapping-mul-i64 shown 2), ", or --all)"]
+-- | How to see more than some rows, with the other options for that.
+more: I64 -> String -> String
+more shown others = concat-all [" (-n ", string/from-i64 (if shown < 50 then 50 else wrapping-mul-i64 shown 2), ", ", others, ")"]
 
 -- | Why nothing was found: how many messages each part of a query matches by itself, and
 -- the names that are most like one that nobody has.
@@ -178,4 +180,4 @@ nobody (name, close) = concat-all ["Nobody has \"", visible/line name, "\" in a 
 totals: Session -> Question -> Found -> String
 totals here question found = describe/json-line
   ([ ("total", describe/whole-number found.total), ("shown", describe/whole-number (count found.rows)), ("hidden", describe/whole-number found.hidden)
-   , ("query", JStr (written question.search)) ] <> describe/state here)
+   , ("order", JStr (if found.ranked then "best" else "newest")), ("query", JStr (written question.search)) ] <> describe/state here)

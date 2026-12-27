@@ -34,7 +34,7 @@ is-plain letter =
 
 -- | The arguments of a command without the options that agents know from `mu`: with
 -- postie's, where it has some that do the same, and none where it needs none. Its lines
--- have the fields that were asked for, and the newest come first.
+-- have the fields that were asked for.
 without-habits: List String -> List String
 without-habits words = case words of
   [] -> []
@@ -50,7 +50,8 @@ replaced: String -> String -> Option (List String)
 replaced name value =
   if list/elem name ["--maxnum", "--limit", "--max", "--count", "--max-results"] then Some ["-n", value]
   else if list/elem name ["--format", "--output", "-o"] then Some (if string/has-prefix "json" value then ["--json"] else [])
-  else if list/elem name ["--fields", "-f", "--sortfield", "-s", "--sort", "--muhome", "--summary-len"] then Some []
+  else if list/elem name ["--sortfield", "-s", "--sort"] then Some (if string/has-prefix "d" value then ["--newest"] else [])
+  else if list/elem name ["--fields", "-f", "--muhome", "--summary-len"] then Some []
   else None
 
 alone: List (String, List String)

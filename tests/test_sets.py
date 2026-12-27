@@ -41,12 +41,25 @@ queries = st.recursive(
 
 @cache
 def found(world: World, query: str) -> frozenset[str]:
-    rows = world.objects("find", "--all", query)
+    rows = world.objects("find", "--all", "--newest", query)
     total = rows.pop()
     assert total["total"] == total["shown"] == len(rows)
     times = [row["time"] for row in rows]
     assert times == sorted(times, reverse=True)
     return frozenset(place["path"] for row in rows for place in row["places"][:1])
+
+
+@given(queries)
+def test_order(everything: World, query) -> None:
+    """The usual order has the same messages as the one by date. Those that lack a word come
+    last, and the first few are the first of all."""
+    text = written(query)
+    rows = everything.objects("find", "--all", text)[:-1]
+    paths = [row["places"][0]["path"] for row in rows]
+    assert len(paths) == len(set(paths)) and set(paths) == found(everything, text)
+    lacking = [row["words_earlier"] for row in rows]
+    assert lacking == sorted(lacking)
+    assert everything.objects("find", "-n", "3", text)[:-1] == rows[:3]
 
 
 @cache

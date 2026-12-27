@@ -8,6 +8,8 @@
 -- meets all of it except for words that were said earlier. `from:alice lantern` then finds
 -- the answer to a question about lanterns, although only the question has the word.
 --
+-- Those that have all the words can come in the order of how well they fit them.
+--
 -- A message can have copies in several folders. The places in a query are about one copy.
 import algebra/semigroup
 import data/list as list
@@ -34,14 +36,16 @@ import query/tree
 import spelling as spelling
 import strings
 
-export Found (..), Hit (..), Trouble (..), Order (..), Contact (..), run, alone, apart, people, nearest
+export Found (..), Hit (..), Trouble (..), Kind (..), Order (..), Contact (..), run, alone, apart, people, nearest
 
 data Found =
   { total: I64
   , hidden: I64
   -- ^ how many more there are in trash and spam
+  , ranked: Bool
+  -- ^ whether the best come first. Otherwise the newest do
   , rows: List Hit
-  -- ^ messages, or a message of each conversation, newest first
+  -- ^ messages, or a message of each conversation
   }
 
 data Hit =
@@ -55,9 +59,16 @@ data Trouble
   | Failed Error
 
 -- | What each result is.
-data Order
+data Kind
   | Messages
   | Conversations
+
+-- | What comes first.
+data Order
+  | Newest
+  | Best I64
+  -- ^ what fits the words of the query best, going by the time now. That's for words that can be
+  -- anywhere. If it has none, the newest
 
 -- | What a message has to be like.
 data Condition
@@ -74,10 +85,10 @@ data Condition
   -- ^ has none there
   | Where String (List Value)
 
--- | Find the newest messages, or conversations, that a query asks for: up to so many of
--- them, or all if that's less than zero.
-run: Ref Index -> Order -> I64 -> Search -> [IO] Result Trouble Found
-run database order limit search = do
+-- | Find the messages, or conversations, that a query asks for: the first so many of them, or
+-- all if that's less than zero.
+run: Ref Index -> Kind -> Order -> I64 -> Search -> [IO] Result Trouble Found
+run database kind order limit search = do
   places <-? failing (lookup/folders database)
   let parts = case search of
         All several -> several
@@ -91,20 +102,38 @@ run database order limit search = do
     _ -> None) conditions))
   let
     hidden = if reaches-hidden places search then "0" else string/concat-all ["(m.flags & ", bits [Hidden], ") <> 0"]
-    (hits, values) = matches hidden said conditions
-    listed = case order of
-      Messages -> "SELECT coalesce(sum(hidden = 0), 0), coalesce(sum(hidden), 0), 0 FROM hit UNION ALL SELECT * FROM (SELECT whole, 0, id FROM hit WHERE hidden = 0 ORDER BY date DESC, id DESC LIMIT ?)"
-      -- The conversation whose last message is the newest comes first
-      Conversations -> "SELECT count(DISTINCT CASE hidden WHEN 0 THEN conversation END), count(DISTINCT conversation) - count(DISTINCT CASE hidden WHEN 0 THEN conversation END), 0 FROM hit UNION ALL SELECT * FROM (SELECT 1, 0, max(id) FROM hit WHERE hidden = 0 GROUP BY conversation ORDER BY (SELECT max(n.date) FROM message n WHERE n.conversation = hit.conversation) DESC, conversation DESC LIMIT ?)"
-  let statement = sqlite/dynamic (string/concat hits listed) (\row -> do
+    times = case order of
+      Best now | not (list/is-empty said) -> [Integer now]
+      _ -> []
+    ranked = not (list/is-empty times)
+    (hits, values) = matches hidden (if ranked then "bm25(word)" else "0") said conditions
+  let statement = sqlite/dynamic (string/concat hits (listed kind ranked)) (\row -> do
         one <-? sqlite/integer row 0
         other <-? sqlite/integer row 1
         id <-? sqlite/integer row 2
         Ok ((one, other), id))
-  rows <-? failing (sqlite/query database statement (values <> [Integer limit]))
+  rows <-? failing (sqlite/query database statement (values <> times <> [Integer limit]))
   case rows of
-    ((total, hidden), _) : found -> Ok (Found { total, hidden, rows = map (\((whole, _), id) -> Hit { message = MessageNumber id, whole = whole == 1 }) found })
-    [] -> Ok (Found { total = 0, hidden = 0, rows = [] })
+    ((total, hidden), _) : found -> Ok (Found { total, hidden, ranked, rows = map (\((whole, _), id) -> Hit { message = MessageNumber id, whole = whole == 1 }) found })
+    [] -> Ok (Found { total = 0, hidden = 0, ranked, rows = [] })
+
+-- | The rest of a statement that starts with `matches`: how many there are, and then the first
+-- of them. Those that lack some of the words come after the others.
+listed: Kind -> (ranked: Bool) -> String
+listed kind ranked = string/concat-all (case kind of
+  Messages ->
+    [ "SELECT coalesce(sum(hidden = 0), 0), coalesce(sum(hidden), 0), 0 FROM hit UNION ALL SELECT * FROM (SELECT whole, 0, id FROM hit WHERE hidden = 0 ORDER BY "
+    , if ranked then string/concat-all ["whole DESC, ", rank, ", "] else "", "date DESC, id DESC LIMIT ?)" ]
+  -- The conversation whose last message is the newest comes first
+  Conversations ->
+    [ "SELECT count(DISTINCT CASE hidden WHEN 0 THEN conversation END), count(DISTINCT conversation) - count(DISTINCT CASE hidden WHEN 0 THEN conversation END), 0 FROM hit UNION ALL SELECT * FROM (SELECT 1, 0, max(id) FROM hit WHERE hidden = 0 GROUP BY conversation ORDER BY "
+    , if ranked then string/concat-all ["max(whole) DESC, min(", rank, "), "] else "", "(SELECT max(n.date) FROM message n WHERE n.conversation = hit.conversation) DESC, conversation DESC LIMIT ?)" ])
+
+-- | How well a message fits the words, less being better. One from today counts three times as
+-- much as a very old one, and one from 90 days ago twice as much. On searches from the past,
+-- other curves did no better, and neither did more weight for the subject.
+rank: String
+rank = "score * (1 + 180.0 / (90 + max(? - date, 0) / 86400.0))"
 
 is-dated: Search -> Bool
 is-dated part = case part of
@@ -168,9 +197,10 @@ rarest-first database expressions = if list/length-nat expressions < 2 then Ok e
   Ok (map snd (list/sort-by (on order fst) counted))
 
 -- | The start of a statement: a table `hit` of the messages that meet some conditions. `said`
--- has the expressions of those that are `Saying`.
-matches: (hidden: String) -> (said: List String) -> List Condition -> (String, List Value)
-matches hidden said conditions =
+-- has the expressions of those that are `Saying`, and `score` is worked out for each message
+-- that matches them all.
+matches: (hidden: String) -> (score: String) -> (said: List String) -> List Condition -> (String, List Value)
+matches hidden score said conditions =
   let
     avoided = list/filter-map (\one -> case one of
       Avoiding expression -> Some expression
@@ -191,10 +221,11 @@ matches hidden said conditions =
             -- One of the words is what completes them
             <> (if just-words then [(string/concat "m.id " matching, [Text (joined-by " OR " said)])] else [])
             <> (if list/is-empty avoided then [] else
-              [(string/concat-all ["m.id ", matching, " OR NOT EXISTS (SELECT 1 FROM message e WHERE e.conversation = m.conversation AND e.date <= m.date AND e.id ", matching, ")"], [Text whole, Text (joined-by " OR " avoided)])]))
+              [(string/concat-all ["f.id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM message e WHERE e.conversation = m.conversation AND e.date <= m.date AND e.id ", matching, ")"], [Text (joined-by " OR " avoided)])]))
       in
         ( string/concat-all
-            [ "WITH near AS (SELECT ", columns, "m.id ", matching, " AS whole FROM (", list/foldl also-told first-told more, ") t CROSS JOIN message m ON m.conversation = t.conversation AND m.date >= t.since WHERE ", sql
+            [ "WITH fit AS MATERIALIZED (SELECT rowid AS id, ", score, " AS score FROM word WHERE word MATCH ?), near AS (SELECT ", columns, "f.id IS NOT NULL AS whole, f.score AS score FROM ("
+            , list/foldl also-told first-told more, ") t CROSS JOIN message m ON m.conversation = t.conversation AND m.date >= t.since LEFT JOIN fit f ON f.id = m.id WHERE ", sql
             , "), hit AS MATERIALIZED (SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY conversation, hidden ORDER BY whole DESC, date, id) AS place FROM near) WHERE whole OR place = 1) " ]
         , Text whole : map Text said <> values )
     -- A conversation where the only word was said has a message that says it
@@ -202,7 +233,7 @@ matches hidden said conditions =
       let (source, (sql, values)) = case merged conditions of
             Matching expression : rest -> ("word CROSS JOIN message m ON m.id = word.rowid", joined " AND " (("word MATCH ?", [Text expression]) : map where-clause rest))
             _ -> ("message m", where-clause (together conditions))
-      in (string/concat-all ["WITH hit AS MATERIALIZED (SELECT ", columns, "1 AS whole FROM ", source, " WHERE ", sql, ") "], values)
+      in (string/concat-all ["WITH hit AS MATERIALIZED (SELECT ", columns, "1 AS whole, ", score, " AS score FROM ", source, " WHERE ", sql, ") "], values)
 
 -- | The conversations where an expression matches, and since when. The word lists come first in
 -- these joins, because SQLite can't tell that they're the quickest way to the messages.
@@ -227,7 +258,7 @@ bits flags = string/from-i64 (flag/to-bits (flag/from-list flags))
 alone: Ref Index -> Search -> [IO] Result Trouble (List (String, I64))
 alone database search = case search of
   All parts | list/length-nat parts > 1 -> each-ok (\part -> do
-    found <-? run database Messages 0 part
+    found <-? run database Messages Newest 0 part
     Ok (tree/written part, found.total)) parts
   _ -> Ok []
 

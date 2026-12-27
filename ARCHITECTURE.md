@@ -139,6 +139,14 @@ Alice's answer to a question about lanterns that way. The output marks such a
 message, because it doesn't have the words itself. The rule holds for words that
 can be anywhere, at the top level of a query.
 
+If a query has words that can be anywhere, the messages that have them all are
+ranked by the `bm25` of SQLite's full-text search, which goes by how rare the
+words are and how much of a message they make up. That's multiplied by a number
+for the message's age: 3 for one from today, 2 for one from 90 days ago, and
+close to 1 after some years. The messages whose words were said earlier in the
+conversation come after those. A conversation has the place of its best message.
+Other queries give the newest first, as do `--newest` and `read`.
+
 A message can have copies in several folders. The places in a query are about one
 of them, so `account:work in:inbox` finds what's in the inbox of that account.
 

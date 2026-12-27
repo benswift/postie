@@ -59,7 +59,7 @@ others = [("search", "find"), ("view", "read"), ("show", "read"), ("cat", "read"
 -- | The options of a command: those that stand alone, and those with a value.
 takes: String -> Option (List String, List String)
 takes command = case command of
-  "find" -> Some (["all", "threads", "json"], ["n"])
+  "find" -> Some (["all", "newest", "threads", "json"], ["n"])
   "read" -> Some (["thread", "quotes", "headers", "json"], [])
   "save" -> Some ([], ["to"])
   "path" -> Some ([], [])

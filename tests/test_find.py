@@ -59,7 +59,7 @@ def mail(world: World) -> World:
 
 
 def test_the_newest_come_first_and_the_end_says_how_many(mail: World) -> None:
-    lines = mail.says("find", "report").splitlines()
+    lines = mail.says("find", "subject:report").splitlines()
     assert len(lines) == 21
     assert re.fullmatch(
         r"\w{6}  2026-10-30 09:00  Alice Baker  Report 30  \[home/INBOX\]", lines[0]
@@ -69,13 +69,80 @@ def test_the_newest_come_first_and_the_end_says_how_many(mail: World) -> None:
         lines[-1],
     )
     assert (
-        mail.says("find", "report", "-n", "3")
+        mail.says("find", "subject:report", "-n", "3")
         .splitlines()[-1]
         .startswith("3 of 30, newest first (-n 50, or --all)")
     )
-    every = mail.says("find", "--all", "report").splitlines()
+    every = mail.says("find", "--all", "subject:report").splitlines()
     assert len(every) == 31
     assert every[-1].startswith("30 messages, newest first; 2 more")
+    assert mail.says("find", "--newest", "report").splitlines()[:-1] == lines[:-1]
+
+
+@pytest.fixture
+def lanterns(world: World) -> World:
+    now = datetime.now(ZONE)
+    hay = " ".join(f"word{number}" for number in range(300))
+    for name, days, subject, text, answers in [
+        ("passing", 1, "News", f"{hay} lantern", ()),
+        ("new", 2, "The lantern", "Where is the lantern?", ()),
+        ("spring", 200, "The lantern", "Where is the lantern?", ()),
+        ("old", 3000, "The lantern", "Where is the lantern?", ()),
+        ("kettle", 6, "Kettle", "Where is the kettle?", ()),
+        ("wombat", 5, "Wombat", "Where is the wombat?", ("kettle",)),
+        ("both", 1000, "Kettle", "The kettle of the wombat", ()),
+        *((f"kettle{number}", 3, "Kettle", "Where is the kettle?", ()) for number in range(5)),
+    ]:
+        world.put(
+            letter(
+                ALICE, HOME, subject, text, when=now - timedelta(days), name=name, answers=answers
+            )
+        )
+    world.make()
+    return world
+
+
+def test_the_best_come_first_if_a_query_has_words(lanterns: World) -> None:
+    # A message about a word is better than one that has it somewhere, and a new one is
+    # better than the same from years ago
+    assert lanterns.best("lantern") == ["new", "spring", "old", "passing"]
+    assert lanterns.names("lantern") == ["passing", "new", "spring", "old"]
+    assert lanterns.best("lantern older_than:1w") == ["spring", "old"]
+    # A rare word is worth more than one that many have
+    assert lanterns.best("kettle OR wombat newer_than:1w")[0] == "wombat"
+    assert lanterns.names("kettle OR wombat newer_than:1w")[0].startswith("kettle")
+    # One that lacks a word, which an earlier message has, comes after those with all
+    assert lanterns.best("kettle wombat") == ["both", "wombat"]
+    assert lanterns.names("kettle wombat") == ["wombat", "both"]
+    # Words in a certain place don't rank
+    assert lanterns.best("subject:news OR subject:lantern")[0] == "passing"
+
+
+def test_the_best_conversations_come_first(lanterns: World) -> None:
+    def threads(*words: str) -> list[str]:
+        rows = lanterns.objects("find", "--threads", *words)[:-1]
+        return [row["message_id"].removesuffix("@mail.example") for row in rows]
+
+    assert threads("lantern") == ["new", "spring", "old", "passing"]
+    assert threads("lantern", "--newest") == ["passing", "new", "spring", "old"]
+    # Each by the last message in it
+    assert threads("kettle wombat") == ["both", "wombat"]
+    assert threads("kettle wombat", "--newest") == ["wombat", "both"]
+
+
+def test_the_end_says_what_comes_first(lanterns: World) -> None:
+    def end(*words: str) -> str:
+        return lanterns.says("find", *words).splitlines()[-1].partition("; as of")[0]
+
+    assert end("lantern") == "4 messages, best first"
+    assert end("lantern", "-n", "3") == "3 of 4, best first (-n 50, --all, or --newest)"
+    assert end("lantern", "--newest", "-n", "3") == "3 of 4, newest first (-n 50, or --all)"
+    assert end("lantern", "--threads") == "4 conversations, best first"
+    assert end("subject:lantern") == "3 messages, newest first"
+    assert end("lantern subject:news") == "1 message"
+    for words, order in [("lantern", "best"), ("subject:lantern", "newest")]:
+        assert lanterns.objects("find", words)[-1]["order"] == order
+    assert lanterns.objects("find", "lantern", "--newest")[-1]["order"] == "newest"
 
 
 def test_trash_and_spam_only_count_if_named(mail: World) -> None:
@@ -352,6 +419,10 @@ def test_mistakes_say_what_to_write(mail: World) -> None:
     assert (
         mail.fails("find", "--maxnum=3", "date:3w..", "tea").splitlines()[1]
         == "Try: postie find -n 3 'newer_than:3w tea'"
+    )
+    assert (
+        mail.fails("find", "--sortfield=date", "-z", "form:alice").splitlines()[1]
+        == "Try: postie find --newest from:alice"
     )
     assert mail.fails("find", "in:nowhere") == (
         'postie: there\'s no folder called "nowhere". There are: home/INBOX, home/Junk Email, home/Trash, work/INBOX\n'

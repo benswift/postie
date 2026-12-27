@@ -5,7 +5,7 @@ text: String
 text = """
 postie finds and reads mail in a local copy. It can't send, move or change any.
 
-  postie find from:alice budget              all of these, newest first, 20 at a time
+  postie find from:alice budget              all of these, best first, 20 at a time
   postie find 'from:alice OR from:bob' after:2026-10-01
   postie find '"budget report"' in:sent newer_than:3w
   postie find with:alice has:attachment --threads
@@ -41,7 +41,9 @@ an ID does. "you" is the owner of the mail, and "answered" is what the owner ans
 "words in an earlier message" marks one that lacks some of the words itself, such as an
 answer to a message that has them.
 
-find    -n N (how many), --all, --threads (a line for each conversation), --json
+find    -n N (how many), --all, --newest, --threads (conversations), --json
+        A search for words gives the best first: rare words and new messages count for
+        more. --newest gives the newest first, as does a search without words
 read    --thread, --quotes (with what's quoted), --headers, --json
 save    --to DIR (or the current folder). It never replaces a file
 people  -n N, --all, --json. Those you wrote to last come first

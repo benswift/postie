@@ -135,6 +135,10 @@ class World:
 
     def names(self, *words: str) -> list[str]:
         """The names of the messages that a query finds, newest first."""
+        return self.best("--newest", *words)
+
+    def best(self, *words: str) -> list[str]:
+        """The names of the messages that a query finds, in the usual order."""
         found = self.objects("find", "--all", *words)
         return [str(one["message_id"]).removesuffix("@mail.example") for one in found[:-1]]
 

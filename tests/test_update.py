@@ -91,7 +91,7 @@ def test_much_new_mail_is_left_to_update(world: World) -> None:
         "3001 new messages aren't in the index yet: run postie update"
     ]
     world.make()
-    assert "20 of 3001, newest first" in world.says("find", "many")
+    assert "20 of 3001, best first" in world.says("find", "many")
 
 
 def test_other_addresses_or_another_maildir_make_it_again(world: World) -> None:

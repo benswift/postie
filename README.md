@@ -39,7 +39,10 @@ Yes, a big one.
 ```
 
 - `postie find` lists messages, or conversations with `--threads`. The search
-  words are Gmail's, such as `from:alice has:attachment newer_than:3w`.
+  words are Gmail's, such as `from:alice has:attachment newer_than:3w`. A search
+  for words gives the best matches first, going by how rare the words are, how
+  much of a message they make up and how old it is. `--newest` gives the newest
+  first.
 - `postie read` prints messages as text, without what they quote. `--thread`
   prints a whole conversation.
 - `postie save` writes attachments to files, and never over one that's there.

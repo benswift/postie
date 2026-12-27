@@ -45,7 +45,7 @@ ending: Session -> I64 -> I64 -> String
 ending here total shown = concat-all
   [ if total == 0 then "Nobody" else if total == 1 then "1 person" else concat-all
       [ if shown < total then string/concat (string/from-i64 shown) " of " else "", string/from-i64 total, " people, those you wrote to last first"
-      , if shown < total then find/more shown else "" ]
+      , if shown < total then find/more shown "or --all" else "" ]
   , "; ", session/as-of here ]
 
 object: Session -> Contact -> String
