@@ -15,7 +15,6 @@ import lists
 import mail/flag as flag
 import mail/flag (Flags, Replied, Draft, Hidden, Response)
 import mail/mailbox (Kind)
-import mail/mailbox as mailbox
 import strings
 
 export Person (..), Copy (..), Summary (..), summaries, summary, answered-sql, short-id
@@ -84,16 +83,16 @@ summary database row = do
       let role at = option/from [] (list/nth at people)
       Ok (Some (Summary
         { row, hash = known.hash, conversation = known.conversation, thread = known.thread, date = known.date
-        , flags = flag/from-bits known.flags, answered, message-id = known.message-id, subject = known.subject
+        , flags = known.flags, answered, message-id = known.message-id, subject = known.subject
         , from = role 0, to = role 1, cc = role 2, bcc = role 3
         , files = list/filter (\one -> one /= "") (scan/string-split-on "\n" known.files)
-        , copies = map (\one -> Copy { folder = one.path, name = one.name, kind = mailbox/from-number one.kind }) copies
+        , copies = map (\one -> Copy { folder = one.path, name = one.name, kind = one.kind }) copies
         }))
 
 persons: Ref Index -> List I64 -> [IO] Result Error (List Person)
 persons database numbers = do
   found <-? sqlite/query-each database sql/person numbers
-  Ok (map (\one -> Person { address = one.address, name = one.name, mine = one.mine == 1 }) (option/cat-options found))
+  Ok (map (\one -> Person { address = one.address, name = one.name, mine = one.mine }) (option/cat-options found))
 
 -- IDs
 
@@ -146,7 +145,7 @@ conversation-of database row = sqlite/query-opt database sql/conversation-of row
 conversation-members: Ref Index -> I64 -> [IO] Result Error (List (I64, Flags))
 conversation-members database conversation = do
   found <-? sqlite/query database sql/conversation-members conversation
-  Ok (map (\one -> (one.id, flag/from-bits one.flags)) found)
+  Ok (map (\one -> (one.id, one.flags)) found)
 
 -- | Whether a message is somewhere besides trash and spam.
 is-shown: (I64, Flags) -> Bool
@@ -167,7 +166,7 @@ data Mailbox = { number: I64, path: String, kind: Kind }
 folders: Ref Index -> [IO] Result Error (List Mailbox)
 folders database = do
   found <-? sqlite/query database sql/folders ()
-  Ok (map (\one -> Mailbox { number = one.id, path = one.path, kind = mailbox/from-number one.kind }) found)
+  Ok (map (\one -> Mailbox { number = one.id, path = one.path, kind = one.kind }) found)
 
 -- | A folder's name for people. The maildir itself can be a folder too.
 folder-name: String -> String

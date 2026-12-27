@@ -281,7 +281,7 @@ entry-of session path = do
 settle-all: Ref Index -> Session -> (Progress -> [IO] Unit) -> [IO] Result Error Unit
 settle-all database session report = do
   dirty <-? sqlite/query database sql/dirty ()
-  settle-some database session report (count dirty) (in-groups 100 (map (\one -> (one.conversation, one.entirely == 1)) dirty))
+  settle-some database session report (count dirty) (in-groups 100 (map (\one -> (one.conversation, one.entirely)) dirty))
 
 settle-some: Ref Index -> Session -> (Progress -> [IO] Unit) -> I64 -> List (List (I64, Bool)) -> [IO] Result Error Unit
 settle-some database session report left groups = case groups of

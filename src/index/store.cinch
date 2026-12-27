@@ -120,7 +120,7 @@ complete database = do
 -- the next update lists it.
 folder-number: Ref Index -> String -> [IO] Result Error I64
 folder-number database path = do
-  _ <-? sqlite/exec database sql/add-folder (sql/AddFolderParams { path, kind = mailbox/number (mailbox/kind path) })
+  _ <-? sqlite/exec database sql/add-folder (sql/AddFolderParams { path, kind = mailbox/kind path })
   sqlite/query-unique database sql/folder-called path
 
 -- Adding
@@ -154,7 +154,7 @@ mix database id written entry = do
     None -> Ok ()
     Some known -> do
       let
-        flags = flag/from-bits known.flags
+        flags = known.flags
         names = ident/unpacked known.names
         conversation = known.conversation
       parents <-? (if flag/has Mine flags && not (flag/has Forward flags) then sqlite/query database sql/answers-of id else Ok entry.parents)
@@ -169,7 +169,7 @@ mix database id written entry = do
         _ <-? each-ok (merge database conversation) (unique (list/filter (\one -> one /= conversation) (option/cat-options elsewhere)))
         _ <-? link database conversation all-names
         _ <-? sqlite/exec database sql/set-names (sql/SetNamesParams { names = ident/packed all-names, message = id })
-        _ <-? sqlite/exec database sql/set-message (sql/SetMessageParams { date, position, flags = flag/to-bits (flag/add Mixed flags), id })
+        _ <-? sqlite/exec database sql/set-message (sql/SetMessageParams { date, position, flags = flag/add Mixed flags, id })
         _ <-? note-answers database id (flag/has Mine flags) entry
         if date == known.date then Ok () else soil database True conversation
 
@@ -181,8 +181,8 @@ pass-over database place = add-place database place 0
 refresh: Ref Index -> I64 -> [IO] Result Error Unit
 refresh database message = do
   copies <-? sqlite/query database sql/copies message
-  let flags = merged (map (\one -> copy-flags one.name (mailbox/from-number one.kind)) copies)
-  sqlite/exec database sql/set-flags (sql/SetFlagsParams { kept = bit-not-i64 (flag/to-bits (flag/both of-any of-all)), added = flag/to-bits flags, id = message })
+  let added = merged (map (\one -> copy-flags one.name one.kind) copies)
+  sqlite/exec database sql/set-flags (sql/SetFlagsParams { among = flag/both of-any of-all, added, id = message })
 
 copy-flags: String -> mailbox/Kind -> Flags
 copy-flags name kind =
@@ -222,7 +222,7 @@ add database mine date new = do
   _ <-? (if any is-elsewhere said then soil database False conversation else Ok ())
   people <-? each-ok (each-ok (person-number database mine)) [new.from, new.to, new.cc, new.bcc]
   _ <-? sqlite/exec database sql/add-message (sql/AddMessageParams
-    { id, hash = new.hash, conversation, date, flags = flag/to-bits (if is-mine then flag/add Mine new.flags else new.flags), position = new.position })
+    { id, hash = new.hash, conversation, date, flags = if is-mine then flag/add Mine new.flags else new.flags, position = new.position })
   _ <-? sqlite/exec database sql/add-detail (sql/AddDetailParams
     { message = id, digest = new.digest, message-id = new.message-id, subject = new.subject
     , people = string/join (map (\role -> string/join (map string/from-i64 role) ",") people) ";", files = string/join new.files "\n"
@@ -262,7 +262,7 @@ person-number database mine one = do
         looked-for = words/fold (string/concat-all [name, " <", one.email, ">"])
         joined = strings/replace "'" "" looked-for
       _ <-? sqlite/exec database sql/add-person (sql/AddPersonParams
-        { address, name, mine = if list/elem address mine then 1 else 0
+        { address, name, mine = list/elem address mine
         , words = if joined == looked-for then looked-for else string/concat-all [looked-for, " ", joined] })
       id <- sqlite/last-insert-rowid database
       Ok id
@@ -276,7 +276,7 @@ data Member = { id: I64, date: I64, hash: I64, digest: I64, flags: Flags, pieces
 members: Ref Index -> I64 -> [IO] Result Error (List Member)
 members database conversation = do
   found <-? sqlite/query database sql/members conversation
-  Ok (map (\one -> Member { id = one.id, date = one.date, hash = one.hash, digest = one.digest, flags = flag/from-bits one.flags, pieces = one.pieces, loose = one.loose }) found)
+  Ok (map (\one -> Member { id = one.id, date = one.date, hash = one.hash, digest = one.digest, flags = one.flags, pieces = one.pieces, loose = one.loose }) found)
 
 -- | What the other messages of a conversation say, for one that may quote them: what each
 -- sender wrote, and what the earlier ones quote.
@@ -291,7 +291,7 @@ is-before one other =
 
 -- | Note that the quotes of a conversation have to be compared again.
 soil: Ref Index -> Bool -> I64 -> [IO] Result Error Unit
-soil database entirely conversation = sqlite/exec database sql/soil (sql/SoilParams { conversation, entirely = if entirely then 1 else 0 })
+soil database entirely conversation = sqlite/exec database sql/soil (sql/SoilParams { conversation, entirely })
 
 -- | Give names to a conversation.
 link: Ref Index -> I64 -> List I64 -> [IO] Result Error Unit
@@ -311,7 +311,7 @@ merge database into other = do
   _ <-? sqlite/exec database sql/join-conversations (sql/JoinConversationsParams { into, other })
   entirely <-? sqlite/query-opt database sql/how-dirty other
   _ <-? sqlite/exec database sql/clean other
-  soil database (entirely == Some 1) into
+  soil database (option/from False entirely) into
 
 -- | Put other words in place of a message's, after its quotes have been compared again.
 reword: Ref Index -> I64 -> Entry -> Rest -> [IO] Result Error Unit
@@ -344,7 +344,7 @@ forget database places = do
 -- index of such a message has to be worked out again.
 mixed-with: Ref Index -> List I64 -> [IO] Result Error (List Place)
 mixed-with database places = do
-  let mixed = flag/to-bits (flag/from-list [Mixed])
+  let mixed = flag/from-list [Mixed]
   messages <-? sqlite/query-each database sql/mixed-at (map (\id -> sql/MixedAtParams { id, mixed }) places)
   copies <-? each-ok (\id -> sqlite/query database sql/copies id) (unique (option/cat-options messages))
   let is-lost = among/held places

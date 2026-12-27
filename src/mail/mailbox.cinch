@@ -1,8 +1,9 @@
 -- What the folders of a mail account are for, going by their names.
 import data/list as list
+import sqlite (Stored)
 import text/scan as scan
 
-export Kind (..), kind, number, from-number, from-word, word, is-hidden
+export Kind (..), kind, from-word, word, is-hidden
 
 data Kind
   | Inbox
@@ -40,16 +41,18 @@ named name =
 every: List (Kind, I64, String)
 every = [(Inbox, 1, "inbox"), (Sent, 2, "sent"), (Archive, 3, "archive"), (Trash, 4, "trash"), (Spam, 5, "spam"), (Drafts, 6, "drafts"), (Other, 0, "")]
 
+-- | The index has a kind as its number.
+instance Stored Kind I64
+  to-stored = number
+  from-stored = from-number
+
 number: Kind -> I64
 number wanted = case list/find (\(one, _, _) -> one == wanted) every of
   Some (_, code, _) -> code
   None -> 0
 
-#[inline(never)]
-from-number: I64 -> Kind
-from-number code = case list/find (\(_, one, _) -> one == code) every of
-  Some (found, _, _) -> found
-  None -> Other
+from-number: I64 -> Option Kind
+from-number code = map (\(found, _, _) -> found) (list/find (\(_, one, _) -> one == code) every)
 
 -- | The kind that a word in a query means.
 from-word: String -> Option Kind

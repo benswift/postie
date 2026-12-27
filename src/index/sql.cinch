@@ -6,6 +6,9 @@
 import sqlite (Conn, ReadWrite)
 import sqlite/reflect
 
+import mail/flag (Flags)
+import mail/mailbox (Kind)
+
 snapshot sql = "sql.json"
 
 -- | An open index.

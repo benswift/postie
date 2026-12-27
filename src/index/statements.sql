@@ -1,6 +1,11 @@
 -- The statements that ask for something in the index or change it. The compiler makes a
 -- typed value of each: see sql.cinch. query/search has those that depend on what's asked.
 
+-- type: folder.kind Kind
+-- type: message.flags Flags
+-- type: person.mine Bool
+-- type: dirty.entirely Bool
+
 -- Settings
 
 -- An update that was stopped as it began leaves a file without tables.
@@ -86,8 +91,10 @@ UPDATE message SET date = :date, position = :position, flags = :flags WHERE id =
 -- name: copies
 SELECT p.id, p.name, p.folder, f.path, f.kind FROM place p JOIN folder f ON f.id = p.folder WHERE p.message = :message ORDER BY f.kind, f.path, p.name;
 
+-- Of the flags in `among`, a message then has those that are in `added` too.
 -- name: set-flags
-UPDATE message SET flags = (flags & :kept) | :added WHERE id = :id;
+-- takes: among Flags, added Flags
+UPDATE message SET flags = (flags & ~:among) | :added WHERE id = :id;
 
 -- Conversations
 
@@ -134,6 +141,7 @@ SELECT message FROM place WHERE id = :id;
 DELETE FROM place WHERE id = :id;
 
 -- name: mixed-at
+-- takes: mixed Flags
 SELECT p.message FROM place p JOIN message m ON m.id = p.message WHERE p.id = :id AND m.flags & :mixed <> 0;
 
 -- name: count-places

@@ -1,8 +1,9 @@
 -- What is known of a message besides its words.
 import data/list as list
 import data/machine
+import sqlite (Stored)
 
-export Flag (..), Flags, none, from-list, has, add, both, common, to-bits, from-bits
+export Flag (..), Flags, none, from-list, has, add, both, common, to-bits
 
 data Flag
   | Seen
@@ -33,7 +34,7 @@ data Flag
 -- means changing the version of its schema.
 data Flags
   | Flags I64
-  deriving (Eq, Show)
+  deriving (Eq, Show, Stored)
 
 bit: Flag -> I64
 bit flag = case flag of
@@ -73,6 +74,3 @@ common (Flags one) (Flags other) = Flags (bit-and-i64 one other)
 
 to-bits: Flags -> I64
 to-bits (Flags bits) = bits
-
-from-bits: I64 -> Flags
-from-bits bits = Flags bits
