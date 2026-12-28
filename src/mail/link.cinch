@@ -34,7 +34,7 @@ copied source kept at out =
         end = cursor/run is-url source next
         start = beginning source found
       in if found >= bytes/len source then cursor/push source kept (bytes/len source) out
-        else case target (cursor/slice source found end) of
+        else case destination (cursor/slice source found end) of
           Some inside | start >= kept -> copied source end end (builder/push-bytes (cursor/push source kept start out) inside)
           _ -> copied source kept end out
     else cursor/push source kept (bytes/len source) out
@@ -63,8 +63,8 @@ back source at =
     else at
 
 -- | The link in the parameter `url` of another.
-target: Bytes -> Option Bytes
-target link =
+destination: Bytes -> Option Bytes
+destination link =
   let
     size = bytes/len link
     question = cursor/find 63 link 0
