@@ -220,7 +220,8 @@ ends with status 71.
   a record that was made of constants alone, as in a loop that starts from
   `Stats { low = 0, high = 0 }`. Make that record in a function with
   `#[inline(never)]` that takes one of the fields, like `nothing` in
-  src/options.cinch. Only an optimised build shows this.
+  src/options.cinch. A quick build doesn't show this, because it links the
+  finished library.
 - With `CINCH_BASE_ARTIFACT=0`, `cinch build` can stop with "ownership verifier
   rejected …, which is not alive here". Passing on a constructor written in
   place set it off, as in `pressed == Typed '?'`. Give the constant a name.
