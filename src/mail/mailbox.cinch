@@ -27,6 +27,7 @@ first-known names = case names of
     Other -> first-known rest
     found -> found
 
+-- workaround: enum-from-nested-case
 #[inline(never)]
 named: String -> Kind
 named name =

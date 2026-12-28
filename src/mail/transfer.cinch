@@ -27,6 +27,7 @@ data Encoding
 
 -- | The encoding that a Content-Transfer-Encoding names. One that isn't known leaves
 -- the body as it is.
+-- workaround: enum-from-nested-case
 #[inline(never)]
 named: String -> Encoding
 named written = case scan/string-downcase-ascii (first-word (scan/string-strip written)) of

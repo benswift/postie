@@ -71,6 +71,7 @@ canonical name =
     None -> unquoted
     Some at -> scan/string-take at unquoted
 
+-- workaround: enum-from-nested-case
 #[inline(never)]
 family: String -> Family
 family name = case name of

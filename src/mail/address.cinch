@@ -83,6 +83,7 @@ atom-stop: Bytes -> Nat -> I64 -> Nat
 atom-stop source at byte =
   atom-end source (if byte == 61 then encoded/word-end source at else at)
 
+-- workaround: enum-from-nested-case
 #[inline(never)]
 kind-of: I64 -> Kind
 kind-of byte =

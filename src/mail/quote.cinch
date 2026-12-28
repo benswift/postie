@@ -32,6 +32,7 @@ data Nature
   deriving (Eq)
 
 -- | What a message with this subject is, if it names one that it answers or not.
+-- workaround: enum-from-nested-case
 #[inline(never)]
 nature: String -> (answers: Bool) -> Nature
 nature subject answers =

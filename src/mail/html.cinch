@@ -500,6 +500,7 @@ letter mark = case mark of
   Headers -> 104
   Signed -> 115
 
+-- workaround: enum-from-nested-case
 #[inline(never)]
 mark-of: I64 -> Mark
 mark-of byte = if byte == 105 then Introduction else if byte == 104 then Headers else if byte == 115 then Signed else Unmarked

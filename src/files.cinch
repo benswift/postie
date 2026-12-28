@@ -83,6 +83,7 @@ details-in slot =
     , written = wrapping-u64-to-i64 (bytes/load-le64 slot 24)
     }
 
+-- workaround: enum-from-nested-case
 #[inline(never)]
 kind-of: I64 -> Kind
 kind-of code = if code == 1 then Regular else if code == 2 then Folder else Other

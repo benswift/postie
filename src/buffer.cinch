@@ -10,6 +10,7 @@ foreign import ccall "memmove" memmove: I64 -> I64 -> I64 -> [IO] I64
 foreign import ccall "strlen" strlen: I64 -> [IO] I64
 
 -- | Keep a buffer alive until a foreign call that was given its address returns.
+-- workaround: buffer-freed-before-c
 #[inline(never)]
 hold: forall a. Bytes -> a -> a
 hold buffer result = let _ = bytes/len buffer in result
