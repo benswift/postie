@@ -216,6 +216,11 @@ ends with status 71.
   constant too early. `bytes/match-range` does it when the constant reaches it
   as an argument. Building with `CINCH_BASE_ARTIFACT=0`, as tools/build.sh does,
   avoids it.
+- With `CINCH_BASE_ARTIFACT=0`, a program can crash with SIGSEGV when it updates
+  a record that was made of constants alone, as in a loop that starts from
+  `Stats { low = 0, high = 0 }`. Make that record in a function with
+  `#[inline(never)]` that takes one of the fields, like `nothing` in
+  src/options.cinch. Only an optimised build shows this.
 - With `CINCH_BASE_ARTIFACT=0`, `cinch build` can stop with "ownership verifier
   rejected …, which is not alive here". Passing on a constructor written in
   place set it off, as in `pressed == Typed '?'`. Give the constant a name.

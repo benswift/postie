@@ -20,7 +20,13 @@ data Given = { options: List (String, String), words: List String }
 -- | Sort the words of a command line, or say what's wrong with them. The lists hold the
 -- options that stand alone and those that take a value.
 read: String -> (alone: List String) -> (valued: List String) -> List String -> Result String Given
-read command alone valued words = sorted (concat-all [command, " takes ", listed (alone <> valued)]) alone valued words (Given { options = [], words = [] })
+read command alone valued words = sorted (concat-all [command, " takes ", listed (alone <> valued)]) alone valued words (nothing [])
+
+-- | A record of constants alone goes in memory that can't be written to, but `sorted` writes
+-- to the one that it's given. workaround: constant-record-updated
+#[inline(never)]
+nothing: List (String, String) -> Given
+nothing options = Given { options, words = [] }
 
 listed: List String -> String
 listed names = if list/is-empty names then "no options" else string/join (map dashed names) ", "
