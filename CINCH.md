@@ -323,7 +323,7 @@ shared machine.
   LLVM only show up in `cinch build`.
 - The default build isn't optimised. Release builds use `--opt-level 3` and
   `CINCH_BASE_ARTIFACT=0`. Without the second, nothing from the library is
-  inlined into our code, and indexing takes nearly twice as long.
+  inlined into our code, and indexing takes 1.3 times as long.
 - An optimised program can fail where a quick build works, so run the tests with
   one before a release.
 - If linking reports undefined `…@OO.app`, build with `CINCH_BASE_ARTIFACT=0`.

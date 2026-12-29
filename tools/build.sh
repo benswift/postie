@@ -7,7 +7,7 @@
 #
 # The compiler normally links its standard library as a finished object. The optimised
 # build compiles the library with the program instead, which lets LLVM inline it and
-# makes the program about half as fast again.
+# makes indexing 1.3 times as fast.
 set -eu
 cd "$(dirname "$0")/.."
 
