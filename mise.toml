@@ -1,5 +1,7 @@
 [tools]
 rust = "1.100.1"
+# Cinch needs Clang 19 or newer. tools/setup.sh links it as `clang`, and macOS has its own.
+"conda:clang-21" = { version = "21.1.8", os = ["linux"] }
 python = "3.14"
 uv = "latest"
 shellcheck = "latest"
@@ -14,11 +16,7 @@ version_regex = 'PRODUCT,[\d.]+,(\d+/sqlite-amalgamation-\d+)\.zip'
 version_expr = 'map(versions, { replace(#, "/sqlite-amalgamation-", ".") })'
 
 [env]
-_.path = [
-  ".work/llvm/usr/lib/llvm-21/bin",
-  "/usr/lib/llvm-21/bin",
-  ".work/cinch/seed/target/release",
-]
+_.path = [".work/cinch/seed/target/release", ".work/bin"]
 
 [tasks.setup]
 description = "Fetch and build the compiler, SQLite and cinch-sqlite"
