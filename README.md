@@ -83,5 +83,5 @@ takes about 1.5 GB. It doesn't need root.
 ## Licence
 
 [MIT](LICENSE). The tables in `src/index/unicode.cinch` are derived from the
-[Unicode Character Database](https://www.unicode.org/ucd/), © Unicode, Inc., under
-the [Unicode License v3](https://www.unicode.org/license.txt).
+[Unicode Character Database](https://www.unicode.org/ucd/), © Unicode, Inc.,
+under the [Unicode License v3](https://www.unicode.org/license.txt).
