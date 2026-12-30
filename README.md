@@ -1,22 +1,22 @@
 # postie
 
-An index of the mail in maildirs, and a search engine for it, for AI agents and
-for programs that show mail. It's written in [Cinch](https://cinch.systems/).
+A read-only maildir indexer and search CLI for AI agents and mail clients,
+written in [Cinch](https://cinch.systems/).
 
-`postie` only reads. It can't send, move, mark or delete mail, and it never
-opens a connection. Another program, such as `mbsync`, has to fetch the mail.
+`postie` can't send, move, mark or delete mail, and never opens a network
+connection. Use another tool, such as `mbsync`, to fetch your mail.
 
-## Using it
+## Usage
 
-Make the index once, with every address that's yours:
+Build the initial index with all of your email addresses:
 
 ```sh
 postie update --me=me@example.com,me@work.example.edu
 ```
 
-That reads `~/Maildir`, or the folder that `--maildir` names. The index is
-`~/.cache/postie/index.db`, or the file that `POSTIE_INDEX` names. After that,
-each command takes in new mail before it answers.
+By default, `postie update` reads `~/Maildir` (or `--maildir`) and writes the
+index to `~/.cache/postie/index.db` (or `POSTIE_INDEX`). Every later command
+indexes new mail before it runs.
 
 ```console
 $ postie find with:alice before:2026-11-22
@@ -38,26 +38,27 @@ Yes, a big one.
 (2 quoted lines left out: --quotes)
 ```
 
-- `postie find` lists messages, or conversations with `--threads`. The search
-  words are Gmail's, such as `from:alice has:attachment newer_than:3w`. A search
-  for words gives the best matches first, going by how rare the words are, how
-  much of a message they make up and how old it is. `--newest` gives the newest
-  first.
-- `postie read` prints messages as text, without what they quote. `--thread`
-  prints a whole conversation.
-- `postie save` writes attachments to files, and never over one that's there.
-- `postie path` prints the file of a message, for other programs.
-- `postie people` lists names and addresses, those that you wrote to last first.
-- `postie help` has the rest.
+- `postie find` lists matching messages, or threads with `--threads`. Queries
+  use Gmail-style syntax such as `from:alice has:attachment newer_than:3w`.
+  Full-text queries rank results by BM25 relevance weighted by recency;
+  `--newest` sorts newest first.
+- `postie read` prints messages as plain text, without the text that they quote;
+  `--thread` prints the full thread.
+- `postie save` extracts attachments to disk without overwriting existing files.
+- `postie path` prints the file path of a message for other programs.
+- `postie people` lists names and addresses, ordered by who you emailed most
+  recently.
+- `postie help` prints the full reference for commands, flags and query syntax.
 
-With `--json`, `find`, `read` and `people` print an object on each line. That of
-a message has the full Message-ID, the conversation and the paths.
+Pass `--json` to `find`, `read` or `people` for newline-delimited JSON (one
+object per line). Message objects include the full Message-ID, thread ID and
+file paths.
 
 ## Installing
 
-The [releases](https://github.com/benswift/postie/releases) have the program for
-Linux on x86-64 and for macOS on Apple silicon. [mise](https://mise.jdx.dev/)
-can install it:
+Download [prebuilt binaries](https://github.com/benswift/postie/releases) for
+Linux (x86-64) and macOS (Apple silicon), or install `postie` with
+[mise](https://mise.jdx.dev/):
 
 ```sh
 mise use -g github:benswift/postie
@@ -72,13 +73,13 @@ mise run setup
 mise run install
 ```
 
-That puts `postie` in `~/.local/bin`. It needs no other files. `mise run setup`
-fetches and builds the Cinch compiler, SQLite and
-[cinch-sqlite](https://github.com/benswift/cinch-sqlite) under `.work`, which
-takes about 1.5 GB. It doesn't need root.
+`mise run install` builds and installs `postie` into `~/.local/bin` as a
+standalone binary. `mise run setup` fetches and builds the Cinch compiler,
+SQLite and [cinch-sqlite](https://github.com/benswift/cinch-sqlite) under
+`.work` (about 1.5 GB) without root.
 
-[ARCHITECTURE.md](ARCHITECTURE.md) explains how it works, and
-[CINCH.md](CINCH.md) has notes on the language and its compiler.
+Read about [how `postie` works](ARCHITECTURE.md) and the
+[notes on Cinch and its compiler](CINCH.md).
 
 ## Licence
 
