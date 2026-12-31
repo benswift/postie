@@ -6,7 +6,7 @@ import sqlite (Error, Row, Value, Integer, Text)
 
 import index/sql (Index)
 
-export Fragment (..), plain, number, text, all-of, any-of, query, is-true
+export Fragment, plain, number, text, all-of, any-of, query, is-true
 
 -- | A piece of SQL, and a value for each question mark in it, in their order.
 data Fragment = { sql: String, values: List Value }
