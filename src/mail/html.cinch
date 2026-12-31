@@ -30,7 +30,12 @@ export read
 
 -- | What an element that can hold others changes for the text in it, and what to go back to
 -- when it closes.
-data Open = { division: Bool, quotes: String, mark: Mark }
+data Open = { kind: Enclosure, quotes: String, mark: Mark }
+
+data Enclosure
+  | Division
+  | Quotation
+  deriving (Eq)
 
 -- | What is known of a place in the page.
 data Place =
@@ -61,30 +66,55 @@ top = Place
   , link = None
   }
 
--- | What has to come before the next word: nothing, a space, the gap between two cells of
--- a table, a new line, or an empty line and a new one. `marked` stands after a bullet,
--- where new lines don't count. `spaced` is a new line that has a non-breaking space in it,
--- which makes it an empty one if nothing follows.
-none: I64
-none = 0
+-- | What has to come before the next word.
+data Owed
+  | Nothing
+  | Space
+  | Gap
+  -- ^ between two cells of a table
+  | Break
+  | Spaced
+  -- ^ a new line with a non-breaking space in it, which is an empty one if nothing follows
+  | Empty
+  -- ^ an empty line, and then a new one
+  | Marked
+  -- ^ nothing either, after a bullet, where new lines don't count
+  deriving (Eq)
 
-space: I64
-space = 1
+-- | Ask for a new line, or for an empty one if there's nothing on this one.
+new-line: Owed -> Owed
+new-line owed = case owed of
+  Nothing -> Break
+  Space -> Break
+  Gap -> Break
+  Break -> Empty
+  Spaced -> Empty
+  Empty -> Empty
+  Marked -> Marked
 
-gap: I64
-gap = 2
+-- | Ask for a new line, unless there's nothing on this one.
+new-block: Owed -> Owed
+new-block owed = case owed of
+  Nothing -> Break
+  Space -> Break
+  Gap -> Break
+  Break -> Break
+  Spaced -> Empty
+  Empty -> Empty
+  Marked -> Marked
 
-break: I64
-break = 3
+-- | Ask for an empty line.
+new-paragraph: Owed -> Owed
+new-paragraph owed = case owed of
+  Marked -> Marked
+  _ -> Empty
 
-empty: I64
-empty = 4
-
-spaced: I64
-spaced = 5
-
-marked: I64
-marked = -1
+-- | Ask for a gap between this cell and the next.
+new-cell: Owed -> Owed
+new-cell owed = case owed of
+  Nothing -> Gap
+  Space -> Gap
+  _ -> owed
 
 -- | The text of a page: paragraphs and lists laid out, a table's rows on a line each,
 -- images as their alternative text, and links with where they lead.
@@ -92,7 +122,7 @@ read: String -> List Line
 read page =
   let
     source = string/to-bytes page
-    (_, text) = walk source 0 break top (builder/with-capacity (bytes/len-i64 source))
+    (_, text) = walk source 0 Break top (builder/with-capacity (bytes/len-i64 source))
   in begun (list/reverse (lines (builder/finish text) 1 []))
 
 -- | Lines from the first that isn't empty.
@@ -376,7 +406,7 @@ decode-into source at end out =
 
 -- Reading
 
-walk: Bytes -> Nat -> I64 -> Place -> BytesBuilder %1 -> (Place, BytesBuilder)
+walk: Bytes -> Nat -> Owed -> Place -> BytesBuilder %1 -> (Place, BytesBuilder)
 walk source at owed place out =
   if at < bytes/len source then
       case token-at source at of
@@ -398,11 +428,11 @@ walk source at owed place out =
 
 -- | Write the text between two offsets. White space in it only separates words, unless the
 -- page says that it's laid out already.
-flow: Bytes -> Nat -> Nat -> I64 -> Place -> BytesBuilder %1 -> (I64, BytesBuilder)
+flow: Bytes -> Nat -> Nat -> Owed -> Place -> BytesBuilder %1 -> (Owed, BytesBuilder)
 flow source at stop owed place out =
   if place.pre > 0 then laid-out source at stop owed place out else flowing source at stop owed place out
 
-flowing: Bytes -> Nat -> Nat -> I64 -> Place -> BytesBuilder %1 -> (I64, BytesBuilder)
+flowing: Bytes -> Nat -> Nat -> Owed -> Place -> BytesBuilder %1 -> (Owed, BytesBuilder)
 flowing source at stop owed place out =
   if at < stop then
       let
@@ -410,10 +440,10 @@ flowing source at stop owed place out =
         next = at + 1
       in if c <= 32 then
           let past = cursor/run is-white source next
-          in flowing source past stop (if owed == none then space else owed) place out
+          in flowing source past stop (if owed == Nothing then Space else owed) place out
         else if c == 194 && cursor/byte-at source next == 160 then
           let past = at + 2
-          in flowing source past stop (if owed == none then space else if owed == break then spaced else owed) place out
+          in flowing source past stop (if owed == Nothing then Space else if owed == Break then Spaced else owed) place out
         else
           let
             end = stretch source next
@@ -421,7 +451,7 @@ flowing source at stop owed place out =
             before = nat/saturating-sub limit 1
             parted = cursor/byte-at source before == 32
             written = cursor/push source at (if parted then before else limit) (settle owed place out)
-          in flowing source end stop (if parted then space else none) place written
+          in flowing source end stop (if parted then Space else Nothing) place written
     else (owed, out)
 
 -- | Where a stretch of words ends that have single spaces between them.
@@ -443,23 +473,24 @@ stretch-end source at spaced =
 is-white: I64 -> Bool
 is-white c = c <= 32
 
-laid-out: Bytes -> Nat -> Nat -> I64 -> Place -> BytesBuilder %1 -> (I64, BytesBuilder)
+laid-out: Bytes -> Nat -> Nat -> Owed -> Place -> BytesBuilder %1 -> (Owed, BytesBuilder)
 laid-out source at stop owed place out =
   if at < stop then
       let next = at + 1
       in if cursor/byte-at source at == 10 then laid-out source next stop (new-line owed) place out
         else
           let end = cursor/find-before 10 stop source next
-          in laid-out source end stop none place (cursor/push source at end (settle owed place out))
+          in laid-out source end stop Nothing place (cursor/push source at end (settle owed place out))
     else (owed, out)
 
 -- | Write what has to come before a word.
-settle: I64 -> Place -> BytesBuilder %1 -> BytesBuilder
-settle owed place out =
-  if owed == none || owed == marked then out
-  else if owed == space then builder/push-u8 out 32
-  else if owed == gap then builder/push-repeat out 32 2
-  else indented place.depth (start-line (owed == empty) place out)
+settle: Owed -> Place -> BytesBuilder %1 -> BytesBuilder
+settle owed place out = case owed of
+  Nothing -> out
+  Marked -> out
+  Space -> builder/push-u8 out 32
+  Gap -> builder/push-repeat out 32 2
+  _ -> indented place.depth (start-line (owed == Empty) place out)
 
 -- | Start a line, after an empty one if it's asked for. `lines` reads what this writes in
 -- front of the text.
@@ -506,66 +537,55 @@ is-quote c = c == 62 || c == 124
 smaller: Nat -> Nat -> Nat
 smaller left right = if left < right then left else right
 
--- | Ask for a new line, or for an empty one if there's nothing on this one.
-new-line: I64 -> I64
-new-line owed = if owed == marked then marked else if owed >= break then empty else break
-
--- | Ask for at least a new line, or an empty one.
-breaking: I64 -> I64 -> I64
-breaking wanted owed = if owed == marked then marked else if owed == spaced || owed > wanted then empty else wanted
-
-started: Bytes -> String -> Nat -> Nat -> I64 -> Place -> BytesBuilder %1 -> (I64, Place, BytesBuilder)
+started: Bytes -> String -> Nat -> Nat -> Owed -> Place -> BytesBuilder %1 -> (Owed, Place, BytesBuilder)
 started source name from end owed place out = case name of
   "br" -> (new-line owed, place, out)
   "a" -> open-link (option/from "" (attribute source from end "href")) owed place out
   "img" -> image (option/from "" (attribute source from end "alt")) owed place out
-  "div" -> (breaking break owed, open True (meaning (named source from end)) place, out)
+  "div" -> (new-block owed, open Division (list/find-map meant (named source from end)) place, out)
   "blockquote" ->
     let cites = attribute source from end "type" == Some "cite" || list/any is-citation (named source from end)
-    in (breaking empty owed, open False (if cites then Quotes ">" else Quotes "|") place, out)
+    in (new-paragraph owed, open Quotation (Some (Quotes (if cites then ">" else "|"))) place, out)
   "p" ->
     let close = string/has-prefix "Mso" (option/from "" (attribute source from end "class"))
-    in (breaking (if close then break else empty) owed, place, out)
+    in (if close then new-block owed else new-paragraph owed, place, out)
   "ul" -> open-list Bulleted owed place out
   "ol" -> open-list (Numbered 1) owed place out
   "li" -> item owed place out
-  "pre" -> (breaking empty owed, { ..place, pre = place.pre + 1 }, out)
-  "hr" -> (break, place, builder/push-repeat (settle (breaking break owed) place out) 45 8)
-  "td" -> (cell owed, place, out)
-  "th" -> (cell owed, place, out)
+  "pre" -> (new-paragraph owed, { ..place, pre = place.pre + 1 }, out)
+  "hr" -> (Break, place, builder/push-repeat (settle (new-block owed) place out) 45 8)
+  "td" -> (new-cell owed, place, out)
+  "th" -> (new-cell owed, place, out)
   _ -> (block name owed, place, out)
 
-stopped: String -> I64 -> Place -> BytesBuilder %1 -> (I64, Place, BytesBuilder)
+stopped: String -> Owed -> Place -> BytesBuilder %1 -> (Owed, Place, BytesBuilder)
 stopped name owed place out = case name of
   "a" -> case close-link place out of
     (outside, written) -> (owed, outside, written)
-  "div" -> (breaking break owed, close True place, out)
-  "blockquote" -> if place.blocks > 0 then (breaking empty owed, close False place, out) else (owed, place, out)
-  "p" -> (breaking break owed, place, out)
+  "div" -> (new-block owed, close Division place, out)
+  "blockquote" -> if place.blocks > 0 then (new-paragraph owed, close Quotation place, out) else (owed, place, out)
+  "p" -> (new-block owed, place, out)
   "ul" -> close-list owed place out
   "ol" -> close-list owed place out
-  "pre" -> (breaking empty owed, { ..place, pre = nat/saturating-sub place.pre 1 }, out)
+  "pre" -> (new-paragraph owed, { ..place, pre = nat/saturating-sub place.pre 1 }, out)
   "br" -> (owed, place, out)
   "td" -> (owed, place, out)
   "th" -> (owed, place, out)
   _ -> (block name owed, place, out)
 
-block: String -> I64 -> I64
+block: String -> Owed -> Owed
 block name owed = case name of
-  "h1" -> breaking empty owed
-  "h2" -> breaking empty owed
-  "h3" -> breaking empty owed
-  "h4" -> breaking empty owed
-  "h5" -> breaking empty owed
-  "h6" -> breaking empty owed
-  "table" -> breaking empty owed
-  _ -> if is-block name then breaking break owed else owed
-
-cell: I64 -> I64
-cell owed = if owed == none || owed == space then gap else owed
+  "h1" -> new-paragraph owed
+  "h2" -> new-paragraph owed
+  "h3" -> new-paragraph owed
+  "h4" -> new-paragraph owed
+  "h5" -> new-paragraph owed
+  "h6" -> new-paragraph owed
+  "table" -> new-paragraph owed
+  _ -> if is-block name then new-block owed else owed
 
 -- | Alternative text. Leave out what Office makes up when the writer gave none.
-image: String -> I64 -> Place -> BytesBuilder %1 -> (I64, Place, BytesBuilder)
+image: String -> Owed -> Place -> BytesBuilder %1 -> (Owed, Place, BytesBuilder)
 image description owed place out =
   if scan/string-strip description == "" || scan/string-contains "automatically generated" description then (owed, place, out) else
     let raw = string/to-bytes (string/concat-all ["[", scan/string-strip description, "]"])
@@ -576,7 +596,6 @@ image description owed place out =
 
 -- | What the class or id of an element says of the text in it.
 data Meaning
-  | Nothing
   | Marks Mark
   | Quotes String
 
@@ -597,9 +616,6 @@ unprefixed name at =
         else cursor/text name at (bytes/len name)
     else ""
 
-meaning: List String -> Meaning
-meaning names = option/from Nothing (list/find-map meant names)
-
 meant: String -> Option Meaning
 meant name = case name of
   "gmail_attr" -> Some (Marks Introduction)
@@ -618,64 +634,69 @@ meant name = case name of
 is-citation: String -> Bool
 is-citation name = list/elem name ["gmail_quote", "protonmail_quote", "tutanota_quote", "cite"]
 
-open: Bool -> Meaning -> Place -> Place
-open division meaning place =
+open: Enclosure -> Option Meaning -> Place -> Place
+open kind meaning place =
   let
-    before = Open { division, quotes = place.quotes, mark = place.mark }
+    before = Open { kind, quotes = place.quotes, mark = place.mark }
     -- Quotes nested any deeper are lines like those around them.
     inside = if string/byte-length place.quotes >= 100 then place else case meaning of
-      Nothing -> place
-      Marks mark -> { ..place, mark }
-      Quotes kind -> { ..place, quotes = string/concat place.quotes kind, mark = Unmarked }
-  in { ..inside, open = before : place.open
-    , divisions = if division then place.divisions + 1 else place.divisions
-    , blocks = if division then place.blocks else place.blocks + 1 }
+      None -> place
+      Some (Marks mark) -> { ..place, mark }
+      Some (Quotes sign) -> { ..place, quotes = string/concat place.quotes sign, mark = Unmarked }
+  in counted kind (_ + 1) ({ ..inside, open = before : place.open })
+
+-- | Change how many divisions or quotes are open.
+counted: Enclosure -> (Nat -> Nat) -> Place -> Place
+counted kind change place = case kind of
+  Division -> { ..place, divisions = change place.divisions }
+  Quotation -> { ..place, blocks = change place.blocks }
 
 -- | Close the innermost division or quote, and all that's still open in it.
-close: Bool -> Place -> Place
-close division place =
-  if (if division then place.divisions else place.blocks) == 0 then place else leaving division place place.open
+close: Enclosure -> Place -> Place
+close kind place =
+  let count = case kind of
+        Division -> place.divisions
+        Quotation -> place.blocks
+  in if count == 0 then place else leaving kind place place.open
 
-leaving: Bool -> Place -> List Open -> Place
-leaving division place opened = case opened of
+leaving: Enclosure -> Place -> List Open -> Place
+leaving kind place opened = case opened of
   [] -> { ..place, open = [] }
   one : rest ->
-    let outside = { ..place, open = rest, quotes = one.quotes, mark = one.mark
-          , divisions = if one.division then nat/saturating-sub place.divisions 1 else place.divisions
-          , blocks = if one.division then place.blocks else nat/saturating-sub place.blocks 1 }
-    in if one.division == division then outside else leaving division outside rest
+    let outside = counted one.kind (nat/saturating-sub _ 1) ({ ..place, open = rest, quotes = one.quotes, mark = one.mark })
+    in if one.kind == kind then outside else leaving kind outside rest
 
 -- Lists
 
-open-list: ListKind -> I64 -> Place -> BytesBuilder %1 -> (I64, Place, BytesBuilder)
+open-list: ListKind -> Owed -> Place -> BytesBuilder %1 -> (Owed, Place, BytesBuilder)
 open-list kind owed place out =
-  ( breaking (if place.depth == 0 then empty else break) owed
+  ( if place.depth == 0 then new-paragraph owed else new-block owed
   , { ..place, lists = if place.depth < 16 then kind : place.lists else place.lists, depth = place.depth + 1 }
   , out
   )
 
-close-list: I64 -> Place -> BytesBuilder %1 -> (I64, Place, BytesBuilder)
+close-list: Owed -> Place -> BytesBuilder %1 -> (Owed, Place, BytesBuilder)
 close-list owed place out =
   if place.depth == 0 then (owed, place, out) else
-    ( if owed == marked then break else breaking (if place.depth == 1 then empty else break) owed
+    ( if owed == Marked then Break else if place.depth == 1 then new-paragraph owed else new-block owed
     , { ..place, lists = if place.depth <= 16 then list/drop 1 place.lists else place.lists, depth = nat/saturating-sub place.depth 1 }
     , out
     )
 
 -- | Start an item, with its bullet or number where the text of its other lines starts.
-item: I64 -> Place -> BytesBuilder %1 -> (I64, Place, BytesBuilder)
+item: Owed -> Place -> BytesBuilder %1 -> (Owed, Place, BytesBuilder)
 item owed place out =
   let
-    line = start-line (breaking break owed == empty) place out
+    line = start-line (new-block owed == Empty) place out
     margin = indented (nat/saturating-sub place.depth 1) line
   in case place.lists of
     Numbered number : outer ->
-      (marked, { ..place, lists = Numbered (number + 1) : outer }, builder/push-bytes margin (string/to-bytes (string/concat (show number) ". ")))
-    _ -> (marked, place, builder/push-bytes margin (string/to-bytes "- "))
+      (Marked, { ..place, lists = Numbered (number + 1) : outer }, builder/push-bytes margin (string/to-bytes (string/concat (show number) ". ")))
+    _ -> (Marked, place, builder/push-bytes margin (string/to-bytes "- "))
 
 -- Links
 
-open-link: String -> I64 -> Place -> BytesBuilder %1 -> (I64, Place, BytesBuilder)
+open-link: String -> Owed -> Place -> BytesBuilder %1 -> (Owed, Place, BytesBuilder)
 open-link target owed place out = case close-link place out of
   (outside, written) ->
     if target == "" || string/has-prefix "#" target || string/has-prefix "javascript:" target then (owed, outside, written) else
