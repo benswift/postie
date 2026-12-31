@@ -8,7 +8,7 @@ import sqlite (Error, Integer)
 import text/scan as scan
 
 import index/ident as ident
-import index/number (ConversationNumber, MessageNumber)
+import index/number (Number, ConversationNumber, FolderNumber, MessageNumber, PersonNumber)
 import index/sql as sql
 import index/sql (Index)
 import index/store as store
@@ -67,7 +67,7 @@ answered-sql =
     ]
 
 is-answered: Ref Index -> MessageNumber -> [IO] Result Error Bool
-is-answered database (MessageNumber number) = do
+is-answered database (Number number) = do
   let statement = sqlite/dynamic (string/concat-all ["SELECT ", answered-sql, " FROM message m WHERE m.id = ?"]) (\each -> sqlite/integer each 0)
   answered <-? sqlite/query-opt database statement [Integer number]
   Ok (answered == Some 1)
@@ -90,7 +90,7 @@ summary database number = do
         , copies = map (\one -> Copy { folder = one.path, name = one.name, kind = one.kind }) copies
         }))
 
-persons: Ref Index -> List I64 -> [IO] Result Error (List Person)
+persons: Ref Index -> List PersonNumber -> [IO] Result Error (List Person)
 persons database numbers = do
   found <-? sqlite/query-each database sql/person numbers
   Ok (map (\one -> Person { address = one.address, name = one.name, mine = one.mine }) (option/cat-options found))
@@ -162,7 +162,7 @@ without-hidden members = if any is-shown members then list/filter is-shown membe
 
 -- Folders
 
-data Mailbox = { number: I64, path: String, kind: Kind }
+data Mailbox = { number: FolderNumber, path: String, kind: Kind }
 
 folders: Ref Index -> [IO] Result Error (List Mailbox)
 folders database = do

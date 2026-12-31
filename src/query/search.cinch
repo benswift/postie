@@ -25,7 +25,7 @@ import text/scan as scan
 import index/ident as ident
 import index/lookup as lookup
 import index/lookup (Identity, Unknown, Known, Several, Mailbox)
-import index/number (MessageNumber)
+import index/number (Number, FolderNumber, MessageNumber)
 import index/sql as sql
 import index/sql (Index)
 import index/words as words
@@ -82,7 +82,7 @@ data What
   -- ^ matches a full-text expression, on words that can be anywhere in it
   | Matching String
   -- ^ the same for words in a certain place
-  | Placed (List I64)
+  | Placed (List FolderNumber)
   -- ^ has a copy in one of these folders
   | Where Fragment
 
@@ -115,7 +115,7 @@ run database kind order limit search = do
     id <-? sqlite/integer row 2
     Ok ((one, other), id)))
   case rows of
-    ((total, hidden), _) : found -> Ok (Found { total, hidden, ranked, rows = map (\((whole, _), id) -> Hit { message = MessageNumber id, whole = whole == 1 }) found })
+    ((total, hidden), _) : found -> Ok (Found { total, hidden, ranked, rows = map (\((whole, _), id) -> Hit { message = Number id, whole = whole == 1 }) found })
     [] -> Ok (Found { total = 0, hidden = 0, ranked, rows = [] })
 
 -- | What follows `matches` in a statement: how many there are, and then all of them, with those
@@ -165,7 +165,7 @@ looked-up condition = case condition.what of
   Placed folders -> { ..condition, what = Where (has-copy folders) }
   _ -> condition
 
-has-copy: List I64 -> Fragment
+has-copy: List FolderNumber -> Fragment
 has-copy folders = plain (string/concat-all ["EXISTS (SELECT 1 FROM place c WHERE c.message = m.id AND c.folder IN (", numbers folders, "))"])
 
 -- | Full-text expressions by how many messages match them, the fewest first.
@@ -295,7 +295,7 @@ words-in wanted condition = case condition.what of
   Matching expression | condition.wanted == wanted -> Some expression
   _ -> said-in wanted condition
 
-folders-in: (wanted: Bool) -> Condition -> Option (List I64)
+folders-in: (wanted: Bool) -> Condition -> Option (List FolderNumber)
 folders-in wanted condition = case condition.what of
   Placed folders | condition.wanted == wanted -> Some folders
   _ -> None
@@ -346,7 +346,7 @@ of-one-copy conditions = case list/filter-map (folders-in True) conditions of
       : map (\folders -> Condition { wanted = False, what = Placed folders }) outside
       <> list/filter (\one -> not (is-place one)) conditions
 
-shared: List I64 -> List I64 -> List I64
+shared: List FolderNumber -> List FolderNumber -> List FolderNumber
 shared some others = list/filter (\one -> list/elem one others) some
 
 -- | All of some conditions.
@@ -415,11 +415,11 @@ identified database name other condition = do
   found <-? failing (lookup/identify database name)
   case found of
     Unknown -> Ok (Where other)
-    Known messages -> Ok (Where (plain (condition (numbers (map (\(MessageNumber one) -> one) messages)))))
+    Known messages -> Ok (Where (plain (condition (numbers messages))))
     Several count -> Err (Mistaken (string/concat-all [name, " could be any of ", string/from-i64 count, " messages: write more of the ID"]))
 
-numbers: List I64 -> String
-numbers found = string/join (map string/from-i64 found) ","
+numbers: forall row. List (Number row) -> String
+numbers found = string/join (map (\(Number one) -> string/from-i64 one) found) ","
 
 expression: Column -> String -> Bool -> String
 expression column said more =
@@ -551,7 +551,7 @@ like database name = do
       written <-? sqlite/text row 1
       address <-? sqlite/text row 2
       let far = list/foldl (\total word -> total + least-distance word (words/words (string/concat-all [written, " ", address]))) 0 wanted
-      Ok (far, (id, if written == "" then address else string/concat-all [written, " <", address, ">"])))
+      Ok (far, (Number id, if written == "" then address else string/concat-all [written, " <", address, ">"])))
     let
       close = list/filter (\(far, _) -> far <= list/length-nat wanted * 2) some
       best = list/foldl (\least (far, _) -> if far < least then far else least) 1000 close

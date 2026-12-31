@@ -6,7 +6,7 @@
 import sqlite (Conn, ReadWrite)
 import sqlite/reflect
 
-import index/number (ConversationNumber, MessageNumber)
+import index/number (ConversationNumber, FolderNumber, MessageNumber, PersonNumber)
 import mail/flag (Flags)
 import mail/mailbox (Kind)
 

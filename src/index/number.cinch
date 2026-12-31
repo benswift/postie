@@ -1,25 +1,31 @@
--- The numbers that the index gives to messages and conversations. Each has a type of its
--- own, so that one can't stand for the other.
+-- The numbers of rows in the index. Its type says what a number is of, so that one can't stand for
+-- another.
 import sqlite (Stored)
 
-export MessageNumber (..), ConversationNumber (..)
+export Number (..), MessageNumber, ConversationNumber, FolderNumber, PersonNumber
 
-data MessageNumber
-  | MessageNumber I64
+data Number row
+  | Number I64
   deriving (Eq, Stored)
 
-instance Ord MessageNumber
-  (<) (MessageNumber one) (MessageNumber other) = one < other
-  (<=) (MessageNumber one) (MessageNumber other) = one <= other
-  (>) (MessageNumber one) (MessageNumber other) = one > other
-  (>=) (MessageNumber one) (MessageNumber other) = one >= other
+instance Ord_Number row: Ord (Number row)
+  (<) (Number one) (Number other) = one < other
+  (<=) (Number one) (Number other) = one <= other
+  (>) (Number one) (Number other) = one > other
+  (>=) (Number one) (Number other) = one >= other
 
-data ConversationNumber
-  | ConversationNumber I64
-  deriving (Eq, Stored)
+data Message
 
-instance Ord ConversationNumber
-  (<) (ConversationNumber one) (ConversationNumber other) = one < other
-  (<=) (ConversationNumber one) (ConversationNumber other) = one <= other
-  (>) (ConversationNumber one) (ConversationNumber other) = one > other
-  (>=) (ConversationNumber one) (ConversationNumber other) = one >= other
+data Conversation
+
+data Folder
+
+data Person
+
+type MessageNumber = Number Message
+
+type ConversationNumber = Number Conversation
+
+type FolderNumber = Number Folder
+
+type PersonNumber = Number Person

@@ -9,6 +9,7 @@ import data/string as string
 import cursor
 import files as files
 import index/among as among
+import index/number (Number, FolderNumber)
 import lists
 
 export Found (..), folders, fetched, below
@@ -107,8 +108,8 @@ data File = { id: I64, name: String }
 data Difference = { fresh: List File, lost: List I64, unnamed: Nat }
 
 -- | Compare a listing with the hashes that the index has for a folder, given by its number.
-differences: I64 -> List I64 -> Listing -> Difference
-differences folder known listing =
+differences: FolderNumber -> List I64 -> Listing -> Difference
+differences (Number folder) known listing =
   let
     is-known = among/held known
     new = compare-all is-known (seed folder 110) "new/" listing.new nothing

@@ -22,7 +22,7 @@ import index/content as content
 import index/content (Rest)
 import index/entry as entry
 import index/entry (Entry)
-import index/number (ConversationNumber, MessageNumber)
+import index/number (Number, ConversationNumber, FolderNumber, MessageNumber, PersonNumber)
 import index/sql as sql
 import index/sql (Index)
 import index/words as words
@@ -135,7 +135,7 @@ complete database = do
 
 -- | The number of a folder. One that the index doesn't know is added without a stamp, so
 -- the next update lists it.
-folder-number: Ref Index -> String -> [IO] Result Error I64
+folder-number: Ref Index -> String -> [IO] Result Error FolderNumber
 folder-number database path = do
   _ <-? sqlite/exec database sql/add-folder (sql/AddFolderParams { path, kind = mailbox/kind path })
   sqlite/query-unique database sql/folder-called path
@@ -143,7 +143,7 @@ folder-number database path = do
 -- Adding
 
 -- | A file in a folder. The hash and the name are from `index/scan`.
-data Place = { id: I64, name: String, folder: I64, path: String }
+data Place = { id: I64, name: String, folder: FolderNumber, path: String }
 
 -- | Put a file in the index, and its message if that isn't there yet. `mine` has the owner's
 -- addresses in lower case, and `written` says when the file last changed.
@@ -196,7 +196,7 @@ pass-over database place = add-place database place no-message
 
 -- | What a file that isn't a message has in place of the number of one.
 no-message: MessageNumber
-no-message = MessageNumber 0
+no-message = Number 0
 
 -- | Work out the flags of a message from its files.
 refresh: Ref Index -> MessageNumber -> [IO] Result Error Unit
@@ -246,7 +246,7 @@ add database mine date new = do
     { id, hash = new.hash, conversation, date, flags = if is-mine then flag/add Mine new.flags else new.flags, position = new.position })
   _ <-? sqlite/exec database sql/add-detail (sql/AddDetailParams
     { message = id, digest = new.digest, message-id = new.message-id, subject = new.subject
-    , people = string/join (map (\role -> string/join (map string/from-i64 role) ",") people) ";", files = string/join new.files "\n"
+    , people = string/join (map (\role -> string/join (map (\(Number one) -> string/from-i64 one) role) ",") people) ";", files = string/join new.files "\n"
     , names = ident/packed new.names, pieces = here.pieces, loose = among/packed found.loose })
   _ <-? insert-words database id new found
   _ <-? sqlite/exec-each database sql/add-party (parties id people 1)
@@ -265,12 +265,12 @@ insert-words database id new found =
   let texts = entry/texts new found.words
   in sqlite/exec database sql/add-words (sql/AddWordsParams { message = id, subject = texts.subject, people = texts.people, text = texts.text, rest = texts.rest, file = texts.files })
 
-parties: MessageNumber -> List (List I64) -> I64 -> List sql/AddPartyParams
+parties: MessageNumber -> List (List PersonNumber) -> I64 -> List sql/AddPartyParams
 parties message people role = case people of
   [] -> []
   here : rest -> map (\person -> sql/AddPartyParams { person, role, message }) here <> parties message rest (wrapping-add-i64 role 1)
 
-person-number: Ref Index -> (mine: List String) -> Address -> [IO] Result Error I64
+person-number: Ref Index -> (mine: List String) -> Address -> [IO] Result Error PersonNumber
 person-number database mine one = do
   let
     address = scan/string-downcase-ascii one.email
@@ -286,7 +286,7 @@ person-number database mine one = do
         { address, name, mine = list/elem address mine
         , words = if joined == looked-for then looked-for else string/concat-all [looked-for, " ", joined] })
       id <- sqlite/last-insert-rowid database
-      Ok id
+      Ok (Number id)
 
 -- Conversations
 
@@ -390,8 +390,8 @@ drop-or-refresh database id = do
 
 -- | The numbers of people in each role, as `detail` has them. Roles at the end that nobody
 -- has can be missing.
-roles: String -> List (List I64)
-roles written = map (\role -> list/filter-map strings/number (scan/string-split-on "," role)) (scan/string-split-on ";" written)
+roles: String -> List (List PersonNumber)
+roles written = map (\role -> map Number (list/filter-map strings/number (scan/string-split-on "," role))) (scan/string-split-on ";" written)
 
 -- | Name and divide a conversation again after messages have left it.
 regroup: Ref Index -> ConversationNumber -> [IO] Result Error Unit
