@@ -18,7 +18,7 @@ import text/scan as scan
 import cursor
 import mail/message as message
 
-export Hash (..), hash, packed, unpacked, written, range, bare
+export Hash (..), Hashes, hash, written, range, bare
 
 -- | A hash of 62 bits, so it isn't negative: of a Message-ID, of a file without one, of a
 -- Thread-Index, or of all that a message says.
@@ -37,7 +37,13 @@ hash source =
   let digest = bytes/sha256-bytes source
   in Hash (if bytes/len digest >= 8 then bit-and-i64 (wrapping-u64-to-i64 (bytes/load-le64 digest 0)) 4611686018427387903 else 0)
 
--- | Hashes in a buffer, eight bytes each.
+type Hashes = List Hash
+
+-- | The index has hashes in a buffer, eight bytes each.
+instance Stored (List Hash) Bytes
+  to-stored hashes = packed hashes
+  from-stored buffer = Some (unpacked buffer)
+
 packed: List Hash -> Bytes
 packed hashes = builder/finish (push-all hashes (builder/new ()))
 

@@ -15,6 +15,7 @@
 -- type: party.person PersonNumber
 -- type: message.hash Hash
 -- type: detail.digest Hash
+-- type: detail.names Hashes
 -- type: message.position Hash
 -- type: name.hash Hash
 -- type: answer.parent Hash

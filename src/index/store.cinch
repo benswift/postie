@@ -11,7 +11,6 @@ import data/result (map-err)
 import data/set as set
 import data/set (Set)
 import data/string as string
-import function/combinators (snd)
 import sqlite as sqlite
 import sqlite (Conn, Error)
 import text/scan as scan
@@ -20,7 +19,6 @@ import cursor
 import files (Own)
 import files as files
 import index/among as among
-import index/ident as ident
 import index/ident (Hash)
 import index/content as content
 import index/content (Rest)
@@ -176,7 +174,7 @@ mix database id written entry = do
     Some known -> do
       let
         flags = known.flags
-        names = ident/unpacked known.names
+        names = known.names
         conversation = known.conversation
       parents <-? (if flag/has Mine flags && not (flag/has Forward flags) then sqlite/query database sql/answers-of id else Ok entry.parents)
       if option/is-some entry.date && names == entry.names && known.position == entry.position && parents == entry.parents then Ok () else do
@@ -189,7 +187,7 @@ mix database id written entry = do
         elsewhere <-? sqlite/query-each database sql/conversation-named entry.names
         _ <-? each-ok (merge database conversation) (unique (list/filter (\one -> one /= conversation) (option/cat-options elsewhere)))
         _ <-? link database conversation all-names
-        _ <-? sqlite/exec database sql/set-names (sql/SetNamesParams { names = ident/packed all-names, message = id })
+        _ <-? sqlite/exec database sql/set-names (sql/SetNamesParams { names = all-names, message = id })
         _ <-? sqlite/exec database sql/set-message (sql/SetMessageParams { date, position, flags = flag/add Mixed flags, id })
         _ <-? note-answers database id (flag/has Mine flags) entry
         if date == known.date then Ok () else soil database True conversation
@@ -250,7 +248,7 @@ add database mine date new = do
   _ <-? sqlite/exec database sql/add-detail (sql/AddDetailParams
     { message = id, digest = new.digest, message-id = new.message-id, subject = new.subject
     , files = string/join new.files "\n"
-    , names = ident/packed new.names, pieces = here.pieces, loose = among/packed found.loose })
+    , names = new.names, pieces = here.pieces, loose = among/packed found.loose })
   _ <-? insert-words database id new found
   _ <-? each-ok (add-parties database mine id) [(From, new.from), (To, new.to), (Cc, new.cc), (Bcc, new.bcc)]
   _ <-? note-answers database id is-mine new
@@ -318,16 +316,14 @@ link: Ref Index -> ConversationNumber -> List Hash -> [IO] Result Error Unit
 link database conversation names = sqlite/exec-each database sql/add-name (map (\hash -> sql/AddNameParams { hash, conversation }) names)
 
 -- | The names that the messages of a conversation have, for each of them.
-names-in: Ref Index -> ConversationNumber -> [IO] Result Error (List (MessageNumber, List Hash))
-names-in database conversation = do
-  found <-? sqlite/query database sql/names-in conversation
-  Ok (map (\one -> (one.id, ident/unpacked one.names)) found)
+names-in: Ref Index -> ConversationNumber -> [IO] Result Error (List sql/NamesInRow)
+names-in database conversation = sqlite/query database sql/names-in conversation
 
 -- | Make one conversation of two.
 merge: Ref Index -> (into: ConversationNumber) -> (other: ConversationNumber) -> [IO] Result Error Unit
 merge database into other = do
   linked <-? names-in database other
-  _ <-? link database into (list/concat-map snd linked)
+  _ <-? link database into (list/concat-map (\one -> one.names) linked)
   _ <-? sqlite/exec database sql/join-conversations (sql/JoinConversationsParams { into, other })
   entirely <-? sqlite/query-opt database sql/how-dirty other
   _ <-? sqlite/exec database sql/clean other
@@ -382,7 +378,7 @@ drop-or-refresh database id = do
       case found of
         None -> Ok None
         Some known -> do
-          _ <-? sqlite/exec-each database sql/remove-name (ident/unpacked known.names)
+          _ <-? sqlite/exec-each database sql/remove-name known.names
           _ <-? each-ok (\statement -> sqlite/exec database statement id)
             [sql/remove-parties, sql/remove-answers, sql/remove-words, sql/remove-detail, sql/remove-message]
           Ok (Some known.conversation)
@@ -409,13 +405,13 @@ settle-group database conversation group = do
 -- | Messages with names in common, and all of their names.
 data Group = { members: List MessageNumber, names: Set Hash }
 
-grouped: List (MessageNumber, List Hash) -> List Group
+grouped: List sql/NamesInRow -> List Group
 grouped linked = list/foldl with-message [] linked
 
-with-message: List Group -> (MessageNumber, List Hash) -> List Group
-with-message groups (id, names) =
-  let (sharing, apart) = list/partition (\group -> any (\one -> set/member one group.names) names) groups
+with-message: List Group -> sql/NamesInRow -> List Group
+with-message groups message =
+  let (sharing, apart) = list/partition (\group -> any (\one -> set/member one group.names) message.names) groups
   in Group
-    { members = id : list/concat-map (\group -> group.members) sharing
-    , names = list/foldl set/union (set/from-list names) (map (\group -> group.names) sharing)
+    { members = message.id : list/concat-map (\group -> group.members) sharing
+    , names = list/foldl set/union (set/from-list message.names) (map (\group -> group.names) sharing)
     } : apart
