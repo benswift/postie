@@ -32,8 +32,14 @@ data Kind
   | Atom
   | Quoted
   | Comment
-  | Mark I64
-  -- ^ one of `<>,;:@.`
+  | Less
+  | Greater
+  | Comma
+  | Semicolon
+  | Colon
+  | At
+  | Dot
+  deriving (Eq)
 
 -- | A token between two offsets, and the number of spaces before it.
 data Token = { kind: Kind, from: Nat, to: Nat, gap: I64 }
@@ -42,15 +48,10 @@ data Token = { kind: Kind, from: Nat, to: Nat, gap: I64 }
 -- some mailers make.
 read: Bytes -> List Address
 read value = case tokens value 0 0 [] of
-  [only] | is-string only ->
+  [only] | only.kind == Quoted ->
     let inside = cursor/slice value (only.from + 1) (nat/saturating-sub only.to 1)
     in decoded inside (gathered (tokens inside 0 0 []))
   every -> decoded value (gathered every)
-
-is-string: Token -> Bool
-is-string token = case token.kind of
-  Quoted -> True
-  _ -> False
 
 tokens: Bytes -> Nat -> I64 -> List Token -> List Token
 tokens source at gap found =
@@ -73,11 +74,12 @@ token-at source at byte =
       let close = encoded/quote-end source next
       in if close < bytes/len source then Some (close + 1, Quoted) else None
     else if byte == 40 then Some (encoded/comment-end source next 1, Comment)
-    else if is-mark byte then Some (next, Mark byte)
-    else
-      -- An encoded word is part of an atom, whatever it holds.
-      let start = encoded/word-end source at
-      in Some (atom-end source start, Atom)
+    else case mark byte of
+      Some kind -> Some (next, kind)
+      None ->
+        -- An encoded word is part of an atom, whatever it holds.
+        let start = encoded/word-end source at
+        in Some (atom-end source start, Atom)
 
 is-space: I64 -> Bool
 is-space byte = case byte of
@@ -88,17 +90,16 @@ is-space byte = case byte of
   32 -> True
   _ -> False
 
--- | One of `<>,;:@.`
-is-mark: I64 -> Bool
-is-mark byte = case byte of
-  44 -> True
-  46 -> True
-  58 -> True
-  59 -> True
-  60 -> True
-  62 -> True
-  64 -> True
-  _ -> False
+mark: I64 -> Option Kind
+mark byte = case byte of
+  44 -> Some Comma
+  46 -> Some Dot
+  58 -> Some Colon
+  59 -> Some Semicolon
+  60 -> Some Less
+  62 -> Some Greater
+  64 -> Some At
+  _ -> None
 
 -- | An escaped byte stays in the atom, so that an escaped quote starts no string.
 atom-end: (source: Bytes) -> (at: Nat) -> { end: Nat | at <= end }
@@ -116,7 +117,7 @@ is-atom byte = case byte of
   34 -> False
   40 -> False
   92 -> False
-  _ -> not (is-space byte || is-mark byte)
+  _ -> not (is-space byte) && option/is-none (mark byte)
 
 -- | Tokens that are to become addresses, once their text is decoded.
 data Group
@@ -146,30 +147,28 @@ gather rest segment earlier bracket groups = case rest of
       -- token that shows it is then read as if the bracket had been closed.
       broken = case bracket of
         None -> False
-        Some open -> case token.kind of
-          Mark byte -> byte == 60 || (not open.route && (byte == 44 || byte == 59))
-          _ -> False
+        Some open -> token.kind == Less || (not open.route && (token.kind == Comma || token.kind == Semicolon))
       still = if broken then None else bracket
       done = if broken then closed-bracket bracket groups else groups
     in case still of
       Some open -> case token.kind of
-        Mark 62 -> gather after segment earlier None (closed-bracket still done)
+        Greater -> gather after segment earlier None (closed-bracket still done)
         Comment -> gather after segment earlier still done
         _ ->
-          let route = if list/is-empty open.inside then is-mark-token 64 token else open.route
+          let route = if list/is-empty open.inside then token.kind == At else open.route
           in gather after segment earlier (Some ({ ..open, inside = token : open.inside, route })) done
       None -> case token.kind of
-        Mark 60 ->
+        Less ->
           let phrase = list/reverse (list/concat (segment : map with-comma earlier))
           in gather after [] [] (Some (Bracket { phrase, inside = [], route = False })) done
-        Mark 44 ->
-          if any (is-mark-token 64) segment then gather after [] [] None (flushed segment earlier done)
+        Comma ->
+          if has-at segment then gather after [] [] None (flushed segment earlier done)
           -- A segment without a word, as between `>` and `,`, starts no name.
           else if all is-comment segment then gather after [] earlier None done
           else gather after [] ((segment, token) : earlier) None done
-        Mark 59 -> gather after [] [] None (flushed segment earlier done)
+        Semicolon -> gather after [] [] None (flushed segment earlier done)
         -- What stands before a colon is the name of a group.
-        Mark 58 -> gather after [] [] None (flushed [] earlier done)
+        Colon -> gather after [] [] None (flushed [] earlier done)
         _ -> gather after (token : segment) earlier None done
 
 closed-bracket: Option Bracket -> List Group -> List Group
@@ -194,11 +193,6 @@ segments segment earlier = segment : map fst earlier
 with-comma: (List Token, Token) -> List Token
 with-comma (segment, comma) = comma : segment
 
-is-mark-token: I64 -> Token -> Bool
-is-mark-token wanted token = case token.kind of
-  Mark byte -> byte == wanted
-  _ -> False
-
 angled: Bytes -> List Token -> List Token -> List Address
 angled source phrase inside =
   let
@@ -216,7 +210,7 @@ without-comments phrase = case phrase of
 without-route: List Token -> List Token -> List Token
 without-route rest kept = case rest of
   [] -> kept
-  token : after -> without-route after (if is-mark-token 58 token then after else kept)
+  token : after -> without-route after (if token.kind == Colon then after else kept)
 
 usable: String -> Bool
 usable email =
@@ -289,12 +283,10 @@ bare source segment =
       _ -> []
 
 is-comment: Token -> Bool
-is-comment token = case token.kind of
-  Comment -> True
-  _ -> False
+is-comment token = token.kind == Comment
 
 has-at: List Token -> Bool
-has-at word = any (is-mark-token 64) word
+has-at word = any (\token -> token.kind == At) word
 
 -- | Cut tokens into words. An `@` joins what is on both sides of it, spaced or not,
 -- and so does a dot after one.
@@ -306,9 +298,9 @@ grouped rest word done at-seen = case rest of
       joins = case word of
         [] -> True
         previous : _ ->
-          token.gap == 0 || is-mark-token 64 token || is-mark-token 64 previous
-            || (at-seen && (is-mark-token 46 token || is-mark-token 46 previous))
-    in if joins then grouped after (token : word) done (at-seen || is-mark-token 64 token)
+          token.gap == 0 || token.kind == At || previous.kind == At
+            || (at-seen && (token.kind == Dot || previous.kind == Dot))
+    in if joins then grouped after (token : word) done (at-seen || token.kind == At)
       else grouped after [token] (closed word done) False
 
 closed: List Token -> List (List Token) -> List (List Token)
