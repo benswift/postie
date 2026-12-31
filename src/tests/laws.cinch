@@ -1,5 +1,5 @@
--- What holds whatever a message says. The library makes values up, writes them by the rules,
--- and looks for the simplest one that isn't read back.
+-- What holds for any values. The library makes them up, and looks for the simplest ones for
+-- which it doesn't hold.
 import algebra/semigroup
 import data/bytes as bytes
 import data/list as list
@@ -20,6 +20,7 @@ import text/show (Show, show)
 import text/time/rfc2822 as rfc2822
 
 import cursor as cursor
+import index/among as among
 import lists (below, unique)
 import mail/address (Address)
 import mail/address as address
@@ -55,6 +56,12 @@ cases =
       , always "a date" (gen-pair gen-u32 gen-u8) dated
       , always "attachments of one message" names differ
       , always "a line that can be seen already" lines (\text -> visible/line (string/concat text "\n") == string/concat (visible/line text) " ")
+      ]
+  , checks "whatever numbers there are"
+      [ always "those in a list" (gen-pair numbers numbers) (\(some, asked) ->
+          map (among/held some) asked == map (\one -> list/elem one some) asked)
+      , always "those of a list in buffers" (gen-pair numbers (gen-list 3 numbers)) (\(asked, written) ->
+          map (among/among asked (map among/packed written)) asked == map (\one -> list/any (list/elem one) written) asked)
       ]
   ]
 
@@ -110,6 +117,10 @@ texts = gen-map string/pack (many (gen-element ['a', 'Z', ' ', '=', '?', '_', '"
 -- | Short text, so that some of it has a single character that can't be seen.
 lines: Gen String
 lines = gen-map string/pack (gen-list 12 (gen-element ['a', 'é', '€', '\u{1F600}', '\t', '\u{1B}', '\u{7F}', '\u{9B}', '\u{AD}', '\u{202E}', '\u{200B}', '\u{FEFF}', '\u{E0041}']))
+
+-- | Hashes, many of which belong in the same slot of a table.
+numbers: Gen (List I64)
+numbers = many (gen-map (\one -> wrapping-mul-i64 (u8-to-i64 one) 48) gen-u8)
 
 names: Gen (List String)
 names = many (gen-element ["a", "A", "a (2)", "a (2) (2)", "b.c", "b (3).c", "/", ""])

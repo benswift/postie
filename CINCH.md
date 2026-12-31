@@ -242,6 +242,9 @@ functions. In text that is read one byte at a time, these made the difference:
   `#[inline(never)]` on the rare branch of a loop, or every step pays for it.
 - `option/from` isn't inlined, so its `Option` goes on the heap. Use a `case`
   where that runs for every word.
+- In `store-le64-at slots (slot-for slots last n) (key n)`, the seed makes a
+  closure call for each argument if `key` stands further down in the file. Give
+  the offset a name in a `let` first.
 - `find-nibble-set-from` in `data/bytes/search` looks at sixteen bytes at once
   for any of a set of bytes. Its two tables can be written as `U128` literals.
   `beyond-ascii` in src/cursor.cinch is an example.

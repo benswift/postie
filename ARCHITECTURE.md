@@ -176,8 +176,8 @@ wrong one, quoted for a shell.
 ## Tests
 
 - `src/tests` tests modules with values made by hand. `src/tests/laws.cinch` has
-  many made up by the library, writes them as mail programs do, and checks that
-  each is read back.
+  many made up by the library, and checks what holds for any of them, such as
+  that text written by the rules of mail is read back.
 - `tests/world.py` makes a maildir and runs the built program on it.
   `tests/corpus.py` has messages of many kinds.
 - `tests/test_same.py`, `tests/test_sets.py` and some others test by property,
