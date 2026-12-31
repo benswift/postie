@@ -206,6 +206,16 @@ def test_files_that_are_not_messages(world: World) -> None:
     assert world.names("") == ["tea"]
 
 
+def test_a_link_to_a_folder_is_left_out(world: World) -> None:
+    link = world.put(letter(ALICE, HOME, "Tea", "Tea?", name="tea")).with_name("1.host:2,S")
+    link.symlink_to(world.root)
+    outcome = world.make()
+    assert "messages read" in outcome.text
+    assert outcome.errors == f"Left out: {link}: it's a folder\n"
+    assert "Nothing new" in world.make().text
+    assert world.names("") == ["tea"]
+
+
 def test_a_file_that_would_fill_the_memory_is_left_out(world: World) -> None:
     world.put(letter(ALICE, HOME, "Tea", "At three?", name="tea"))
     huge = world.put(letter(ALICE, HOME, "Films", "All of them", name="films"))

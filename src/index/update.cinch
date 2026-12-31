@@ -247,14 +247,15 @@ data Obstacle
   | Useless String
 
 -- | What the index needs of a file, and when that was written, in seconds. Anything can be
--- read as a message, but a file that's too large or doesn't start with headers isn't one.
+-- read as a message, but a folder isn't one, nor is a file that's too large or doesn't start
+-- with headers.
 entry-of: String -> [IO] Result Obstacle (Entry, I64)
 entry-of path = do
   details <- files/details path
   case details of
     Err why -> Err (Unreadable why)
     Ok None -> Err Missing
-    Ok (Some known) -> if known.size > largest then Err (Useless "it's too large for a message") else do
+    Ok (Some known) -> if known.is-folder then Err (Useless "it's a folder") else if known.size > largest then Err (Useless "it's too large for a message") else do
       contents <- files/read path
       case contents of
         Err why -> Err (Unreadable why)
