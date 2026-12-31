@@ -1,5 +1,6 @@
 -- `postie read`: messages as text.
 import algebra/semigroup
+import category/traversable (traverse)
 import data/bytes as bytes
 import data/bytes/utf8 as utf8
 import data/json
@@ -24,7 +25,7 @@ import console (print)
 import cursor as cursor
 import index/ident as ident
 import index/lookup as lookup
-import index/lookup (Summary, Person, Unknown, Known, Several)
+import index/lookup (Identity, Summary, Person, Unknown, Known, Several)
 import index/number (ConversationNumber, MessageNumber)
 import index/sql (Index)
 import lists
@@ -72,23 +73,23 @@ chosen: Ref Index -> Session -> List String -> [IO] Result Failure Chosen
 chosen database here written = do
   found <-? session/checked (each-ok (\one -> lookup/identify database (bare one)) written)
   let
-    pairs = list/zip written found
-    known = list/concat-map (\one -> case one of
-      Known rows -> rows
-      _ -> []) found
+    ids = list/filter (\(one, _) -> looks-like-id one) (list/zip written found)
     several = list/filter-map (\(one, identity) -> case identity of
-      Several count | looks-like-id one -> Some (one, count)
-      _ -> None) pairs
+      Several count -> Some (concat-all [one, " could be any of ", string/from-i64 count, " messages: write more of the ID"])
+      _ -> None) ids
     unknown = list/filter-map (\(one, identity) -> case identity of
-      Unknown | looks-like-id one -> Some one
-      _ -> None) pairs
-    all-known = list/all (\one -> case one of
-      Known _ -> True
-      _ -> False) found
-  if all-known && not (list/is-empty found) then Ok (Rows (unique known)) else case (several, unknown) of
-    ((one, count) : _, _) -> Err (session/failure (concat-all [one, " could be any of ", string/from-i64 count, " messages: write more of the ID"]))
-    (_, one : _) -> Err (session/failure (concat-all ["no message has the ID ", visible/line one]))
-    _ -> Ok Asked
+      Unknown -> Some (string/concat "no message has the ID " (visible/line one))
+      _ -> None) ids
+  case traverse rows-of found of
+    Some rows | not (list/is-empty rows) -> Ok (Rows (unique (list/concat rows)))
+    _ -> case several <> unknown of
+      problem : _ -> Err (session/failure problem)
+      [] -> Ok Asked
+
+rows-of: Identity -> Option (List MessageNumber)
+rows-of identity = case identity of
+  Known rows -> Some rows
+  _ -> None
 
 -- | An ID as other programs write it, without what's around it.
 bare: String -> String
