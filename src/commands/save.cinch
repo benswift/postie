@@ -41,7 +41,7 @@ run given = case given.words of
     _ <-? session/about target (files/make-folders 0o755 place)
     paths <-? each-ok (\file -> do
       let contents = mime/contents file.part
-      session/about (files/path-of (files/inside place file.name)) (write-new 1000 place file.name 1 contents)) wanted
+      session/about (files/path-of (files/inside place file.name)) (write-new place file.name 1 contents)) wanted
     print (concat-all (map (\one -> string/concat one "\n") paths))
     Ok ())
 
@@ -72,15 +72,16 @@ wanted-of every names =
       ([], []) -> Err (session/failure (concat-all ["there's no attachment called \"", name, "\". There are: ", listed]))
       _ -> Err (session/failure (concat-all ["\"", name, "\" could be several attachments: ", listed]))) names
 
--- | Write a new file, with a number after its name if that's taken. The first argument is
--- how many more numbers to try.
-write-new: Nat -> Own -> String -> Nat -> Bytes -> [IO] Result String String
-write-new tries target name number contents = do
+-- | Write a new file, with a number after its name if that's taken.
+write-new: Own -> String -> Nat -> Bytes -> [IO] Result String String
+write-new target name number contents = do
   let path = files/inside target (if number == 1 then name else body/with-number name number)
   made <-? files/create path contents
   if made then Ok (files/path-of path)
-    else if tries == 0 then Err "there are too many files with that name"
-    else write-new (tries - 1) target name (number + 1) contents
+    else if number < 1000 then
+      let next = number + 1
+      in write-new target name next contents
+    else Err "there are too many files with that name"
 
 -- | The files of messages, one for each.
 path: Given -> [IO] Result Failure Unit
