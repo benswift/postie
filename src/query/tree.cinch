@@ -25,17 +25,20 @@ data Term
   | Message String
   | Conversation String
   -- ^ an ID or a Message-ID
+  deriving (Eq)
 
 -- | Before a time, or from it on.
 data Side
   | Before
   | After
+  deriving (Eq)
 
 -- | Where words can be.
 data Column
   | Anywhere
   | Subject
   | File
+  deriving (Eq)
 
 data Header
   | From
@@ -49,6 +52,7 @@ data Who
   | Address String
   | Domain String
   | Named String
+  deriving (Eq)
 
 data Quality
   | Unread
@@ -57,11 +61,13 @@ data Quality
   | Answered
   | Invites
   -- ^ to a meeting
+  deriving (Eq)
 
 data Location
   | Everywhere
   | Folder String
   -- ^ a kind of folder, or a name or a path
+  deriving (Eq)
 
 -- | A query as somebody would write it, with the brackets that say how it was understood.
 written: Search -> String
@@ -115,5 +121,5 @@ header-written header = case header of
 -- | A text with quotes around it if it would be read as something else without them.
 quoted: String -> String
 quoted text =
-  if any (\mark -> scan/string-contains mark text) [" ", "(", ")", ":"] || string/has-prefix "-" text || list/elem text ["OR", "AND", "NOT", "or", "and", "not"]
+  if any (\mark -> scan/string-contains mark text) [" ", "(", ")", ":"] || string/has-prefix "-" text || string/has-prefix "<" text || list/elem text ["OR", "AND", "NOT", "or", "and", "not", "me"]
     then string/concat-all ["\"", text, "\""] else text

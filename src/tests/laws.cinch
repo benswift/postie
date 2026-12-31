@@ -31,6 +31,10 @@ import mail/encoded as encoded
 import mail/message as message
 import mail/transfer as transfer
 import mail/transfer (Encoding, Base64, QuotedPrintable)
+import query/moment (Context)
+import query/parse as parse
+import query/tree as tree
+import query/tree (Search, Term, All, Any, Not, Has)
 import tests/runner
 import visible as visible
 
@@ -57,6 +61,8 @@ cases =
       , always "attachments of one message" names differ
       , always "a line that can be seen already" lines (\text -> visible/line (string/concat text "\n") == string/concat (visible/line text) " ")
       ]
+  , checks "whatever somebody asks for"
+      [always "a query that's written out again" (gen-list 4 (gen-element pieces)) stays-the-same]
   , checks "whatever numbers there are"
       [ always "those in a list" (gen-pair numbers numbers) (\(some, asked) ->
           map (among/held some) asked == map (\one -> list/elem one some) asked)
@@ -99,6 +105,32 @@ differ names =
     written = string/concat-all (["Content-Type: multipart/mixed; boundary=X\n\n"] <> parts <> ["--X--\n"])
     found = map (\one -> scan/string-downcase-ascii one.name) (body/read zone/utc (message/read (string/to-bytes written))).attachments
   in list/length-nat found == list/length-nat names && unique found == found
+
+-- | What a query can be put together from. Some of these would mean something else without their
+-- quotes.
+pieces: List String
+pieces =
+  [ "tea", "rep*", "\"big plan\"", "\"big pl*\"", "\"or\"", "\"-x\"", "\"(a)\"", "\"a:b\"", "\"<a@b.c>\"", "<a@b.c>"
+  , "from:me", "from:\"me\"", "with:\"alice baker\"", "to:@b.c", "cc:a@b.c", "subject:\"re: plan\"", "filename:pdf", "has:attachment", "is:unread"
+  , "in:anywhere", "in:\"Sent Items\"", "account:work", "after:2026-10-01", "older_than:2w", "id:<a@b.c>", "thread:7kq2m"
+  , "(", ")", "-", "OR", "AND", "subject:(", "from:(", "-(" ]
+
+-- | Whether a query asks for the same when it's written out and read again, if it can be read.
+stays-the-same: List String -> Bool
+stays-the-same chosen =
+  let context = Context { now = 1797210000, zone = zone/utc }
+  in case parse/parse context (string/join chosen " ") of
+      Err _ -> True
+      Ok found -> case parse/parse context (tree/written found.search) of
+        Err _ -> False
+        Ok again -> tree/written again.search == tree/written found.search && terms again.search == terms found.search
+
+terms: Search -> List Term
+terms search = case search of
+  All parts -> list/concat-map terms parts
+  Any parts -> list/concat-map terms parts
+  Not inner -> terms inner
+  Has term -> [term]
 
 -- | A check that holds for many made-up values, or else names the simplest that it doesn't
 -- hold for.
