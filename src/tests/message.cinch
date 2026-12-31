@@ -4,7 +4,7 @@ import data/bytes as bytes
 import data/list as list
 import data/option as option
 import data/string as string
-import effect/test (Case, Check, assert-eq)
+import effect/test (Case, Check, assert, assert-eq)
 
 import mail/message as message
 import mail/message (Message)
@@ -97,7 +97,7 @@ envelopes = do
   other <- read "Sender: a@x\nThread-Index: Adw=\n\nbody\n"
   [ assert-eq "every recipient header" 2 (list/length-nat found.to)
   , assert-eq "the last subject, with single spaces" "a b c" found.subject
-  , assert-eq "an answer in Outlook's index" 28 (bytes/len found.topic)
-  , assert-eq "one that's cut short" 0 (bytes/len other.topic)
+  , assert-eq "an answer in Outlook's index" (Some 28) (map (\one -> bytes/len one.place) found.topic)
+  , assert "one that's cut short" (option/is-none other.topic)
   , assert-eq "a sender in place of an author" ["a@x"] (map (\one -> one.email) other.from)
   ]

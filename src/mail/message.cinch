@@ -5,6 +5,7 @@ import data/list as list
 import data/machine
 import data/nat as nat
 import data/option as option
+import data/result as result
 import data/string as string
 import text/base64 as base64
 import text/scan as scan
@@ -22,7 +23,7 @@ import mail/mime (Tree)
 import mail/quote as quote
 import mail/quote (Nature)
 
-export Message (..), read, of-tree, identified
+export Message (..), Topic (..), read, of-tree, identified
 
 data Message =
   { from: List Address
@@ -39,11 +40,18 @@ data Message =
   -- ^ the messages before it in its conversation, from References and In-Reply-To
   , parent: Option String
   -- ^ the one that it answers or passes on
-  , topic: Bytes
-  -- ^ Outlook's Thread-Index: 22 bytes for a conversation, and 5 more for each answer.
-  -- Empty if there is none
+  , topic: Option Topic
   , nature: Nature
   , parts: Tree
+  }
+
+-- | Outlook's Thread-Index: 22 bytes for a conversation, and 5 more for each answer.
+data Topic =
+  { conversation: Bytes
+  , place: Bytes
+  -- ^ all of it, which no other message has
+  , answered: Option Bytes
+  -- ^ the place of the message that it answers
   }
 
 -- | Read a raw message.
@@ -80,12 +88,14 @@ sent headers = case (written-date headers, received-by headers) of
   (Some said, Some arrived) -> if said > wrapping-add-i64 arrived 86400 then Some arrived else Some said
   (said, arrived) -> option/or-else said arrived
 
-topic-of: List Header -> Bytes
-topic-of headers = case header/find-last "thread-index" headers of
-  None -> bytes/new 0
-  Some value -> case base64/decode (string/concat-all (scan/string-words (option/from "" (string/from-bytes value)))) of
-    Ok found | bytes/len found >= 22 -> found
-    _ -> bytes/new 0
+topic-of: List Header -> Option Topic
+topic-of headers = do
+  value <-? header/find-last "thread-index" headers
+  written <-? string/from-bytes value
+  place <-? result/to-option (base64/decode (string/concat-all (scan/string-words written)))
+  let size = bytes/len place
+  if size < 22 then None else Some (Topic
+    { conversation = cursor/slice place 0 22, place, answered = if size < 27 then None else Some (cursor/slice place 0 (size - 5)) })
 
 -- | The Message-ID in a header, or in what somebody copied from one.
 identified: String -> Option String

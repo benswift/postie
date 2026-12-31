@@ -1,8 +1,6 @@
 -- What the index stores about a message, worked out from the message alone.
 import algebra/semigroup
-import data/bytes as bytes
 import data/list as list
-import data/nat as nat
 import data/option as option
 import data/string as string
 import data/time/zone as zone
@@ -63,8 +61,9 @@ read source =
     hash = case found.message-id of
       Some name -> hash-text name
       None -> ident/hash source
-    has-topic = bytes/len found.topic > 0
-    answers = bytes/len found.topic >= 27
+    answered = (do
+      topic <-? found.topic
+      topic.answered)
     spoken = list/foldl (\so-far one -> content/add one.nature one.page (content/add one.nature one.plain so-far)) content/nothing inside.sections
     words-in = content/add found.nature (list/concat-map (\one -> option/maybe [] about (calendar/read one)) inside.calendars) spoken
     entry = Entry
@@ -76,10 +75,9 @@ read source =
             <> (if found.nature == quote/Forward then [Forward] else [])
             <> (if list/is-empty words-in.quoted then [] else [Quoting])
             <> list/concat-map calendar-flags inside.calendars)
-      , names = list/sort (unique (hash : map hash-text found.references <> (if has-topic then [hash-topic (cursor/slice found.topic 0 22)] else [])))
-      , position = if has-topic then Some (hash-topic found.topic) else None
-      , parents = list/sort (list/filter (\one -> one /= hash) (option/maybe [] (\one -> [hash-text one]) found.parent
-          <> (if answers then [hash-topic (cursor/slice found.topic 0 (nat/saturating-sub (bytes/len found.topic) 5))] else [])))
+      , names = list/sort (unique (hash : map hash-text found.references <> option/to-list (map (\one -> hash-topic one.conversation) found.topic)))
+      , position = map (\one -> hash-topic one.place) found.topic
+      , parents = list/sort (list/filter (_ /= hash) (option/cat-options [map hash-text found.parent, map hash-topic answered]))
       , content = words-in
       }
   in { ..entry, digest = digest entry }
