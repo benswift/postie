@@ -4,7 +4,7 @@ import data/list as list
 import data/string as string
 import text/scan as scan
 
-export Search (..), Term (..), Column (..), Header (..), Who (..), Quality (..), Location (..), written, quoted
+export Search (..), Term (..), Side (..), Column (..), Header (..), Who (..), Quality (..), Location (..), written, quoted
 
 data Search
   | All (List Search)
@@ -20,12 +20,16 @@ data Term
   | Is Quality
   | In Location
   | Account String
-  | Since I64 String
-  | Until I64 String
-  -- ^ sent at or after a time, or before it, and how that was written
+  | Sent Side I64 String
+  -- ^ on one side of a time, and how that was written
   | Message String
   | Conversation String
   -- ^ an ID or a Message-ID
+
+-- | Before a time, or from it on.
+data Side
+  | Before
+  | After
 
 -- | Where words can be.
 data Column
@@ -91,8 +95,7 @@ term-written term = case term of
     Everywhere -> "in:anywhere"
     Folder name -> string/concat "in:" (quoted name)
   Account name -> string/concat "account:" (quoted name)
-  Since _ said -> said
-  Until _ said -> said
+  Sent _ _ said -> said
   Message name -> string/concat "id:" (quoted name)
   Conversation name -> string/concat "thread:" (quoted name)
 

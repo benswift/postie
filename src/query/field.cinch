@@ -49,14 +49,14 @@ meaning context word =
     "is" -> is word
     "in" -> place word
     "account" -> Means (Has (Account word.text))
-    "after" -> from-day context word
-    "newer" -> from-day context word
-    "before" -> to-day context word
-    "older" -> to-day context word
-    "newer_than" -> aged context "newer_than" word
-    "newer-than" -> aged context "newer_than" word
-    "older_than" -> aged context "older_than" word
-    "older-than" -> aged context "older_than" word
+    "after" -> on-day After context word
+    "newer" -> on-day After context word
+    "before" -> on-day Before context word
+    "older" -> on-day Before context word
+    "newer_than" -> aged After context word
+    "newer-than" -> aged After context word
+    "older_than" -> aged Before context word
+    "older-than" -> aged Before context word
     "id" -> Means (Has (Message (bare-id word.text)))
     "msgid" -> Means (Has (Message (bare-id word.text)))
     "rfc822msgid" -> Means (Has (Message (bare-id word.text)))
@@ -202,31 +202,33 @@ bare-id text = ident/bare (option/from text (strings/after "msgid:" text))
 
 -- Dates
 
-from-day: Context -> Word -> Meaning
-from-day context word = case moment/day context word.text of
-  Some day -> Means (Has (Since (moment/start context day) (string/concat "after:" (moment/iso day))))
-  None -> Wrong (undated word) (case partial context word.text of
-    Some (first, _) -> Some [plain "after" (moment/iso first)]
-    None -> map (\age -> [plain "newer_than" age]) (an-age context word.text))
+-- | The field for one side of a day.
+by-day: Side -> String
+by-day side = case side of
+  Before -> "before"
+  After -> "after"
 
-to-day: Context -> Word -> Meaning
-to-day context word = case moment/day context word.text of
-  Some day -> Means (Has (Until (moment/start context day) (string/concat "before:" (moment/iso day))))
-  None -> Wrong (undated word) (case partial context word.text of
-    Some (first, _) -> Some [plain "before" (moment/iso first)]
-    None -> map (\age -> [plain "older_than" age]) (an-age context word.text))
+-- | The one for what's older or newer than some age.
+by-age: Side -> String
+by-age side = case side of
+  Before -> "older_than"
+  After -> "newer_than"
 
-undated: Word -> String
-undated word = string/concat-all [word.field, ":", word.text, " isn't a date: write one such as ", word.field, ":2026-10-01"]
+on-day: Side -> Context -> Word -> Meaning
+on-day side context word = case moment/day context word.text of
+  Some day -> Means (Has (Sent side (moment/start context day) (string/concat-all [by-day side, ":", moment/iso day])))
+  None -> Wrong (string/concat-all [word.field, ":", word.text, " isn't a date: write one such as ", word.field, ":2026-10-01"]) (case partial context word.text of
+    Some (first, _) -> Some [plain (by-day side) (moment/iso first)]
+    None -> map (\age -> [plain (by-age side) age]) (an-age context word.text))
 
-aged: Context -> String -> Word -> Meaning
-aged context field word = case moment/ago context (strings/lowered word.text) of
-  Some time ->
-    let written = string/concat-all [field, ":", strings/lowered word.text]
-    in Means (Has (if field == "newer_than" then Since time written else Until time written))
-  None -> Wrong (string/concat-all [field, ":", word.text, " isn't an age: write one such as ", field, ":7d, with h, d, w, m or y"])
-    (option/or-else (map (\age -> [plain field age]) (an-age context word.text))
-      (map (\day -> [plain (if field == "newer_than" then "after" else "before") (moment/iso day)]) (moment/day context word.text)))
+aged: Side -> Context -> Word -> Meaning
+aged side context word =
+  let field = by-age side
+  in case moment/ago context (strings/lowered word.text) of
+    Some time -> Means (Has (Sent side time (string/concat-all [field, ":", strings/lowered word.text])))
+    None -> Wrong (string/concat-all [field, ":", word.text, " isn't an age: write one such as ", field, ":7d, with h, d, w, m or y"])
+      (option/or-else (map (\age -> [plain field age]) (an-age context word.text))
+        (map (\day -> [plain (by-day side) (moment/iso day)]) (moment/day context word.text)))
 
 -- | An age in its short form, also from words such as `week` or `2 days`.
 an-age: Context -> String -> Option String
@@ -257,8 +259,8 @@ ends day next = do
 dated: Context -> String -> Option (List (Token Word))
 dated context text = case strings/cut ".." text of
   Some (from, to) -> do
-    start <-? edge context "after" "newer_than" from
-    end <-? edge context "before" "older_than" to
+    start <-? edge context After from
+    end <-? edge context Before to
     Some (start <> end)
   None -> case partial context text of
     Some (first, after) -> Some [plain "after" (moment/iso first), plain "before" (moment/iso after)]
@@ -267,14 +269,16 @@ dated context text = case strings/cut ".." text of
       Some [plain "after" (moment/iso day), plain "before" (moment/iso (moment/next-day day))]
 
 -- | One end of a range. The last day of mu's belongs to it, and `before:` leaves its day out.
-edge: Context -> String -> String -> String -> Option (List (Token Word))
-edge context field age written =
-  let end first after = moment/iso (if field == "after" then first else after)
+edge: Context -> Side -> String -> Option (List (Token Word))
+edge context side written =
+  let edge-on first after = plain (by-day side) (moment/iso (case side of
+        Before -> after
+        After -> first))
   in if written == "" || written == "now" then Some [] else case moment/day context written of
-    Some day -> Some [plain field (end day (moment/next-day day))]
+    Some day -> Some [edge-on day (moment/next-day day)]
     None -> case partial context written of
-      Some (first, after) -> Some [plain field (end first after)]
-      None -> map (\short -> [plain age short]) (an-age context written)
+      Some (first, after) -> Some [edge-on first after]
+      None -> map (\short -> [plain (by-age side) short]) (an-age context written)
 
 -- Other programs' fields
 
