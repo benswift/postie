@@ -18,7 +18,7 @@ import data/option as option
 import data/string as string
 import function/combinators (fst, snd, on, flip)
 import sqlite as sqlite
-import sqlite (Error, Row, Value, Integer, Text)
+import sqlite (Error, Row)
 import text/scan as scan
 
 import index/ident as ident
@@ -32,9 +32,11 @@ import lists
 import mail/flag as flag
 import mail/flag (Flag, Seen, Mine, Hidden, Invitation, Attached)
 import mail/mailbox as mailbox
+import query/fragment as fragment
+import query/fragment (Fragment, plain, number, text, all-of, any-of, is-true)
 import query/tree
 import spelling as spelling
-import strings
+import strings as strings
 
 export Found (..), Hit (..), Trouble (..), Kind (..), Order (..), Contact (..), run, alone, apart, people, nearest
 
@@ -83,7 +85,7 @@ data Condition
   -- ^ has a copy in one of these folders
   | Unplaced (List I64)
   -- ^ has none there
-  | Where String (List Value)
+  | Where Fragment
 
 -- | Find the messages, or conversations, that a query asks for: the first so many of them, or
 -- all if that's less than zero.
@@ -102,38 +104,37 @@ run database kind order limit search = do
     _ -> None) conditions))
   let
     hidden = if reaches-hidden places search then "0" else string/concat-all ["(m.flags & ", bits [Hidden], ") <> 0"]
-    times = case order of
-      Best now | not (list/is-empty said) -> [Integer now]
-      _ -> []
-    ranked = not (list/is-empty times)
-    (hits, values) = matches hidden (if ranked then "bm25(word)" else "0") said conditions
-  let statement = sqlite/dynamic (string/concat hits (listed kind ranked)) (\row -> do
-        one <-? sqlite/integer row 0
-        other <-? sqlite/integer row 1
-        id <-? sqlite/integer row 2
-        Ok ((one, other), id))
-  rows <-? failing (sqlite/query database statement (values <> times <> [Integer limit]))
+    best = case order of
+      Best now | not (list/is-empty said) -> Some (rank now)
+      _ -> None
+    ranked = option/is-some best
+    statement = matches hidden (if ranked then "bm25(word)" else "0") said conditions <> listed kind best <> plain " LIMIT " <> number limit <> plain ")"
+  rows <-? failing (fragment/query database statement (\row -> do
+    one <-? sqlite/integer row 0
+    other <-? sqlite/integer row 1
+    id <-? sqlite/integer row 2
+    Ok ((one, other), id)))
   case rows of
     ((total, hidden), _) : found -> Ok (Found { total, hidden, ranked, rows = map (\((whole, _), id) -> Hit { message = MessageNumber id, whole = whole == 1 }) found })
     [] -> Ok (Found { total = 0, hidden = 0, ranked, rows = [] })
 
--- | The rest of a statement that starts with `matches`: how many there are, and then the first
--- of them. Those that lack some of the words come after the others.
-listed: Kind -> (ranked: Bool) -> String
-listed kind ranked = string/concat-all (case kind of
+-- | What follows `matches` in a statement: how many there are, and then all of them, with those
+-- that lack some of the words after the others. The last bracket is left open for a limit.
+listed: Kind -> (best: Option Fragment) -> Fragment
+listed kind best = case kind of
   Messages ->
-    [ "SELECT coalesce(sum(hidden = 0), 0), coalesce(sum(hidden), 0), 0 FROM hit UNION ALL SELECT * FROM (SELECT whole, 0, id FROM hit WHERE hidden = 0 ORDER BY "
-    , if ranked then string/concat-all ["whole DESC, ", rank, ", "] else "", "date DESC, id DESC LIMIT ?)" ]
+    plain "SELECT coalesce(sum(hidden = 0), 0), coalesce(sum(hidden), 0), 0 FROM hit UNION ALL SELECT * FROM (SELECT whole, 0, id FROM hit WHERE hidden = 0 ORDER BY "
+      <> option/maybe (plain "") (\each -> plain "whole DESC, " <> each <> plain ", ") best <> plain "date DESC, id DESC"
   -- The conversation whose last message is the newest comes first
   Conversations ->
-    [ "SELECT count(DISTINCT CASE hidden WHEN 0 THEN conversation END), count(DISTINCT conversation) - count(DISTINCT CASE hidden WHEN 0 THEN conversation END), 0 FROM hit UNION ALL SELECT * FROM (SELECT 1, 0, max(id) FROM hit WHERE hidden = 0 GROUP BY conversation ORDER BY "
-    , if ranked then string/concat-all ["max(whole) DESC, min(", rank, "), "] else "", "(SELECT max(n.date) FROM message n WHERE n.conversation = hit.conversation) DESC, conversation DESC LIMIT ?)" ])
+    plain "SELECT count(DISTINCT CASE hidden WHEN 0 THEN conversation END), count(DISTINCT conversation) - count(DISTINCT CASE hidden WHEN 0 THEN conversation END), 0 FROM hit UNION ALL SELECT * FROM (SELECT 1, 0, max(id) FROM hit WHERE hidden = 0 GROUP BY conversation ORDER BY "
+      <> option/maybe (plain "") (\each -> plain "max(whole) DESC, min(" <> each <> plain "), ") best <> plain "(SELECT max(n.date) FROM message n WHERE n.conversation = hit.conversation) DESC, conversation DESC"
 
 -- | How well a message fits the words, less being better. One from today counts three times as
 -- much as a very old one, and one from 90 days ago twice as much. On searches from the past,
 -- other curves did no better, and neither did more weight for the subject.
-rank: String
-rank = "score * (1 + 180.0 / (90 + max(? - date, 0) / 86400.0))"
+rank: (now: I64) -> Fragment
+rank now = plain "score * (1 + 180.0 / (90 + max(" <> number now <> plain " - date, 0) / 86400.0))"
 
 is-dated: Search -> Bool
 is-dated part = case part of
@@ -144,18 +145,11 @@ is-dated part = case part of
 -- | Whether the dates in a query leave few messages. It's quicker then to look up the people
 -- and places of each than to list all messages that have those.
 leaves-few: Ref Index -> (dates: List Condition) -> [IO] Result Error Bool
-leaves-few database dates = if list/is-empty dates then Ok False else do
-  let (sql, values) = where-clause (together dates)
-  is-true database (string/concat "SELECT " (are-few (string/concat "message m WHERE " sql))) values
+leaves-few database dates =
+  if list/is-empty dates then Ok False else is-true database (plain "SELECT " <> are-few (plain "message m WHERE " <> where-clause (together dates)))
 
--- | Whether the first column of the only row is true.
-is-true: Ref Index -> String -> List Value -> [IO] Result Error Bool
-is-true database sql values = do
-  found <-? sqlite/query-one database (sqlite/dynamic sql (\row -> sqlite/integer row 0)) values
-  Ok (found == 1)
-
-are-few: String -> String
-are-few rows = string/concat-all ["((SELECT count(*) FROM (SELECT 1 FROM ", rows, " LIMIT 20000)) < 20000)"]
+are-few: Fragment -> Fragment
+are-few rows = plain "((SELECT count(*) FROM (SELECT 1 FROM " <> rows <> plain " LIMIT 20000)) < 20000)"
 
 -- | Conditions with the quickest way to check places. That's a list of all messages in them,
 -- unless it would be long and the rest of the query leaves few to look up one by one.
@@ -163,11 +157,8 @@ placing: Ref Index -> List Condition -> [IO] Result Error (List Condition)
 placing database conditions =
   let (places, rest) = list/partition is-place conditions
   in if list/is-empty places || list/is-empty rest then Ok conditions else do
-    let
-      (sql, values) = where-clause (together rest)
-      inside = string/concat-all ["place WHERE folder IN (", numbers (list/concat-map folders-of places), ")"]
-      statement = string/concat-all ["SELECT NOT ", are-few inside, " AND ", are-few (string/concat "message m WHERE " sql)]
-    quicker <-? is-true database statement values
+    let inside = string/concat-all ["place WHERE folder IN (", numbers (list/concat-map folders-of places), ")"]
+    quicker <-? is-true database (plain "SELECT NOT " <> are-few (plain inside) <> plain " AND " <> are-few (plain "message m WHERE " <> where-clause (together rest)))
     Ok (if quicker then rest <> map looked-up places else conditions)
 
 is-place: Condition -> Bool
@@ -181,12 +172,12 @@ folders-of condition = case condition of
 
 looked-up: Condition -> Condition
 looked-up condition = case condition of
-  Placed folders -> Where (has-copy folders) []
-  Unplaced folders -> Where (string/concat "NOT " (has-copy folders)) []
+  Placed folders -> Where (has-copy folders)
+  Unplaced folders -> Where (plain "NOT " <> has-copy folders)
   _ -> condition
 
-has-copy: List I64 -> String
-has-copy folders = string/concat-all ["EXISTS (SELECT 1 FROM place c WHERE c.message = m.id AND c.folder IN (", numbers folders, "))"]
+has-copy: List I64 -> Fragment
+has-copy folders = plain (string/concat-all ["EXISTS (SELECT 1 FROM place c WHERE c.message = m.id AND c.folder IN (", numbers folders, "))"])
 
 -- | Full-text expressions by how many messages match them, the fewest first.
 rarest-first: Ref Index -> List String -> [IO] Result Error (List String)
@@ -199,7 +190,7 @@ rarest-first database expressions = if list/length-nat expressions < 2 then Ok e
 -- | The start of a statement: a table `hit` of the messages that meet some conditions. `said`
 -- has the expressions of those that are `Saying`, and `score` is worked out for each message
 -- that matches them all.
-matches: (hidden: String) -> (score: String) -> (said: List String) -> List Condition -> (String, List Value)
+matches: (hidden: String) -> (score: String) -> (said: List String) -> List Condition -> Fragment
 matches hidden score said conditions =
   let
     avoided = list/filter-map (\one -> case one of
@@ -208,42 +199,41 @@ matches hidden score said conditions =
     others = list/filter-map (\one -> case one of
       Saying _ -> None
       Avoiding _ -> None
-      Where "1" _ -> None
+      Where (Fragment { sql = "1", values = _ }) -> None
       _ -> Some (where-clause one)) conditions
     just-words = list/is-empty avoided && list/is-empty others
-    columns = string/concat-all ["m.id AS id, m.date AS date, m.conversation AS conversation, ", hidden, " AS hidden, "]
+    columns = plain (string/concat-all ["m.id AS id, m.date AS date, m.conversation AS conversation, ", hidden, " AS hidden, "])
   in case said of
-    _ : more | not (just-words && list/is-empty more) ->
+    first : more | not (just-words && list/is-empty more) ->
       let
         whole = string/concat (joined-by " AND " said) (string/concat-all (map (\one -> string/concat " NOT " one) avoided))
-        (sql, values) = joined " AND "
-          (others
-            -- One of the words is what completes them
-            <> (if just-words then [(string/concat "m.id " matching, [Text (joined-by " OR " said)])] else [])
-            <> (if list/is-empty avoided then [] else
-              [(string/concat-all ["f.id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM message e WHERE e.conversation = m.conversation AND e.date <= m.date AND e.id ", matching, ")"], [Text (joined-by " OR " avoided)])]))
-      in
-        ( string/concat-all
-            [ "WITH fit AS MATERIALIZED (SELECT rowid AS id, ", score, " AS score FROM word WHERE word MATCH ?), near AS (SELECT ", columns, "f.id IS NOT NULL AS whole, f.score AS score FROM ("
-            , list/foldl also-told first-told more, ") t CROSS JOIN message m ON m.conversation = t.conversation AND m.date >= t.since LEFT JOIN fit f ON f.id = m.id WHERE ", sql
-            , "), hit AS MATERIALIZED (SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY conversation, hidden ORDER BY whole DESC, date, id) AS place FROM near) WHERE whole OR place = 1) " ]
-        , Text whole : map Text said <> values )
+        conditions = others
+          -- One of the words is what completes them
+          <> (if just-words then [plain "m.id " <> matching (joined-by " OR " said)] else [])
+          <> (if list/is-empty avoided then [] else
+            [plain "f.id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM message e WHERE e.conversation = m.conversation AND e.date <= m.date AND e.id " <> matching (joined-by " OR " avoided) <> plain ")"])
+      in plain (string/concat-all ["WITH fit AS MATERIALIZED (SELECT rowid AS id, ", score, " AS score FROM word WHERE word MATCH "]) <> text whole
+        <> plain "), near AS (SELECT " <> columns <> plain "f.id IS NOT NULL AS whole, f.score AS score FROM (" <> list/foldl also-told (first-told first) more
+        <> plain ") t CROSS JOIN message m ON m.conversation = t.conversation AND m.date >= t.since LEFT JOIN fit f ON f.id = m.id WHERE " <> all-of conditions
+        <> plain "), hit AS MATERIALIZED (SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY conversation, hidden ORDER BY whole DESC, date, id) AS place FROM near) WHERE whole OR place = 1) "
     -- A conversation where the only word was said has a message that says it
     _ ->
-      let (source, (sql, values)) = case merged conditions of
-            Matching expression : rest -> ("word CROSS JOIN message m ON m.id = word.rowid", joined " AND " (("word MATCH ?", [Text expression]) : map where-clause rest))
-            _ -> ("message m", where-clause (together conditions))
-      in (string/concat-all ["WITH hit AS MATERIALIZED (SELECT ", columns, "1 AS whole, ", score, " AS score FROM ", source, " WHERE ", sql, ") "], values)
+      let source = case merged conditions of
+            Matching expression : rest -> plain "word CROSS JOIN message m ON m.id = word.rowid WHERE " <> all-of (plain "word MATCH " <> text expression : map where-clause rest)
+            _ -> plain "message m WHERE " <> where-clause (together conditions)
+      in plain "WITH hit AS MATERIALIZED (SELECT " <> columns <> plain (string/concat-all ["1 AS whole, ", score, " AS score FROM "]) <> source <> plain ") "
 
 -- | The conversations where an expression matches, and since when. The word lists come first in
 -- these joins, because SQLite can't tell that they're the quickest way to the messages.
-first-told: String
-first-told = "SELECT m.conversation, min(m.date) AS since FROM word CROSS JOIN message m ON m.id = word.rowid WHERE word MATCH ? GROUP BY m.conversation"
+first-told: String -> Fragment
+first-told expression =
+  plain "SELECT m.conversation, min(m.date) AS since FROM word CROSS JOIN message m ON m.id = word.rowid WHERE word MATCH " <> text expression <> plain " GROUP BY m.conversation"
 
 -- | Those among some where another expression matches as well, and since when all of them do.
-also-told: String -> String -> String
-also-told before _ = string/concat-all
-  ["SELECT t.conversation, max(t.since, min(m.date)) AS since FROM (", before, ") t CROSS JOIN message m ON m.conversation = t.conversation WHERE m.id ", matching, " GROUP BY t.conversation"]
+also-told: Fragment -> String -> Fragment
+also-told before expression =
+  plain "SELECT t.conversation, max(t.since, min(m.date)) AS since FROM (" <> before
+    <> plain ") t CROSS JOIN message m ON m.conversation = t.conversation WHERE m.id " <> matching expression <> plain " GROUP BY t.conversation"
 
 failing: forall a. ([IO] Result Error a) -> [IO] Result Trouble a
 failing action = do
@@ -296,21 +286,21 @@ any-reaches places parts = case parts of
 
 -- Conditions
 
-where-clause: Condition -> (String, List Value)
+where-clause: Condition -> Fragment
 where-clause condition = case condition of
-  Saying expression -> (string/concat "m.id " matching, [Text expression])
-  Avoiding expression -> (string/concat "m.id NOT " matching, [Text expression])
-  Matching expression -> (string/concat "m.id " matching, [Text expression])
-  Lacking expression -> (string/concat "m.id NOT " matching, [Text expression])
-  Placed folders -> (string/concat "m.id " (in-folders folders), [])
-  Unplaced folders -> (string/concat "m.id NOT " (in-folders folders), [])
-  Where sql values -> (sql, values)
+  Saying expression -> plain "m.id " <> matching expression
+  Avoiding expression -> plain "m.id NOT " <> matching expression
+  Matching expression -> plain "m.id " <> matching expression
+  Lacking expression -> plain "m.id NOT " <> matching expression
+  Placed folders -> plain "m.id " <> in-folders folders
+  Unplaced folders -> plain "m.id NOT " <> in-folders folders
+  Where sql -> sql
 
-matching: String
-matching = "IN (SELECT rowid FROM word WHERE word MATCH ?)"
+matching: String -> Fragment
+matching expression = plain "IN (SELECT rowid FROM word WHERE word MATCH " <> text expression <> plain ")"
 
-in-folders: List I64 -> String
-in-folders folders = string/concat-all ["IN (SELECT message FROM place WHERE folder IN (", numbers folders, "))"]
+in-folders: List I64 -> Fragment
+in-folders folders = plain (string/concat-all ["IN (SELECT message FROM place WHERE folder IN (", numbers folders, "))"])
 
 -- | What a part of a query comes to. If there are `few` messages to check, it looks up the
 -- people of each. Otherwise it lists all messages that those people are in.
@@ -331,7 +321,7 @@ resolved database places few search = case search of
       Lacking expression -> Matching expression
       Placed folders -> Unplaced folders
       Unplaced folders -> Placed folders
-      Where sql values -> Where (string/concat-all ["NOT (", sql, ")"]) values)
+      Where sql -> Where (plain "NOT (" <> sql <> plain ")"))
   Has term -> of-term database places few term
 
 resolved-all: Ref Index -> List Mailbox -> (few: Bool) -> List Search -> [IO] Result Trouble (List Condition)
@@ -378,9 +368,8 @@ shared some others = list/filter (\one -> list/elem one others) some
 -- | All of some conditions.
 together: List Condition -> Condition
 together conditions = case merged conditions of
-  [] -> Where "1" []
   [only] -> only
-  several -> where-all " AND " (map where-clause several)
+  several -> Where (all-of (map where-clause several))
 
 -- | Conditions with those on words joined to one, which comes first, and so for places.
 merged: List Condition -> List Condition
@@ -395,7 +384,7 @@ merged all =
     others = list/filter (\one -> case one of
       Placed _ -> True
       Unplaced _ -> True
-      Where _ _ -> True
+      Where _ -> True
       _ -> False) conditions
     on-words =
       if list/is-empty wanted then (if list/is-empty unwanted then [] else [Lacking (joined-by " OR " unwanted)])
@@ -419,67 +408,58 @@ either-of conditions =
   in if list/all is-said conditions then Saying (joined-by " OR " expressions)
     else if list/length-nat expressions == list/length-nat conditions then Matching (joined-by " OR " expressions)
     else if list/length-nat folders == list/length-nat conditions then Placed (unique (list/concat folders))
-    else where-all " OR " (map where-clause conditions)
+    else Where (any-of (map where-clause conditions))
 
 joined-by: String -> List String -> String
 joined-by operator expressions = string/concat-all ["(", string/join expressions operator, ")"]
 
-where-all: String -> List (String, List Value) -> Condition
-where-all operator parts = let (sql, values) = joined operator parts in Where sql values
-
-joined: String -> List (String, List Value) -> (String, List Value)
-joined operator parts =
-  (string/join (map (\(sql, _) -> string/concat-all ["(", sql, ")"]) parts) operator, list/concat-map snd parts)
-
 of-term: Ref Index -> List Mailbox -> (few: Bool) -> Term -> [IO] Result Trouble Condition
 of-term database places few term = case term of
-  Words column text more ->
-    let found = expression column text more
+  Words column said more ->
+    let found = expression column said more
     in Ok (case column of
       Anywhere -> Saying found
       _ -> Matching found)
-  Person From Me -> Ok (Where (string/concat-all ["m.flags & ", bits [Mine]]) [])
+  Person From Me -> Ok (Where (flagged Mine))
   Person header who ->
-    let
-      (sql, values) = who-is who
-      people = if few then "EXISTS (SELECT 1 FROM party y CROSS JOIN person q ON q.id = y.person WHERE y.message = m.id AND "
-        else "m.id IN (SELECT y.message FROM person q CROSS JOIN party y ON y.person = q.id WHERE "
-    in Ok (Where (string/concat-all [people, sql, " AND y.role IN (", roles header, "))"]) values)
-  Attachment -> Ok (Where (string/concat-all ["m.flags & ", bits [Attached]]) [])
-  Is quality -> Ok (Where (quality-sql quality) [])
+    let people = if few then "EXISTS (SELECT 1 FROM party y CROSS JOIN person q ON q.id = y.person WHERE y.message = m.id AND "
+          else "m.id IN (SELECT y.message FROM person q CROSS JOIN party y ON y.person = q.id WHERE "
+    in Ok (Where (plain people <> who-is who <> plain (string/concat-all [" AND y.role IN (", roles header, "))"])))
+  Attachment -> Ok (Where (flagged Attached))
+  Is quality -> Ok (Where (quality-sql quality))
   In place -> case place of
-    Everywhere -> Ok (Where "1" [])
+    Everywhere -> Ok (Where (all-of []))
     Folder name -> placed (string/concat-all ["there's no folder called \"", name, "\". There are: ", string/join (map (\one -> lookup/folder-name one.path) places) ", "]) (folders-called places name)
   Account name -> placed (string/concat-all ["there's no account called \"", name, "\". There are: ", string/join (unique (list/concat-map (\one -> list/take 1 (above one.path)) places)) ", "])
     (list/filter (\one -> list/elem (strings/lowered name) (map strings/lowered (above one.path <> [string/join (list/reverse (above one.path)) "/"]))) places)
-  Since time _ -> Ok (Where "m.date >= ?" [Integer time])
-  Until time _ -> Ok (Where "m.date < ?" [Integer time])
-  Message name -> identified database name (Where "0" []) (\rows -> string/concat-all ["m.id IN (", rows, ")"])
+  Since time _ -> Ok (Where (plain "m.date >= " <> number time))
+  Until time _ -> Ok (Where (plain "m.date < " <> number time))
+  Message name -> identified database name (any-of []) (\rows -> string/concat-all ["m.id IN (", rows, ")"])
   -- One that's gone, or never came, may have left answers
-  Conversation name -> identified database name (Where "m.conversation = (SELECT conversation FROM name WHERE hash = ?)" [Integer (ident/hash (string/to-bytes name))])
+  Conversation name -> identified database name (plain "m.conversation = (SELECT conversation FROM name WHERE hash = " <> number (ident/hash (string/to-bytes name)) <> plain ")")
     (\rows -> string/concat-all ["m.conversation IN (SELECT conversation FROM message WHERE id IN (", rows, "))"])
 
 -- | A condition on the messages that an ID stands for, made from a list of their rows, or
 -- else the one for an ID of no message.
-identified: Ref Index -> String -> Condition -> (String -> String) -> [IO] Result Trouble Condition
+identified: Ref Index -> String -> Fragment -> (String -> String) -> [IO] Result Trouble Condition
 identified database name other condition = do
   found <-? failing (lookup/identify database name)
   case found of
-    Unknown -> Ok other
-    Known messages -> Ok (Where (condition (numbers (map (\(MessageNumber one) -> one) messages))) [])
+    Unknown -> Ok (Where other)
+    Known messages -> Ok (Where (plain (condition (numbers (map (\(MessageNumber one) -> one) messages)))))
     Several count -> Err (Mistaken (string/concat-all [name, " could be any of ", string/from-i64 count, " messages: write more of the ID"]))
 
 numbers: List I64 -> String
 numbers found = string/join (map string/from-i64 found) ","
 
 expression: Column -> String -> Bool -> String
-expression column text more =
+expression column said more =
   string/concat-all
     [ case column of
         Anywhere -> ""
         Subject -> "subject : "
         File -> "file : "
-    , "\"", string/join (words/words text) " ", "\"", if more then " *" else "" ]
+    , "\"", string/join (words/words said) " ", "\"", if more then " *" else "" ]
 
 roles: Header -> String
 roles header = case header of
@@ -488,34 +468,35 @@ roles header = case header of
   Cc -> "3"
   With -> "1, 2, 3, 4"
 
-ends-with: String
-ends-with = "substr(q.address, -length(?)) = ?"
-
 -- | A condition on `person q`. Each word of a name can be part of a longer one, but for
 -- those of one or two letters, which would be part of too many.
-who-is: Who -> (String, List Value)
+who-is: Who -> Fragment
 who-is who = case who of
-  Me -> ("q.mine = 1", [])
-  Address address -> ("q.address = ?", [Text address])
-  Domain domain -> ("(" <> ends-with <> " OR " <> ends-with <> ")", map Text [string/concat "@" domain, string/concat "@" domain, string/concat "." domain, string/concat "." domain])
-  Named name ->
-    let parts = map part-of-name (scan/string-words (words/fold name))
-    in (string/join (map fst parts) " AND ", list/concat-map snd parts)
+  Me -> plain "q.mine = 1"
+  Address address -> plain "q.address = " <> text address
+  Domain domain -> any-of (map ends-with [string/concat "@" domain, string/concat "." domain])
+  Named name -> all-of (map part-of-name (scan/string-words (words/fold name)))
 
-part-of-name: String -> (String, List Value)
+ends-with: String -> Fragment
+ends-with ending = plain "substr(q.address, -length(" <> text ending <> plain ")) = " <> text ending
+
+part-of-name: String -> Fragment
 part-of-name word =
-  if list/length-nat (string/unpack word) <= 2 && words/words word == [word]
-    then ("(q.words GLOB ? OR q.words GLOB ?)", [Text (string/concat-all [word, "[^a-z0-9]*"]), Text (string/concat-all ["*[^a-z0-9]", word, "[^a-z0-9]*"])])
-    else ("instr(q.words, ?)", [Text word])
+  let like pattern = plain "q.words GLOB " <> text (string/concat-all pattern)
+  in if list/length-nat (string/unpack word) <= 2 && words/words word == [word]
+    then any-of [like [word, "[^a-z0-9]*"], like ["*[^a-z0-9]", word, "[^a-z0-9]*"]]
+    else plain "instr(q.words, " <> text word <> plain ")"
 
-#[inline(never)]
-quality-sql: Quality -> String
+quality-sql: Quality -> Fragment
 quality-sql quality = case quality of
-  Unread -> string/concat-all ["m.flags & ", bits [Seen], " = 0"]
-  Read -> string/concat-all ["m.flags & ", bits [Seen]]
-  Flagged -> string/concat-all ["m.flags & ", bits [flag/Flagged]]
-  Answered -> lookup/answered-sql
-  Invites -> string/concat-all ["m.flags & ", bits [Invitation]]
+  Unread -> flagged Seen <> plain " = 0"
+  Read -> flagged Seen
+  Flagged -> flagged flag/Flagged
+  Answered -> plain lookup/answered-sql
+  Invites -> flagged Invitation
+
+flagged: Flag -> Fragment
+flagged one = plain (string/concat "m.flags & " (bits [one]))
 
 -- Folders
 
@@ -553,15 +534,14 @@ data Contact =
 people: Ref Index -> (limit: I64) -> String -> [IO] Result Error (I64, List Contact)
 people database limit wanted = do
   let
-    (sql, values) = who-is (Named wanted)
     repeats = "(q.name GLOB '*@*' AND q.name NOT GLOB '* *')"
-    statement = string/concat-all
+    each-of-them = string/concat-all
       [ "SELECT address, iif(repeats, '', name), mine, written, last, count(*) OVER () FROM (SELECT q.address AS address, q.name AS name, q.mine AS mine, ", repeats, " AS repeats"
       , ", max(max(iif(y.role > 1 AND m.flags & ", bits [Mine], ", m.date, NULL))) OVER (PARTITION BY q.address) AS written, max(max(m.date)) OVER (PARTITION BY q.address) AS last"
       , ", row_number() OVER (PARTITION BY q.address ORDER BY q.name = '' OR ", repeats, ", count(*) DESC, q.id) AS place"
-      , " FROM person q CROSS JOIN party y ON y.person = q.id CROSS JOIN message m ON m.id = y.message WHERE m.flags & ", bits [Hidden], " = 0"
-      , if sql == "" then "" else string/concat " AND " sql, " GROUP BY q.id) WHERE place = 1 ORDER BY written DESC, last DESC, address LIMIT ?" ]
-  found <-? sqlite/query database (sqlite/dynamic statement contact) (values <> [Integer limit])
+      , " FROM person q CROSS JOIN party y ON y.person = q.id CROSS JOIN message m ON m.id = y.message WHERE m.flags & ", bits [Hidden], " = 0 AND " ]
+  found <-? fragment/query database (plain each-of-them <> who-is (Named wanted)
+    <> plain " GROUP BY q.id) WHERE place = 1 ORDER BY written DESC, last DESC, address LIMIT " <> number limit) contact
   Ok (option/maybe 0 fst (list/head found), map snd found)
 
 -- | A row of that: how many there are, and one of them.
@@ -592,19 +572,17 @@ names search = case search of
 
 like: Ref Index -> String -> [IO] Result Error (Option (String, List String))
 like database name = do
-  let (sql, values) = who-is (Named name)
-  known <-? sqlite/query-opt database (sqlite/dynamic (string/concat-all ["SELECT 1 FROM person q WHERE ", sql, " LIMIT 1"]) (\row -> sqlite/integer row 0)) values
-  let
-    wanted = words/words name
-    parts = unique (list/concat-map three-letters wanted)
-  if option/is-some known then Ok None else if list/is-empty parts then Ok (Some (name, [])) else do
-    let similar = sqlite/dynamic (string/concat-all ["SELECT q.id, q.name, q.address FROM person q WHERE ", string/join (map (\_ -> "instr(q.words, ?)") parts) " OR "]) (\row -> do
-          id <-? sqlite/integer row 0
-          written <-? sqlite/text row 1
-          address <-? sqlite/text row 2
-          let far = list/foldl (\total word -> total + least-distance word (words/words (string/concat-all [written, " ", address]))) 0 wanted
-          Ok (far, (id, if written == "" then address else string/concat-all [written, " <", address, ">"])))
-    some <-? sqlite/query database similar (map Text parts)
+  known <-? is-true database (plain "SELECT EXISTS (SELECT 1 FROM person q WHERE " <> who-is (Named name) <> plain ")")
+  if known then Ok None else do
+    let
+      wanted = words/words name
+      has-part part = plain "instr(q.words, " <> text part <> plain ")"
+    some <-? fragment/query database (plain "SELECT q.id, q.name, q.address FROM person q WHERE " <> any-of (map has-part (unique (list/concat-map three-letters wanted)))) (\row -> do
+      id <-? sqlite/integer row 0
+      written <-? sqlite/text row 1
+      address <-? sqlite/text row 2
+      let far = list/foldl (\total word -> total + least-distance word (words/words (string/concat-all [written, " ", address]))) 0 wanted
+      Ok (far, (id, if written == "" then address else string/concat-all [written, " <", address, ">"])))
     let
       close = list/filter (\(far, _) -> far <= list/length-nat wanted * 2) some
       best = list/foldl (\least (far, _) -> if far < least then far else least) 1000 close

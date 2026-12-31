@@ -1,0 +1,53 @@
+-- SQL that's put together while the program runs, with the values for its question marks.
+import algebra/semigroup
+import data/list as list
+import sqlite as sqlite
+import sqlite (Error, Row, Value, Integer, Text)
+
+import index/sql (Index)
+
+export Fragment (..), plain, number, text, all-of, any-of, query, is-true
+
+-- | A piece of SQL, and a value for each question mark in it, in their order.
+data Fragment = { sql: String, values: List Value }
+
+instance Semigroup_Fragment: Semigroup Fragment
+  (<>) one other = Fragment { sql = one.sql <> other.sql, values = one.values <> other.values }
+
+-- | SQL without question marks.
+plain: String -> Fragment
+plain sql = Fragment { sql, values = [] }
+
+given: Value -> Fragment
+given value = Fragment { sql = "?", values = [value] }
+
+number: I64 -> Fragment
+number value = given (Integer value)
+
+text: String -> Fragment
+text value = given (Text value)
+
+-- | Conditions that all have to hold. Without any, that's true.
+all-of: List Fragment -> Fragment
+all-of conditions = joined " AND " "1" conditions
+
+-- | Conditions of which one has to hold. Without any, that's false.
+any-of: List Fragment -> Fragment
+any-of conditions = joined " OR " "0" conditions
+
+joined: String -> String -> List Fragment -> Fragment
+joined operator none conditions = case map bracketed conditions of
+  [] -> plain none
+  first : rest -> bracketed (list/foldl (\before one -> before <> plain operator <> one) first rest)
+
+bracketed: Fragment -> Fragment
+bracketed one = plain "(" <> one <> plain ")"
+
+query: forall a. Ref Index -> Fragment -> (forall (s: Region). Ref s Row -> [IO] Result Error a) -> [IO] Result Error (List a)
+query database whole decode = sqlite/query database (sqlite/dynamic whole.sql decode) whole.values
+
+-- | Whether a SELECT of one value gives a true one.
+is-true: Ref Index -> Fragment -> [IO] Result Error Bool
+is-true database whole = do
+  found <-? sqlite/query-one database (sqlite/dynamic whole.sql (\row -> sqlite/integer row 0)) whole.values
+  Ok (found /= 0)
