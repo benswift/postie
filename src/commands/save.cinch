@@ -48,7 +48,7 @@ run given = case given.words of
 -- | The one message that an ID stands for, or the newest of those with its Message-ID.
 the-message: Ref Index -> Session -> String -> [IO] Result Failure Summary
 the-message database here id = do
-  picked <-? read/chosen database here [id]
+  picked <-? read/chosen database [id]
   found <-? (case picked of
     Rows (row : _) -> session/checked (lookup/summary database row)
     _ -> Ok None)
@@ -88,7 +88,7 @@ path: Given -> [IO] Result Failure Unit
 path given =
   if list/is-empty given.words then Err (session/failure "path needs the ID of a message")
   else session/with-index (\database here -> do
-    picked <-? read/chosen database here given.words
+    picked <-? read/chosen database given.words
     rows <-? (case picked of
       Rows rows -> Ok rows
       Asked -> Err (session/failure (concat-all ["no message has the ID ", string/join given.words " "])))

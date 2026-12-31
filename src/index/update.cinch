@@ -226,7 +226,7 @@ read-all database source report total done groups = case groups of
 read-one: Ref Index -> Source -> Place -> [IO] Result Error (Option String)
 read-one database source place = do
   let path = path-of source place
-  found <- entry-of source path
+  found <- entry-of path
   case found of
     Err Missing -> Ok None
     Err (Unreadable why) -> Ok (Some (concat-all [path, ": ", why]))
@@ -252,8 +252,8 @@ data Obstacle
 
 -- | What the index needs of a file, and when that was written, in seconds. Anything can be
 -- read as a message, but a file that's too large or doesn't start with headers isn't one.
-entry-of: Source -> String -> [IO] Result Obstacle (Entry, I64)
-entry-of source path = do
+entry-of: String -> [IO] Result Obstacle (Entry, I64)
+entry-of path = do
   details <- files/details path
   case details of
     Err why -> Err (Unreadable why)
@@ -312,7 +312,7 @@ settle-from database source entirely gone before after = case after of
 compared: Ref Index -> Source -> MemberRow -> List Bytes -> [IO] Result Error MemberRow
 compared database source one others = do
   copies <-? sqlite/query database sql/copies one.id
-  found <- first-entry source (map (\copy -> concat-all [folders/below source.maildir copy.path, "/", copy.name]) copies)
+  found <- first-entry (map (\copy -> concat-all [folders/below source.maildir copy.path, "/", copy.name]) copies)
   case found of
     None -> Ok one
     Some entry -> do
@@ -323,11 +323,11 @@ compared database source one others = do
         _ <-? store/reword database one.id entry rest
         Ok ({ ..one, loose })
 
-first-entry: Source -> List String -> [IO] Option Entry
-first-entry source paths = case paths of
+first-entry: List String -> [IO] Option Entry
+first-entry paths = case paths of
   [] -> None
   path : rest -> do
-    found <- entry-of source path
+    found <- entry-of path
     case found of
       Ok (entry, _) -> Some entry
-      Err _ -> first-entry source rest
+      Err _ -> first-entry rest

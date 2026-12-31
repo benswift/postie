@@ -48,7 +48,7 @@ run: Given -> [IO] Result Failure Unit
 run given =
   if list/is-empty given.words then Err (session/failure "read needs the ID of a message, or a query. postie find lists messages with their IDs")
   else session/with-index (\database here -> do
-    picked <-? chosen database here given.words
+    picked <-? chosen database given.words
     let
       wants = Wants
         { quotes = options/has "quotes" given, headers = options/has "headers" given, as-json = options/has "json" given
@@ -69,8 +69,8 @@ data Chosen
   -- ^ the words are a query
 
 -- | Find out whether some words are IDs, and of what.
-chosen: Ref Index -> Session -> List String -> [IO] Result Failure Chosen
-chosen database here written = do
+chosen: Ref Index -> List String -> [IO] Result Failure Chosen
+chosen database written = do
   found <-? session/checked (each-ok (\one -> lookup/identify database (bare one)) written)
   let
     ids = list/filter (\(one, _) -> looks-like-id one) (list/zip written found)

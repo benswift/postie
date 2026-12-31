@@ -301,7 +301,7 @@ members database conversation = sqlite/query database sql/members conversation
 others-say: sql/MemberRow -> List sql/MemberRow -> List Bytes
 others-say one all =
   let others = list/filter (\each -> each.id /= one.id) all
-  in list/filter (\each -> bytes/len each > 0) (map (\each -> each.pieces) others <> map (\each -> each.loose) (list/filter (is-before one) others))
+  in map (\each -> each.pieces) others <> map (\each -> each.loose) (list/filter (is-before one) others)
 
 is-before: sql/MemberRow -> sql/MemberRow -> Bool
 is-before one other =

@@ -468,7 +468,7 @@ flagged one = plain (string/concat "m.flags & " (bits [one]))
 
 -- Folders
 
-placed: String -> List sql/MailboxRow -> [IO] Result Trouble What
+placed: (problem: String) -> List sql/MailboxRow -> Result Trouble What
 placed problem found =
   if list/is-empty found then Err (Mistaken problem) else Ok (Placed (map (\one -> one.id) found))
 

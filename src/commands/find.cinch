@@ -141,7 +141,7 @@ phrases query = case query of
 ending: Ref Index -> Session -> (as-json: Bool) -> Kind -> Question -> Found -> [IO] Result Failure String
 ending database here as-json kind question found =
   if as-json then Ok (totals here question found) else do
-    why <-? (if found.total == 0 then explained database here question else Ok [])
+    why <-? (if found.total == 0 then explained database question else Ok [])
     let
       understood = if question.mixes then [string/concat "Read as: " (written question.search)] else []
       hidden = if found.hidden == 0 then [] else [concat-all [string/from-i64 found.hidden, " more in trash and spam (in:anywhere)"]]
@@ -168,8 +168,8 @@ more shown others = concat-all [" (-n ", string/from-i64 (if shown < 50 then 50 
 
 -- | Why nothing was found: how many messages each part of a query matches by itself, and
 -- the names that are most like one that nobody has.
-explained: Ref Index -> Session -> Question -> [IO] Result Failure (List String)
-explained database here question = do
+explained: Ref Index -> Question -> [IO] Result Failure (List String)
+explained database question = do
   parts <-? trouble (search/alone database question.search)
   near <-? session/checked (search/nearest database question.search)
   apart <-? trouble (search/apart database question.search)
