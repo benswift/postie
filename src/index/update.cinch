@@ -202,12 +202,8 @@ path-of source place = concat-all [folders/below source.maildir place.path, "/",
 -- | The date in the first bytes of a message. One without a date goes last.
 date-in: Bytes -> I64
 date-in start =
-  let
-    size = bytes/len start
-    at = cursor/find-bytes (string/to-bytes "\nDate:") start 0
-    from = at + 6
-    end = cursor/find 10 start from
-  in if at >= size then 9223372036854775807 else option/from 9223372036854775807 (date/read (cursor/slice start from end))
+  let from = cursor/find-bytes (string/to-bytes "\nDate:") start 0 + 6
+  in option/from 9223372036854775807 (date/read (cursor/slice start from (cursor/find 10 start from)))
 
 -- Reading
 
