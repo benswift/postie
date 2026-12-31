@@ -7,7 +7,6 @@ import data/string (concat-all)
 import data/string as string
 
 import cursor
-import files (Folder)
 import files as files
 import index/among as among
 import lists
@@ -30,13 +29,12 @@ deepest = 32
 
 search: String -> Nat -> String -> [IO] Found
 search root depth path = do
-  listed <- files/entries (below root path)
+  listed <- files/folders (below root path)
   case listed of
     Err why -> Found { folders = [], problems = [concat-all [below root path, ": ", why]] }
-    Ok entries ->
+    Ok inside ->
       let
-        inside = map (\entry -> entry.name) (list/filter (\entry -> entry.details.kind == Folder) entries)
-        others = list/sort (list/filter (\name -> not (list/elem name ["cur", "new", "tmp"]) && not (string/has-prefix "." name)) inside)
+        others = list/sort (list/filter (\name -> not (list/elem name ["cur", "new", "tmp"])) inside)
         here = list/elem "cur" inside || list/elem "new" inside
       in if depth == 0 then Found { folders = [], problems = [concat-all [below root path, ": too many levels of folders"]] }
         else do

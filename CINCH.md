@@ -302,6 +302,8 @@ shared machine.
   C `int` result as `I32`.
 - Pass a buffer with `bytes-data` and keep it alive with `with-alive` from
   `foreign/managed` until the call returns.
+- Pass a C function to another function in a lambda, `\name -> unlink-raw name`.
+  Stage 3 can't build a program that passes `unlink-raw` itself.
 - A pure function can call C only from a `prim` with an `unsafe llvm` body. List
   each C function it calls as `uses (name: type), (name: type)`. Make the result
   depend on every call, so that none is dropped as unused. If the calls change

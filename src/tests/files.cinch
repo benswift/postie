@@ -6,7 +6,6 @@ import data/string as string
 import effect/env as env
 import effect/test (Case, Check, assert-eq)
 
-import files (Regular, Folder, Other, Unnamed)
 import files as files
 import lists
 import shows
@@ -26,11 +25,18 @@ exercise root = do
   made <- files/make-folders files/private (within "folder/deeper")
   again <- files/make-folders files/private (within "folder/deeper")
   written <- write (within "message") "hello"
-  listed <- files/entries root
+  blocked <- files/make-folders files/private (within "message/deeper")
+  listed <- files/folders root
   named <- files/names root
+  start <- files/head 4 (within "message")
   kept <- files/create (within "message") (string/to-bytes "other")
+  new <- files/create (within "folder/new") (string/to-bytes "other")
+  stored <- files/read (within "folder/new")
   moved <- files/details (within "message")
-  locked <- files/alone True (within "lock") (\_ -> files/details (within "folder"))
+  locked <- files/alone (within "lock") (\_ -> files/unless-busy (within "lock") (\_ -> ()))
+  free <- files/unless-busy (within "lock") (\_ -> files/details (within "folder"))
+  renamed <- files/rename (within "folder/new") (within "message")
+  replaced <- files/head 9 (within "message")
   removed <- files/remove (within "message")
   gone <- files/names (within "message")
   nothing <- files/details (within "nothing/deeper")
@@ -38,24 +44,22 @@ exercise root = do
   found <- env/get-or "HOME" ""
   let home = result/from "" found
   written <>
-    [ assert-eq "changes that work" (list/replicate 3 (Ok ())) [made, again, removed]
-    , assert-eq "a listing" (Ok ["folder folder", "message file 5"]) (map summary listed)
-    , assert-eq "names alone" (Ok [Some "message\u{0}"]) (map (map string/from-bytes) named)
+    [ assert-eq "changes that work" (list/replicate 4 (Ok ())) [made, again, renamed, removed]
+    , assert-eq "no folder in a file" (Err "Not a directory") blocked
+    , assert-eq "folders" (Ok ["folder"]) listed
+    , assert-eq "names of files" (Ok [Some "message\u{0}"]) (map (map string/from-bytes) named)
+    , assert-eq "the start of a file" (Some "hell") (string/from-bytes start)
     , assert-eq "a file that's there stays" (Ok False) kept
+    , assert-eq "a new file" (Ok True) new
+    , assert-eq "what's in it" (Ok (Some "other")) (map string/from-bytes stored)
+    , assert-eq "a file in another's place" (Some "other") (string/from-bytes replaced)
     , assert-eq "a file's details" (Ok (Some "file 5")) (map (map kind-and-size) moved)
-    , assert-eq "what's done alone" (Ok (Some (Ok (Some "folder")))) (map (map (map (map kind-and-size))) locked)
+    , assert-eq "a lock that's taken" (Ok (Ok None)) locked
+    , assert-eq "a lock that's free" (Ok (Some (Ok (Some "folder")))) (map (map (map (map kind-and-size))) free)
     , assert-eq "a folder that's gone" (Err "No such file or directory") (map (map string/from-bytes) gone)
     , assert-eq "paths in the home folder" [string/concat home "/Mail", home, "~sam/Mail", "a/~/b"] tilde
     , assert-eq "details of nothing" (Ok None) (map (map kind-and-size) nothing)
     ]
 
-summary: List files/Entry -> List String
-summary entries =
-  list/sort (map (\entry -> string/concat-all [entry.name, " ", kind-and-size entry.details]) entries)
-
 kind-and-size: files/Details -> String
-kind-and-size found = case found.kind of
-  Regular -> string/concat-all ["file ", string/from-i64 found.size]
-  Folder -> "folder"
-  Other -> "other"
-  Unnamed -> "unnamed"
+kind-and-size found = if found.is-folder then "folder" else string/concat "file " (string/from-i64 found.size)

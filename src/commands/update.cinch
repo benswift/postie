@@ -33,8 +33,8 @@ run given =
   else do
     path <- session/index-path
     _ <-? session/about "the index" (files/make-folders files/private (path/dirname (path/from-string path)))
-    held <-? session/about "the index" (files/alone True (string/concat path ".lock") (\_ -> locked path given))
-    option/from (Ok ()) held
+    outcome <-? session/about "the index" (files/alone (string/concat path ".lock") (\_ -> locked path given))
+    outcome
 
 -- | What an index is made with: the maildir, and the owner's addresses.
 data Source = { root: String, mine: String }

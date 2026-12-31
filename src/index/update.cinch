@@ -139,7 +139,7 @@ rename database changed = do
 
 readable: String -> Bool -> [IO] Result String Unit
 readable root full = do
-  found <- files/entries root
+  found <- files/folders root
   let unusable why = Err (concat-all ["can't read ", root, ": ", why])
   case found of
     Err why -> unusable why
