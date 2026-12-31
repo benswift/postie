@@ -71,11 +71,11 @@ entity source from stops levels otherwise room =
     limit = case cut of
       None -> bytes/len source
       Some line -> before-break source from line.at
-    (headers, after) = header-block source from limit
+    (headers, after) = header/read source from limit
     -- Some programs start the text of a part right after its boundary, and some messages
     -- are nothing but text.
     is-text = list/is-empty headers && cursor/byte-at source from /= 10 && cursor/byte-at source from /= 13
-    body = if is-text && (not (list/is-empty stops) || (after >= limit && unbroken source from limit)) then from else after
+    body = if is-text && (not (list/is-empty stops) || (after >= limit && cursor/find-bytes (string/to-bytes "\n\n") source from >= limit)) then from else after
     (kind, kind-parameters) = structured "content-type" headers
     (disposition, disposition-parameters) = structured "content-disposition" headers
     media = media-type otherwise kind
@@ -99,12 +99,6 @@ entity source from stops levels otherwise room =
           else
             let ended = seek source body stops
             in ({ ..childless shell, end = end-before source body ended }, ended, left)
-
--- | The headers that start at an offset, and where the body starts.
-header-block: Bytes -> Nat -> Nat -> (List Header, Nat)
-header-block source from limit =
-  case header/read source (cursor/signed from) (cursor/signed limit) of
-    (headers, body) -> (headers, option/from limit (nat/checked-from-i64 body))
 
 -- | A multipart without parts holds text that would otherwise be lost, unless its
 -- type says something by itself.
@@ -151,7 +145,6 @@ siblings source found all levels otherwise room quota children = case found of
       in siblings source ended all levels otherwise left (quota - 1) (child : children)
 
 -- | The delimiter line among a part's headers, if one comes before the empty line.
-#[decreases(bytes/len source - at)]
 header-end: Bytes -> Nat -> List Bytes -> Option Delimiter
 header-end source at stops =
   if at < bytes/len source then
@@ -162,21 +155,11 @@ header-end source at stops =
           let first = cursor/byte-at source at
           in if first == 10 || (first == 13 && cursor/byte-at source (at + 1) == 10) then None
             else
-              let newline = cursor/find 10 source at
-                  next = newline + 1
-              in if newline >= bytes/len source then None else header-end source next stops
+              let
+                newline = cursor/find 10 source at
+                next = newline + 1
+              in header-end source next stops
     else None
-
--- | Whether no two newlines meet before `limit`. It looks no further, which would
--- cost the rest of the message for every part.
-#[decreases(bytes/len source - at)]
-unbroken: Bytes -> Nat -> Nat -> Bool
-unbroken source at limit =
-  if at < bytes/len source then
-      if at >= limit then True
-      else if cursor/byte-at source at == 10 && cursor/byte-at source (at + 1) == 10 then False
-      else unbroken source (at + 1) limit
-    else True
 
 -- | The first delimiter line at or after an offset where a line starts.
 seek: Bytes -> Nat -> List Bytes -> Option Delimiter
@@ -186,16 +169,15 @@ seek source from stops =
     Some line -> Some line
     None -> search source from stops (string/to-bytes "\n--")
 
-#[decreases(bytes/len source - from)]
 search: Bytes -> Nat -> List Bytes -> Bytes -> Option Delimiter
 search source from stops mark =
   if from < bytes/len source then
-      let found = cursor/find-bytes mark source from
-          next = found + 1
-      in if found >= bytes/len source then None
-        else case delimiter source next stops of
-          Some line -> Some line
-          None -> search source next stops mark
+      let
+        found = cursor/find-bytes mark source from
+        next = found + 1
+      in case delimiter source next stops of
+        Some line -> Some line
+        None -> search source next stops mark
     else None
 
 -- | The delimiter that the line at an offset is, if it is one.
@@ -211,7 +193,7 @@ delimiter-of source at stops level = case stops of
     let
       start = at + 2
       stop = start + bytes/len mark
-    in if not (starts-at source start mark) then delimiter-of source at rest (level + 1)
+    in if not (cursor/holds mark source start) then delimiter-of source at rest (level + 1)
       else
         let
           closing = cursor/byte-at source stop == 45 && cursor/byte-at source (stop + 1) == 45
@@ -219,9 +201,6 @@ delimiter-of source at stops level = case stops of
         in if tail >= bytes/len source then Some (Delimiter { at, level, closing, next = tail })
           else if cursor/byte-at source tail == 10 then Some (Delimiter { at, level, closing, next = tail + 1 })
           else delimiter-of source at rest (level + 1)
-
-starts-at: Bytes -> Nat -> Bytes -> Bool
-starts-at source at mark = bytes/match-range source (cursor/signed at) mark 0 (bytes/len-i64 mark)
 
 -- | Where a part ends: before the line break that comes before its delimiter.
 end-before: Bytes -> Nat -> Option Delimiter -> Nat
@@ -232,10 +211,9 @@ end-before source from ended = case ended of
 before-break: Bytes -> Nat -> Nat -> Nat
 before-break source from at =
   let
-    newline = if at > from && cursor/byte-at source (nat/saturating-sub at 1) == 10
-      then nat/saturating-sub at 1 else at
-  in if newline > from && newline < at && cursor/byte-at source (nat/saturating-sub newline 1) == 13
-    then nat/saturating-sub newline 1 else newline
+    newline: Nat
+    newline = cursor/back-over 10 source from at
+  in if newline < at then cursor/back-over 13 source from newline else at
 
 -- Headers
 

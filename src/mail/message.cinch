@@ -119,7 +119,6 @@ written-date headers = do
 ids: String -> List String
 ids written = list/reverse (scan-ids (string/to-bytes written) True 0 [])
 
-#[decreases(bytes/len source - at)]
 scan-ids: Bytes -> Bool -> Nat -> List String -> List String
 scan-ids source comments at found =
   if at < bytes/len source then
@@ -127,30 +126,26 @@ scan-ids source comments at found =
         byte = cursor/byte-at source at
         next = at + 1
       in if byte == 40 && comments then
-          let close = cursor/find 41 source next
-              -- Without a `)` no later comment can close either, so stop looking.
-              closes = close < bytes/len source
-              past = if closes then close + 1 else next
-              after = cursor/later next past
-          in scan-ids source closes after found
+          let
+            close = cursor/find 41 source next
+            after = close + 1
+          in if close < bytes/len source then scan-ids source True after found
+            -- Without a `)` no later comment can close either, so stop looking.
+            else scan-ids source False next found
         else if byte == 60 then
           let
-            bracket = id-end source next
-            stop = cursor/later next bracket
-            inside = scan/string-strip (cursor/text source next stop)
-            closed = cursor/byte-at source stop == 62
-            -- One that another `<` cuts short is left out.
-            kept = if inside == "" || cursor/byte-at source stop == 60 then found else inside : found
-          in if closed then
-              let after = stop + 1
-              in scan-ids source comments after kept
-            else scan-ids source comments stop kept
+            end = id-end source next
+            after = end + 1
+            inside = scan/string-strip (cursor/text source next end)
+          -- One that another `<` cuts short is left out.
+          in if cursor/byte-at source end == 60 then scan-ids source comments end found
+            else scan-ids source comments after (if inside == "" then found else inside : found)
         else scan-ids source comments next found
     else found
 
 -- | Where the angle bracket is that ends an id. One that opens after an `@` is part of
 -- the id: some mailers write `<1234@<host@example.com>>`.
-id-end: Bytes -> Nat -> Nat
+id-end: (source: Bytes) -> (at: Nat) -> { end: Nat | at <= end }
 id-end source at =
   if at < bytes/len source then
       let

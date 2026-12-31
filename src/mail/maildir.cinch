@@ -15,7 +15,7 @@ flags: String -> Flags
 flags path =
   let
     raw = string/to-bytes path
-    start = name-start raw (bytes/len raw)
+    start = cursor/run-back is-name raw 0 (bytes/len raw)
   in if within "new/" raw start then flag/none else lettered raw (flags-mark raw start (bytes/len raw) + 3) flag/none
 
 -- | The part of a file's name that stays when its flags change, or when mbsync gives the
@@ -26,17 +26,13 @@ stem path =
   let
     raw = string/to-bytes path
     size = bytes/len raw
-    start = name-start raw size
+    start = cursor/run-back is-name raw 0 size
     end = number-mark raw start (flags-mark raw start size)
   in if start == 0 && end == size then path else string/slice-bytes path start end
 
--- | Where the file's name starts: after the last `/` before an offset.
-name-start: Bytes -> Nat -> Nat
-name-start raw at =
-  if at > 0 then
-      let earlier = at - 1
-      in if cursor/byte-at raw earlier == 47 then at else name-start raw earlier
-    else 0
+-- | All but the `/` that a file's name comes after.
+is-name: I64 -> Bool
+is-name byte = byte /= 47
 
 -- | Whether the directory of a name that starts at an offset is the one given, with
 -- its `/`.
@@ -47,15 +43,8 @@ within directory-name raw start =
     size = bytes/len wanted
   in if start >= size then
       let from = start - size
-      in (from == 0 || cursor/byte-at raw (from - 1) == 47) && bytes-at wanted raw from 0
+      in (from == 0 || cursor/byte-at raw (from - 1) == 47) && cursor/holds wanted raw from
     else False
-
-bytes-at: Bytes -> Bytes -> Nat -> Nat -> Bool
-bytes-at wanted raw from at =
-  if at < bytes/len wanted then
-      let next = at + 1
-      in cursor/byte-at wanted at == cursor/byte-at raw (from + at) && bytes-at wanted raw from next
-    else True
 
 -- | Where the last `:2,` of a name starts, or the `!` or `;` that some file systems
 -- need in place of the colon. It's `end` if there is none.
@@ -77,15 +66,8 @@ mark-before raw start at end =
 -- | Where the `,U=7` starts that ends at an offset, or the offset if there is none.
 number-mark: Bytes -> Nat -> Nat -> Nat
 number-mark raw start end =
-  let from = digits-start raw start end
-  in if from < end && from >= start + 3 && bytes-at (string/to-bytes ",U=") raw (from - 3) 0 then from - 3 else end
-
-digits-start: Bytes -> Nat -> Nat -> Nat
-digits-start raw start at =
-  if at > start then
-      let earlier = at - 1
-      in if byte/is-digit (cursor/byte-at raw earlier) then digits-start raw start earlier else at
-    else start
+  let from = cursor/run-back byte/is-digit raw start end
+  in if from < end && from >= start + 3 && cursor/holds (string/to-bytes ",U=") raw (from - 3) then from - 3 else end
 
 -- | Add the flags of the letters that start at an offset.
 lettered: Bytes -> Nat -> Flags -> Flags

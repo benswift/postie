@@ -47,20 +47,12 @@ is-url byte = byte > 32 && byte /= 34 && byte /= 39 && byte /= 41 && byte /= 60 
 beginning: Bytes -> Nat -> Nat
 beginning source at =
   let
-    name = back source at
-    scheme = string/to-bytes "https://"
-    from = nat/saturating-sub name (bytes/len scheme)
-  in if cursor/text source from name == "https://" then from else name
+    name = cursor/run-back is-label source 0 at
+    from = nat/saturating-sub name 8
+  in if cursor/holds (string/to-bytes "https://") source from then from else name
 
--- | Where the run of letters and digits before an offset begins.
-back: Bytes -> Nat -> Nat
-back source at =
-  if at > 0 then
-      let
-        before = at - 1
-        last = cursor/byte-at source before
-      in if byte/is-letter last || byte/is-digit last then back source before else at
-    else at
+is-label: I64 -> Bool
+is-label byte = byte/is-letter byte || byte/is-digit byte
 
 -- | The link in the parameter `url` of another.
 destination: Bytes -> Option Bytes
@@ -69,13 +61,10 @@ destination link =
     size = bytes/len link
     question = cursor/find 63 link 0
     direct = question + 1
-    first = if starts-url link direct then direct else cursor/find-bytes (string/to-bytes "&url=") link question + 1
+    first = if cursor/holds (string/to-bytes "url=") link direct then direct else cursor/find-bytes (string/to-bytes "&url=") link question + 1
     from = first + 4
     end = cursor/find 38 link from
   in if question >= size || from >= size then None
     else
       let inside = encoded/percent-decoded (cursor/slice link from end)
       in if option/is-some (string/from-bytes inside) && bytes/len inside > 0 then Some inside else None
-
-starts-url: Bytes -> Nat -> Bool
-starts-url link at = cursor/text link at (at + 4) == "url="

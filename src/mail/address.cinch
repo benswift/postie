@@ -59,39 +59,25 @@ tokens source at gap found =
         byte = cursor/byte-at source at
         next = at + 1
       in if is-space byte then tokens source next (wrapping-add-i64 gap 1) found
-        else
-          let
-            close = if byte == 34 then quote-end source next else 0
-            -- A quote that nothing closes is left out.
-          in if byte == 34 && close >= bytes/len source then tokens source next gap found
-            else
-              let
-                kind = kind-of byte
-                measured = case kind of
-                  Quoted -> close + 1
-                  Comment -> comment-stop source next
-                  Mark _ -> next
-                  Atom -> atom-stop source at byte
-                after = cursor/later next measured
-              in tokens source after 0 (Token { kind, from = at, to = after, gap } : found)
+        else case token-at source at byte of
+          Some (after, kind) -> tokens source after 0 (Token { kind, from = at, to = after, gap } : found)
+          None -> tokens source next gap found
     else list/reverse found
 
-comment-stop: Bytes -> Nat -> Nat
-comment-stop source at = encoded/comment-end source at 1
-
--- | Where an atom ends. An encoded word is part of one, whatever it holds.
-atom-stop: Bytes -> Nat -> I64 -> Nat
-atom-stop source at byte =
-  atom-end source (if byte == 61 then encoded/word-end source at else at)
-
--- workaround: enum-from-nested-case
-#[inline(never)]
-kind-of: I64 -> Kind
-kind-of byte =
-  if byte == 34 then Quoted
-  else if byte == 40 then Comment
-  else if is-mark byte then Mark byte
-  else Atom
+-- | What the byte at an offset starts, and the offset after that. A quote that nothing
+-- closes starts nothing.
+token-at: (source: Bytes) -> (at: Nat) -> I64 -> Option ({ after: Nat | at < after }, Kind)
+token-at source at byte =
+  let next = at + 1
+  in if byte == 34 then
+      let close = encoded/quote-end source next
+      in if close < bytes/len source then Some (close + 1, Quoted) else None
+    else if byte == 40 then Some (encoded/comment-end source next 1, Comment)
+    else if is-mark byte then Some (next, Mark byte)
+    else
+      -- An encoded word is part of an atom, whatever it holds.
+      let start = encoded/word-end source at
+      in Some (atom-end source start, Atom)
 
 is-space: I64 -> Bool
 is-space byte = case byte of
@@ -115,13 +101,14 @@ is-mark byte = case byte of
   _ -> False
 
 -- | An escaped byte stays in the atom, so that an escaped quote starts no string.
-atom-end: Bytes -> Nat -> Nat
+atom-end: (source: Bytes) -> (at: Nat) -> { end: Nat | at <= end }
 atom-end source at =
-  let stop = cursor/run is-atom source at
-  in if stop < bytes/len source && cursor/byte-at source stop == 92 then
-      let past = cursor/later (at + 1) (stop + 2)
-      in atom-end source past
-    else stop
+  if at < bytes/len source then
+      let
+        stop = cursor/run is-atom source at
+        past = stop + 2
+      in if cursor/byte-at source stop == 92 then atom-end source past else stop
+    else at
 
 -- | A byte that an atom holds, apart from the backslash.
 is-atom: I64 -> Bool
@@ -130,20 +117,6 @@ is-atom byte = case byte of
   40 -> False
   92 -> False
   _ -> not (is-space byte || is-mark byte)
-
--- | The quote that closes a string, or the end of the bytes.
-quote-end: Bytes -> Nat -> Nat
-quote-end source at =
-  let stop = cursor/run is-quoted source at
-  in if stop < bytes/len source then
-      if cursor/byte-at source stop == 34 then stop
-      else
-        let past = cursor/later (at + 1) (stop + 2)
-        in quote-end source past
-    else bytes/len source
-
-is-quoted: I64 -> Bool
-is-quoted byte = not (byte == 34 || byte == 92)
 
 -- | Tokens that are to become addresses, once their text is decoded.
 data Group
@@ -293,22 +266,10 @@ spaced source all first out = case all of
         _ -> cursor/push source token.from token.to apart
     in spaced source rest False next
 
--- | The inside of a quoted string or a comment, without its escapes and its closing mark.
-unquoted: Bytes -> I64 -> I64 -> Bool -> BytesBuilder %1 -> BytesBuilder
-unquoted source at end literal out =
-  if 0 <= at && at < bytes/len-i64 source && at < end then
-      let
-        letter = cursor/byte-at-i64 source at
-        next = wrapping-add-i64 at 1
-      in if not literal && next == end && (letter == 34 || letter == 41) then out
-        else if not literal && letter == 92 && next < end then unquoted source next end True out
-        else unquoted source next end False (builder/push-u8 out (wrapping-i64-to-u8 letter))
-    else out
-
--- | `unquoted` for the inside of a token.
+-- | The inside of a quoted string or a comment, without its escapes.
 inside-of: Bytes -> Token -> BytesBuilder %1 -> BytesBuilder
 inside-of source token out =
-  unquoted source (wrapping-add-i64 (cursor/signed token.from) 1) (cursor/signed token.to) False out
+  encoded/unescaped (\_ -> True) source (token.from + 1) (nat/saturating-sub token.to 1) out
 
 -- | The addresses of a segment without angle brackets. A single word is a local
 -- address, but several words without an `@` are nothing.

@@ -17,11 +17,11 @@ is-blank: I64 -> Bool
 is-blank byte = byte == 32 || byte == 9 || byte == 13
 
 -- | The byte that two hexadecimal digits at an offset stand for, or -1.
-hex-pair: Bytes -> I64 -> I64
+hex-pair: Bytes -> Nat -> I64
 hex-pair source at =
   let
-    high = hex-digit (cursor/byte-at-i64 source at)
-    low = hex-digit (cursor/byte-at-i64 source (wrapping-add-i64 at 1))
+    high = hex-digit (cursor/byte-at source at)
+    low = hex-digit (cursor/byte-at source (at + 1))
   in if high < 0 || low < 0 then -1 else wrapping-add-i64 (wrapping-mul-i64 high 16) low
 
 hex-digit: I64 -> I64

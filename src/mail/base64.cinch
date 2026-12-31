@@ -10,9 +10,9 @@ import mail/byte as byte
 
 export decoded, Group, group, add, finish
 
--- | The bytes that the characters between two offsets stand for.
-decoded: Bytes -> I64 -> I64 -> Bytes
-decoded source from to = builder/finish (finish (add source from to (group (builder/new ()))))
+-- | The bytes that some characters stand for.
+decoded: Bytes -> Bytes
+decoded source = builder/finish (finish (add source (group (builder/new ()))))
 
 -- | What has been decoded, after the `count` characters of a group that isn't complete.
 data %1 Group
@@ -21,12 +21,14 @@ data %1 Group
 group: BytesBuilder %1 -> Group
 group out = Group 0 0 out
 
--- | Decode the characters between two offsets.
-add: Bytes -> I64 -> I64 -> Group %1 -> Group
-add source at end so-far =
-  if 0 <= at && at < bytes/len-i64 source && at < end then
+add: Bytes -> Group %1 -> Group
+add source so-far = add-from source 0 so-far
+
+add-from: Bytes -> I64 -> Group %1 -> Group
+add-from source at so-far =
+  if 0 <= at && at < bytes/len-i64 source then
       let next = wrapping-add-i64 at 1
-      in add source next end (with-character (cursor/byte-at-i64 source at) so-far)
+      in add-from source next (with-character (cursor/byte-at-i64 source at) so-far)
     else so-far
 
 with-character: I64 -> Group %1 -> Group

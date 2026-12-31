@@ -1,9 +1,7 @@
 -- Moving through bytes. An offset that comes from here is never smaller than the one
 -- that went in, and its type says so. That lets the compiler prove that a parser which
--- goes on from it ends, whatever the bytes are.
---
--- Two things hide the fact from the compiler: passing `run` a lambda, and recursing on
--- the result without a `let` to name it.
+-- goes on from it ends, whatever the bytes are. A function that gives such an offset on
+-- says the same in its own type. "Termination" in CINCH.md says what hides it.
 import data/bytes as bytes
 import data/bytes-builder (BytesBuilder)
 import data/bytes-builder as builder
@@ -13,7 +11,7 @@ import data/nat (from-i64, to-i64, checked-to-i64)
 import data/option as option
 import data/string as string
 
-export byte-at, byte-at-i64, signed, run, find, find-bytes, beyond-ascii, later, onwards, joined, slice, text, push
+export byte-at, byte-at-i64, signed, run, run-back, back-over, find, find-before, find-bytes, beyond-ascii, holds, onwards, joined, slice, text, push
 
 -- | The byte at an offset, or -1 past the end.
 #[inline]
@@ -32,7 +30,7 @@ signed at = option/from 0 (checked-to-i64 at)
 
 -- | Where a run of bytes that pass a test ends.
 #[inline]
-run: (keeps: I64 -> Bool) -> (source: Bytes) -> (at: Nat) -> { end: Nat | at <= end }
+run: (keeps: I64 -> Bool) -> (source: Bytes) -> (at: Nat) -> { stop: Nat | at <= stop }
 run keeps source at =
   if at < bytes/len source then onwards source at (run-end keeps source (to-i64 at)) else at
 
@@ -43,22 +41,53 @@ run-end keeps source at =
     then run-end keeps source (wrapping-add-i64 at 1)
     else at
 
+-- | Where the run of bytes that pass a test starts that ends at an offset, or `from` if it
+-- starts before that.
+#[inline]
+run-back: (keeps: I64 -> Bool) -> (source: Bytes) -> (from: Nat) -> (at: Nat) -> { first: Nat | first <= at }
+run-back keeps source from at =
+  if from < at && at <= bytes/len source then
+      let start = run-start keeps source (to-i64 from) (to-i64 at)
+      in if 0 <= start && start <= to-i64 at then from-i64 start else at
+    else at
+
+#[inline]
+run-start: (I64 -> Bool) -> Bytes -> I64 -> I64 -> I64
+run-start keeps source from at =
+  if 0 <= from && from < at && at <= bytes/len-i64 source then
+      let earlier = wrapping-sub-i64 at 1
+      in if keeps (u8-to-i64 (bytes/get-u8-at source earlier)) then run-start keeps source from earlier else at
+    else at
+
+-- | An offset, or the one before it if a certain byte stands there, but none before `from`.
+back-over: I64 -> Bytes -> (from: Nat) -> (at: Nat) -> { earlier: Nat | earlier <= at }
+back-over byte source from at = if from < at && byte-at source (at - 1) == byte then at - 1 else at
+
 -- | Where the next byte with a value is, or the end.
 #[inline]
-find: (byte: U8) -> (source: Bytes) -> (at: Nat) -> { end: Nat | at <= end }
+find: (byte: U8) -> (source: Bytes) -> (at: Nat) -> { found: Nat | at <= found }
 find byte source at =
   if at < bytes/len source
     then onwards source at (bytes/find-byte-from source (to-i64 at) (bytes/len-i64 source) byte)
     else at
 
+-- | Where the next byte with a value is before another offset, or that offset. A search to the
+-- end would go through the rest of the message for every part of it.
+find-before: (byte: U8) -> (limit: Nat) -> (source: Bytes) -> (at: Nat) -> { nearest: Nat | at <= nearest }
+find-before byte limit source at =
+  if at < limit then
+      let found = bytes/find-byte-from source (signed at) (signed limit) byte
+      in if 0 <= found && at <= from-i64 found then from-i64 found else limit
+    else at
+
 -- | Where the next copy of some bytes starts, or the end.
-find-bytes: (wanted: Bytes) -> (source: Bytes) -> (at: Nat) -> { end: Nat | at <= end }
+find-bytes: (wanted: Bytes) -> (source: Bytes) -> (at: Nat) -> { copy: Nat | at <= copy }
 find-bytes wanted source at =
   if at < bytes/len source then onwards source at (bytes/find-substring-from source (to-i64 at) wanted) else at
 
 -- | Where the next byte that isn't ASCII is, or the end. The two tables say which halves of a
 -- byte to look for: any lower one, and an upper one of 8 or more.
-beyond-ascii: (source: Bytes) -> (at: Nat) -> { end: Nat | at <= end }
+beyond-ascii: (source: Bytes) -> (at: Nat) -> { beyond: Nat | at <= beyond }
 beyond-ascii source at =
   if at < bytes/len source then
       onwards source at (search/find-nibble-set-from source (to-i64 at) (bytes/len-i64 source) 0x01010101010101010101010101010101 0x01010101010101010000000000000000)
@@ -70,11 +99,10 @@ onwards: (at <= bytes/len source) => (source: Bytes) -> (at: Nat) -> I64 -> { en
 onwards source at found =
   if to-i64 at <= found && found <= bytes/len-i64 source then from-i64 found else bytes/len source
 
--- | An offset, or a later floor. It names how far a loop has certainly moved when the
--- offset comes from a record or from another function.
-#[inline]
-later: (floor: Nat) -> Nat -> { end: Nat | floor <= end }
-later floor at = if floor <= at then at else floor
+-- | Whether some bytes stand at an offset.
+holds: (wanted: Bytes) -> (source: Bytes) -> (at: Nat) -> Bool
+holds wanted source at =
+  at <= bytes/len source && bytes/match-range source (to-i64 at) wanted 0 (bytes/len-i64 wanted)
 
 -- | The bytes between two offsets. Offsets past the end stand for the end.
 slice: Bytes -> Nat -> Nat -> Bytes

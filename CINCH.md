@@ -158,11 +158,11 @@ the next row. The checker accepts:
 - an offset that counts up under a guard:
   `if at < bytes/len text then go text (at + 1) else …`. On `Nat` any step
   works. On `I64` only a step of one through `wrapping-add-i64` or
-  `wrapping-sub-i64` does, because machine words can wrap. To skip a byte, carry
-  a flag or a count into the next step.
-- an offset from a function whose result type says that it moved forwards.
-  src/cursor.cinch has those functions. The runs inside them are loops on
-  machine words.
+  `wrapping-sub-i64` does, because machine words can wrap.
+- an offset from a function whose result type says how far it moved, as in
+  `{ stop: Nat | at <= stop }`. src/cursor.cinch has those functions. The runs
+  inside them are loops on machine words. The offset can also stand in a tuple
+  or an `Option`, if a `case` takes that apart.
 - `#[decreases(measure)]` for anything else.
 
 ```cinch
@@ -174,17 +174,18 @@ words text at found =
     else list/reverse found
 ```
 
-Two things hide the progress from the checker: a lambda in place of `is-letter`,
-and `words text (cursor/run …) …` without the `let`. It doesn't look into tuples
-and records either, so return the offset on its own. A call or a field as an
-argument hides it too, as in `cursor/later (at + 1) (cursor/find 10 text at)`,
-so bind that first.
+The seed only sees the progress if the result of such a call has a `let` of its
+own, and if each argument is a name or a number. A lambda, a character, a field,
+a call and a name with a prefix all hide it, so bind those first too. Stage 3
+mixes up two results whose types have the same name for them, so the functions
+in src/cursor.cinch each have their own.
+
+Put a search in the branch that needs it. In a `let` in front of the `if`, it
+goes through the rest of the message each time, because `let` is strict.
 
 A comparison of two `Nat`s costs about 50 instructions, because the instance
 method isn't inlined, and an addition about half that. In a loop that takes one
-byte at a time, use `I64` offsets that step by one. Where a hot loop takes
-bigger steps on `I64`, count a `Nat` of remaining steps down instead, as `lines`
-in src/mail/header.cinch does.
+byte at a time, use `I64` offsets that step by one.
 
 ## Tasks
 

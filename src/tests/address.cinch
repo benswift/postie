@@ -67,6 +67,11 @@ addresses =
   , ("(comment) a@x.org", [bare "a@x.org"])
   , ("a@x.org (c) (d)", [named "c" "a@x.org"])
   , ("a@x.org (=?utf-8?q?caf=C3=A9?=)", [named "café" "a@x.org"])
+  -- Comments that nothing closes
+  , ("a@x.org (c", [named "c" "a@x.org"])
+  , ("a@x.org (c (d)", [named "c (d)" "a@x.org"])
+  , ("a@x.org (c\\)", [named "c)" "a@x.org"])
+  , ("a@x.org (c\\", [named "c" "a@x.org"])
   , ("<a@x.org> (n)", [bare "a@x.org"])
   , ("Name <a@x.org> (n)", [named "Name" "a@x.org"])
   , ("Name (n) <a@x.org>", [named "Name" "a@x.org"])

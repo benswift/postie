@@ -95,6 +95,7 @@ structures =
   , ("parts that start with their text", mixed "--XX\nHi,\n\nSee below.\n\nZoe\n--XX\n> 2: this\n\nis a quote\n--XX\r\nRe\r\n\r\nx\r\n--XX--\n"
     , "text/plain:Hi,\n\nSee below.\n\nZoe | text/plain:> 2: this\n\nis a quote | text/plain:Re\n\nx")
   , ("a message without headers", "Hi,\nsee below.\nZoe\n", "text/plain:Hi,\nsee below.\nZoe\n")
+  , ("one with a line from an mbox file", "From a@example.org\r\n\r\nHi,\r\nsee below.\r\n", "text/plain:Hi,\nsee below.\n")
   , ("signed", "Content-Type: multipart/signed; boundary=XX\n\n--XX\n\nbody\n--XX\nContent-Type: application/pgp-signature\n\nsig\n--XX--\n"
     , "text/plain:body | application/pgp-signature:sig")
   , ("a message", mixed "--XX\nContent-Type: message/rfc822\n\nContent-Type: multipart/mixed; boundary=YY\n\n--YY\n\ninner\n--YY--\n--XX\n\nafter\n--XX--\n"
@@ -128,6 +129,7 @@ transfers =
   , ("quoted-printable", "a=3Db =zz c= \nd =\ne=E9 =4", "a=b =zz cd eé =4")
   , ("quoted-printable", "soft=\r\nbreak\r\nand =", "softbreak\nand ")
   , ("x-uuencode", "begin 644 x\n+:&5L;&\\@=V]R;&0*\n`\nend\n", "hello world")
+  , ("x-uuencode", "begin 644 x\n%:&5L;\n%:&5L;&\\\n`\nend\n", "hellhello")
   , ("x-uuencode", "no data", "")
   , ("7bit", "caf=E9", "caf=E9")
   , ("x-unknown", "a=3D", "a=3D")

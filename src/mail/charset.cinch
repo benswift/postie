@@ -237,9 +237,9 @@ mixed-from source at out =
         else
           let
             width = scalar-width source at byte
-            stop = cursor/later next (at + width)
-          in if width == 0 then mixed-from source next (push-latin out byte)
-            else mixed-from source stop (cursor/push source at stop out)
+            stop = at + width
+          in if width > 0 then mixed-from source stop (cursor/push source at stop out)
+            else mixed-from source next (push-latin out byte)
     else out
 
 -- | The length of the well formed UTF-8 scalar that starts with a byte, or zero.

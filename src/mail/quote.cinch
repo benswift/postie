@@ -54,6 +54,7 @@ subject-prefix subject =
   let
     raw = string/to-bytes (scan/string-downcase-ascii subject)
     start = after-tags raw 0
+    stop: Nat
     stop = cursor/run is-letter raw start
     after = cursor/run is-count raw stop
   in if cursor/byte-at raw after == 58 then cursor/text raw start stop else ""

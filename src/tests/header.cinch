@@ -7,6 +7,7 @@ import data/string as string
 import effect/test (Case, Check, assert-eq)
 import effect/test as test
 
+import cursor
 import mail/header (Header)
 import mail/header as header
 import shows
@@ -71,11 +72,11 @@ checked: Example -> List Check
 checked example =
   let
     source = string/to-bytes example.message
-    size = bytes/len-i64 source
+    size = bytes/len source
   in case header/read source 0 size of
     (found, body) ->
       [ assert-eq example.message example.headers (map pair found)
-      , assert-eq ("the body of " <> example.message) example.body (text (rest source body))
+      , assert-eq ("the body of " <> example.message) example.body (text (cursor/slice source body size))
       ]
 
 pair: Header -> (String, String)
@@ -84,19 +85,11 @@ pair found = (found.name, text found.value)
 text: Bytes -> String
 text raw = option/from "(not UTF-8)" (string/from-bytes raw)
 
-rest: Bytes -> I64 -> Bytes
-rest source from = case string/from-bytes source of
-  None -> bytes/new 0
-  Some whole -> string/to-bytes (string/slice whole (offset from) (string/byte-length whole))
-
-offset: I64 -> Nat
-offset value = if value <= 0 then 0 else 1 + offset (wrapping-sub-i64 value 1)
-
 finding: List Check
 finding =
   let
     source = string/to-bytes "To: a\nSUBJECT: first\nto: b\nSubject: second\n\n"
-    found = case header/read source 0 (bytes/len-i64 source) of
+    found = case header/read source 0 (bytes/len source) of
       (headers, _) -> headers
   in [ assert-eq "the first of a name" (Some "first") (map text (header/find "subject" found))
      , assert-eq "a name that isn't there" None (map text (header/find "cc" found))
@@ -110,13 +103,13 @@ edges =
     long = string/repeat 1000000 "a"
     folded = string/repeat 100000 " b\n"
     big = string/to-bytes ("L: " <> long <> "\nF: a\n" <> folded <> "\n")
-    sizes = case header/read big 0 (bytes/len-i64 big) of
+    sizes = case header/read big 0 (bytes/len big) of
       (headers, _) -> map (\found -> bytes/len-i64 found.value) headers
     at from to = case header/read source from to of
       (headers, body) -> (map pair headers, body)
   in [ assert-eq "a part in the middle" ([("A", "1")], 9) (at 3 12)
      , assert-eq "a part cut short" ([("A", "")], 5) (at 3 5)
-     , assert-eq "offsets beyond the bytes" ([("xxxA", "1")], 9) (at (-4) 100)
+     , assert-eq "an end beyond the bytes" ([("A", "1")], 9) (at 3 100)
      , assert-eq "a reversed range" ([], 2) (at 7 2)
      , assert-eq "long and much folded lines" [1000000, 200001] sizes
      ]

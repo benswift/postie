@@ -96,6 +96,7 @@ links =
     , ["https://h.example/a or https://h.example/b"] )
   , ("<a href=' http://h.example/a\n b c '>x<br>y</a>", ["x", "y <http://h.example/a%20b%20c>"])
   , ("<a href='https://a.safelinks.protection.outlook.com/?url=http%3A%2F%2Fh.example%2Fa%0B&amp;data=1'>x</a>", ["x <http://h.example/a>"])
+  , ("a \u{F0001}b <a href='https://h.example'>c</a>", ["a \u{F0001}b c <https://h.example>"])
   ]
 
 broken: List (String, List String)

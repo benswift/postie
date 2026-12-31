@@ -26,8 +26,19 @@ searching =
      , assert-eq "no such byte" 12 (find 44 source 8)
      , assert-eq "the next text" 9 (find-bytes (string/to-bytes "you") source 0)
      , assert-eq "no such text" 12 (find-bytes (string/to-bytes "your") source 0)
-     , assert-eq "a later offset" 7 (later 3 7)
-     , assert-eq "the floor" 3 (later 3 1)
+     , assert-eq "the next byte before an offset" 7 (find-before 44 9 source 0)
+     , assert-eq "no such byte before it" 6 (find-before 44 6 source 0)
+     , assert-eq "the next byte before an offset past the end" 7 (find-before 44 40 source 0)
+     , assert-eq "no such byte before that" 40 (find-before 44 40 source 8)
+     , assert-eq "a run that ends at an offset" 5 (run-back is-letter source 0 7)
+     , assert-eq "one that would start before another" 6 (run-back is-letter source 6 7)
+     , assert-eq "an empty one" 5 (run-back is-letter source 0 5)
+     , assert-eq "a byte before an offset" 2 (back-over 58 source 0 3)
+     , assert-eq "another byte before it" 3 (back-over 59 source 0 3)
+     , assert-eq "a byte before the first offset" 3 (back-over 58 source 3 3)
+     , assert-eq "text at an offset" True (holds (string/to-bytes "you") source 9)
+     , assert-eq "other text there" False (holds (string/to-bytes "you") source 8)
+     , assert-eq "less than all of it" False (holds (string/to-bytes "you") source 10)
      ]
 
 is-space: I64 -> Bool

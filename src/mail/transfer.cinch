@@ -8,13 +8,13 @@ import data/bytes-builder as builder
 import text/base64/encoding as base64-encoding
 import data/machine
 import data/nat as nat
-import data/nat (from-i64, to-i64)
 import data/option as option
 import data/string as string
 import text/scan as scan
 
 import cursor
 import mail/base64 as base64
+import mail/byte (is-blank)
 import mail/byte as byte
 
 export Encoding (..), named, is-identity, decode, unix-lines
@@ -65,148 +65,95 @@ decode encoding source from to =
     -- line breaks too, but slows down at each.
     Base64 -> case base64-encoding/decode-bytes base64-encoding/standard-encoding (builder/finish (one-line source start stop out)) of
       Ok plain -> plain
-      Err _ -> base64/decoded source (cursor/signed start) (cursor/signed stop)
-    -- Every step takes a byte or more, so this many are enough.
-    QuotedPrintable -> builder/finish (quoted source (cursor/signed start) (cursor/signed stop) (nat/saturating-sub stop start + 1) out)
+      Err _ -> base64/decoded (cursor/slice source start stop)
+    QuotedPrintable -> builder/finish (quoted source start stop out)
     Uuencode -> builder/finish (uuencoded source (begin-line source start stop) stop out)
 
 -- | The lines between two offsets, without their ends.
-#[decreases(bytes/len source - at)]
 one-line: Bytes -> Nat -> Nat -> BytesBuilder %1 -> BytesBuilder
 one-line source at end out =
-  if at < bytes/len source then
-      if at >= end then out else
-        let
-          found = cursor/find 10 source at
-          next = found + 1
-          last = if found < end then found else end
-          before = nat/saturating-sub last 1
-          stop = if cursor/byte-at source before == 13 then before else last
-        in one-line source next end (cursor/push source at stop out)
+  if at < end then
+      let
+        newline = cursor/find-before 10 end source at
+        next = newline + 1
+      in one-line source next end (cursor/push source at (cursor/back-over 13 source at newline) out)
     else out
 
 -- | Decode quoted-printable, copying each run up to the next `=` in one go.
--- The count is what ends the loop: the offsets are machine words, which a step past
--- an escape could wrap, and `Nat` offsets take several times as long to compare.
-#[decreases(left)]
-quoted: Bytes -> I64 -> I64 -> Nat -> BytesBuilder %1 -> BytesBuilder
-quoted source at end left out =
-  if at < end && left > 0 then
-      let fewer = left - 1
-      in if cursor/byte-at-i64 source at == 61 then
-        let value = if wrapping-add-i64 at 2 < end then byte/hex-pair source (wrapping-add-i64 at 1) else -1
-        in if value >= 0 then quoted source (wrapping-add-i64 at 3) end fewer (builder/push-u8 out (wrapping-i64-to-u8 value))
-          else
-            let next = wrapping-add-i64 at 1
-                broken = blank-run source next end
-            -- A soft line break, or an `=` that ends the body.
-            in if broken >= end then out
-              else if cursor/byte-at-i64 source broken == 10 then quoted source (wrapping-add-i64 broken 1) end fewer out
-              else quoted source next end fewer (builder/push-u8 out 61)
-      else
-        let
-          found = bytes/find-byte-from source (wrapping-add-i64 at 1) end 61
-          stop = if found < 0 then end else found
-        in quoted source stop end fewer (builder/push-bytes-slice out source at (wrapping-sub-i64 stop at))
+quoted: Bytes -> Nat -> Nat -> BytesBuilder %1 -> BytesBuilder
+quoted source at end out =
+  if at < end then
+      let
+        mark = cursor/find-before 61 end source at
+        next = mark + 1
+        past = mark + 3
+        value = if past <= end then byte/hex-pair source next else -1
+        kept = cursor/push source at mark out
+      in if value >= 0 then quoted source past end (builder/push-u8 kept (wrapping-i64-to-u8 value))
+        else
+          let
+            blank = cursor/run is-blank source next
+            after = blank + 1
+          -- An `=` with nothing after it is a soft line break, or ends the body.
+          in if blank >= end then kept
+            else if cursor/byte-at source blank == 10 then quoted source after end kept
+            else quoted source next end (builder/push-u8 kept 61)
     else out
 
--- | Where the spaces, tabs and returns at an offset end.
-blank-run: Bytes -> I64 -> I64 -> I64
-blank-run source at end =
-  if at < end && byte/is-blank (cursor/byte-at-i64 source at) then blank-run source (wrapping-add-i64 at 1) end else at
-
--- | Where the next byte with a value is before `end`, or `end`. Unlike
--- `cursor/find` it looks no further, which would cost the rest of the message for
--- every part.
-next-byte: U8 -> Bytes -> Nat -> Nat -> Nat
-next-byte wanted source from end =
-  if from < end && end <= bytes/len source then
-      let found = bytes/find-byte-from source (to-i64 from) (to-i64 end) wanted
-      in if 0 <= found then from-i64 found else end
-    else end
-
-next-line: Bytes -> Nat -> Nat -> Nat
-next-line source at end =
-  let newline = cursor/find 10 source at
-  in if newline < end then newline + 1 else end
-
 -- | Where the lines after `begin` start, or the end.
-#[decreases(bytes/len source - at)]
 begin-line: Bytes -> Nat -> Nat -> Nat
 begin-line source at end =
-  if at < bytes/len source then
-      if at >= end then end
-      else if opens source at then next-line source at end
-      else
-        let newline = cursor/find 10 source at
-        in begin-line source (newline + 1) end
+  if at < end then
+      let
+        newline = cursor/find-before 10 end source at
+        next = newline + 1
+      in if cursor/holds (string/to-bytes "begin ") source at then next else begin-line source next end
     else end
 
--- | Whether a line starts `begin `. `bytes/match-range` against a constant here
--- corrupts the heap (see CINCH.md).
-opens: Bytes -> Nat -> Bool
-opens source at =
-  cursor/byte-at source at == 98 && cursor/byte-at source (at + 1) == 101
-    && cursor/byte-at source (at + 2) == 103 && cursor/byte-at source (at + 3) == 105
-    && cursor/byte-at source (at + 4) == 110 && cursor/byte-at source (at + 5) == 32
-
-#[decreases(bytes/len source - at)]
 uuencoded: Bytes -> Nat -> Nat -> BytesBuilder %1 -> BytesBuilder
 uuencoded source at end out =
-  if at < bytes/len source then
+  if at < end then
       let
-        length = uu-digit (cursor/byte-at source at)
-        newline = cursor/find 10 source at
+        first = cursor/byte-at source at
+        newline = cursor/find-before 10 end source at
+        next = newline + 1
       -- A line of no bytes, or `end`, closes the data.
-      in if at >= end || length == 0 || cursor/byte-at source at == 101 then out
-        else uuencoded source (newline + 1) end (uu-line source (at + 1) (next-line source at end) length out)
+      in if uu-digit first == 0 || first == 101 then out
+        else uuencoded source next end (uu-line (cursor/slice source (at + 1) newline) 0 (uu-digit first) out)
     else out
 
 uu-digit: I64 -> I64
 uu-digit byte = if byte < 32 then 0 else bit-and-i64 (wrapping-sub-i64 byte 32) 63
 
--- | Decode one line, which holds `left` more bytes.
-uu-line: Bytes -> Nat -> Nat -> I64 -> BytesBuilder %1 -> BytesBuilder
-uu-line source at end left out =
-  if at < bytes/len source then
-      if left <= 0 || at >= end then out
-      else
-        let
-          a = uu-digit (cursor/byte-at source at)
-          b = uu-digit (cursor/byte-at source (at + 1))
-          c = uu-digit (cursor/byte-at source (at + 2))
-          d = uu-digit (cursor/byte-at source (at + 3))
-          group = bit-or-i64 (wrapping-shl-i64 a 18) (bit-or-i64 (wrapping-shl-i64 b 12) (bit-or-i64 (wrapping-shl-i64 c 6) d))
-          first = builder/push-u8 out (wrapping-i64-to-u8 (wrapping-shr-i64 group 16))
-          second = if left > 1 then builder/push-u8 first (wrapping-i64-to-u8 (wrapping-shr-i64 group 8)) else first
-          third = if left > 2 then builder/push-u8 second (wrapping-i64-to-u8 group) else second
-        in uu-line source (at + 4) end (wrapping-sub-i64 left 3) third
+-- | Decode one line, which stands for `left` more bytes. What it's too short for counts as zero.
+uu-line: Bytes -> Nat -> I64 -> BytesBuilder %1 -> BytesBuilder
+uu-line line at left out =
+  if at < bytes/len line && left > 0 then
+      let
+        a = uu-digit (cursor/byte-at line at)
+        b = uu-digit (cursor/byte-at line (at + 1))
+        c = uu-digit (cursor/byte-at line (at + 2))
+        d = uu-digit (cursor/byte-at line (at + 3))
+        group = bit-or-i64 (wrapping-shl-i64 a 18) (bit-or-i64 (wrapping-shl-i64 b 12) (bit-or-i64 (wrapping-shl-i64 c 6) d))
+        first = builder/push-u8 out (wrapping-i64-to-u8 (wrapping-shr-i64 group 16))
+        second = if left > 1 then builder/push-u8 first (wrapping-i64-to-u8 (wrapping-shr-i64 group 8)) else first
+        third = if left > 2 then builder/push-u8 second (wrapping-i64-to-u8 group) else second
+      in uu-line line (at + 4) (wrapping-sub-i64 left 3) third
     else out
 
 -- | Text with its CRLF line ends as newlines.
 unix-lines: String -> String
 unix-lines written =
   let raw = string/to-bytes written
-  in if has-returns raw then option/from written (string/from-bytes (unix-bytes raw)) else written
+  in if cursor/find 13 raw 0 >= bytes/len raw then written
+    else option/from written (string/from-bytes (builder/finish (without-returns raw 0 (builder/with-capacity (bytes/len-i64 raw)))))
 
--- | The same for text that hasn't been decoded.
-unix-bytes: Bytes -> Bytes
-unix-bytes raw =
-  if has-returns raw then builder/finish (without-returns raw 0 (builder/with-capacity (bytes/len-i64 raw))) else raw
-
-has-returns: Bytes -> Bool
-has-returns raw = cursor/find 13 raw 0 < bytes/len raw
-
-#[decreases(bytes/len raw - at)]
 without-returns: Bytes -> Nat -> BytesBuilder %1 -> BytesBuilder
 without-returns raw at out =
   if at < bytes/len raw then
-      if cursor/byte-at raw at == 13 then
-        let kept = if cursor/byte-at raw (at + 1) == 10 then out else builder/push-u8 out 13
-        in without-returns raw (at + 1) kept
-      else
-        let
-          found = next-byte 13 raw (at + 1) (bytes/len raw)
-          stop = if at < found then found else at + 1
-        in without-returns raw stop (cursor/push raw at stop out)
+      let
+        stop = cursor/find 13 raw at
+        next = stop + 1
+        kept = cursor/push raw at stop out
+      in without-returns raw next (if cursor/byte-at raw next == 10 then kept else cursor/push raw stop next kept)
     else out

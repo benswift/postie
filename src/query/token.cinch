@@ -47,8 +47,7 @@ scanned source at found =
         else if byte == 34 then phrase source "" next found
         else
           let
-            stop = word-end source at next
-            end = cursor/later next stop
+            end = word-end source at next
             text = cursor/text source at end
           in case named text of
             Some (field, "") | cursor/byte-at source end == 40 -> scanned source end (Field field : found)
@@ -60,13 +59,13 @@ scanned source at found =
     else Ok (list/reverse found)
 
 -- | Where a word ends. A pattern such as `subject:/big plan/` goes on to the slash after it.
-word-end: Bytes -> Nat -> Nat -> Nat
-word-end source at next =
+word-end: (source: Bytes) -> (start: Nat) -> (at: Nat) -> { end: Nat | at <= end }
+word-end source start at =
   let
-    end = cursor/run is-word source next
+    end = cursor/run is-word source at
     slash = cursor/find 47 source end
     following = cursor/byte-at source (slash + 1)
-    is-open = case named (cursor/text source at end) of
+    is-open = case named (cursor/text source start end) of
       Some (field, value) -> string/has-prefix "/" value && not (string/has-suffix "/" value) && not (list/elem field folders)
       None -> False
   in if is-open && slash < bytes/len source && (following <= 32 || following == 41) then slash + 1 else end
@@ -93,12 +92,12 @@ phrase source field at found =
       let
         end = cursor/find 34 source at
         text = cursor/text source at end
-        starred = cursor/byte-at source (end + 1) == 42
+        next = end + 1
+        past = end + 2
         (name, value) = if field == "" then fielded text else (field, text)
-        next = if starred then end + 2 else end + 1
-        past = cursor/later (at + 1) next
       in if end >= bytes/len source then Err (string/concat-all ["there's no closing quote after \"", text])
-        else scanned source past (Plain (Word { field = name, text = if starred then string/concat value "*" else value, quoted = True }) : found)
+        else if cursor/byte-at source next == 42 then scanned source past (Plain (Word { field = name, text = string/concat value "*", quoted = True }) : found)
+        else scanned source next (Plain (Word { field = name, text = value, quoted = True }) : found)
     else Err "there's no closing quote at the end"
 
 -- | A phrase with the field that mu lets people write inside the quotes. Other words with a
