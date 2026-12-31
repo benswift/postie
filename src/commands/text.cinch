@@ -55,24 +55,26 @@ reading quotes inside =
   let parts = list/concat-map (\one -> shown quotes (quote/passages one.nature (body/preferred one))) inside.sections
   in Reading { lines = tidy (list/concat-map (\one -> one.lines) parts), left-out = list/foldl (\total one -> total + one.left-out) 0 parts }
 
+-- | What to show of each passage. It goes from the last one to the first, to know at each
+-- quote whether the sender wrote something after it.
 shown: (quotes: Bool) -> List Passage -> List Reading
-shown quotes passages = case passages of
-  [] -> []
-  one : rest ->
-    let here = case one of
-          Written lines -> whole lines
-          Signature lines -> whole lines
-          Quote _ _ ->
-            let
-              all = quoted-lines one
-              size = list/length-nat all
-              ending = if answers-follow rest then (if size <= most-context then all else ellipsis : list/drop (nat/saturating-sub size 2) all) else []
-            in if quotes then Reading { lines = "" : all <> [""], left-out = 0 }
-              else Reading { lines = "" : ending <> [""], left-out = nat/saturating-sub size (list/count (_ /= ellipsis) ending) }
-    in here : shown quotes rest
+shown quotes passages =
+  let (found, _) = list/foldl (\(after, answered) one -> case one of
+        Written lines -> (whole lines : after, True)
+        Signature lines -> (whole lines : after, answered)
+        Quote _ _ -> (of-quote quotes answered (quoted-lines one) : after, answered)) ([], False) (list/reverse passages)
+  in found
 
 whole: List Line -> Reading
 whole lines = Reading { lines = map (\one -> string/concat (deeper one.quotes) (visible/line one.text)) lines, left-out = 0 }
+
+of-quote: (quotes: Bool) -> (answered: Bool) -> List String -> Reading
+of-quote quotes answered lines =
+  let
+    size = list/length-nat lines
+    ending = if not answered then [] else if size <= most-context then lines else ellipsis : list/drop (nat/saturating-sub size 2) lines
+  in if quotes then Reading { lines = "" : lines <> [""], left-out = 0 }
+    else Reading { lines = "" : ending <> [""], left-out = nat/saturating-sub size (list/count (_ /= ellipsis) ending) }
 
 ellipsis: String
 ellipsis = "> …"
@@ -80,12 +82,6 @@ ellipsis = "> …"
 -- | The most lines of a quote to show in full above an answer.
 most-context: Nat
 most-context = 3
-
--- | Whether the sender wrote something after a quote.
-answers-follow: List Passage -> Bool
-answers-follow passages = any (\one -> case one of
-  Written _ -> True
-  _ -> False) passages
 
 -- | The lines of a quote that say something, with a `>` before each for every message that
 -- it's quoted in.

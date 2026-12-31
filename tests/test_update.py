@@ -43,11 +43,12 @@ REPEATED = {
     "comments in a title that nothing closes": ("text/html", "<title>", "<!--a", ""),
     "empty lines of a quote": ("text/plain", "", ">\n", ""),
     "empty lines between those of a quote": ("text/plain", "", ">\n\n", ""),
+    "quotes without an answer": ("text/plain", "", "Bob wrote:\n> x\n", ""),
 }
 
 
 @pytest.mark.parametrize("name", REPEATED)
-def test_no_message_keeps_an_update_busy(tmp_path: Path, name: str) -> None:
+def test_no_message_keeps_the_program_busy(tmp_path: Path, name: str) -> None:
     """Whatever a message repeats, the time grows with its size, and not with its square."""
     kind, before, piece, after = REPEATED[name]
 
@@ -58,9 +59,10 @@ def test_no_message_keeps_an_update_busy(tmp_path: Path, name: str) -> None:
         world.put((heading + text).encode())
         start = resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime
         world.make()
+        world.says("read", "long@mail.example")
         return resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime - start
 
-    assert seconds(1_600_000) < 24 * seconds(200_000)
+    assert seconds(800_000) < 24 * seconds(100_000)
 
 
 def test_an_empty_maildir_has_no_known_time(world: World) -> None:
