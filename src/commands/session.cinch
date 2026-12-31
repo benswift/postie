@@ -9,6 +9,7 @@ import sqlite as sqlite
 import sqlite (Error)
 import text/scan as scan
 
+import files (Own)
 import files as files
 import index/sql (Index)
 import index/store as store
@@ -57,12 +58,12 @@ data Session =
   }
 
 -- | Where the index is.
-index-path: [IO] String
+index-path: [IO] Own
 index-path = do
   given <- variable "POSTIE_INDEX"
   cache <- variable "XDG_CACHE_HOME"
   usual <- files/expanded "~/.cache"
-  option/from (string/concat (option/from usual cache) "/postie/index.db") given
+  files/claim (option/from (string/concat (option/from usual cache) "/postie/index.db") given)
 
 variable: String -> [IO] Option String
 variable name = do
@@ -93,7 +94,7 @@ with-index act = do
       sqlite/close database
       outcome
 
-opened-index: String -> Ref Index -> (Ref Index -> Session -> [IO] Result Failure Unit) -> [IO] Result Failure Unit
+opened-index: Own -> Ref Index -> (Ref Index -> Session -> [IO] Result Failure Unit) -> [IO] Result Failure Unit
 opened-index path database act = do
   (root, mine, whole, stored) <-? checked (settings database)
   zone <- local-time/here
@@ -102,7 +103,7 @@ opened-index path database act = do
     start = Session { zone, now, root, fetched = stored, notes = [] }
     noted note = { ..start, notes = [note] }
   session <- (if not whole then noted "the index isn't complete yet, so this may lack mail: run postie update" else do
-    updated <- files/unless-busy (string/concat path ".lock") (\_ -> update/update database (update/Session { mine, root, most = few }) (\_ -> ()))
+    updated <- files/unless-busy (files/beside path ".lock") (\_ -> update/update database (update/Session { mine, root, most = few }) (\_ -> ()))
     case updated of
       Err why -> noted (string/concat "the index wasn't brought up to date: " why)
       Ok None -> start

@@ -2,7 +2,6 @@
 import algebra/semigroup
 import data/list as list
 import data/option as option
-import data/path as path
 import data/string (concat-all)
 import data/string as string
 import sqlite as sqlite
@@ -12,6 +11,7 @@ import commands/describe as describe
 import commands/session (Failure)
 import commands/session as session
 import console (print, complain)
+import files (Own)
 import files as files
 import index/sql (Index)
 import index/store as store
@@ -32,17 +32,17 @@ run given =
   if not (list/is-empty given.words) then Err (session/failure (concat-all ["update takes no such word: ", string/join given.words " "]))
   else do
     path <- session/index-path
-    _ <-? session/about "the index" (files/make-folders files/private (path/dirname (path/from-string path)))
-    outcome <-? session/about "the index" (files/alone (string/concat path ".lock") (\_ -> locked path given))
+    _ <-? session/about "the index" (files/make-folders files/private (files/parent path))
+    outcome <-? session/about "the index" (files/alone (files/beside path ".lock") (\_ -> locked path given))
     outcome
 
 -- | What an index is made with: the maildir, and the owner's addresses.
 data Source = { root: String, mine: String }
 
 -- | Bring the index up to date, or make a new one if there's none that will do.
-locked: String -> Given -> [IO] Result Failure Unit
+locked: Own -> Given -> [IO] Result Failure Unit
 locked path given = do
-  before <- source-in path
+  before <- source-in (files/path-of path)
   wanted <-? source given before
   let as-before = option/maybe False (\one -> one.root == wanted.root && one.mine == wanted.mine) before
   opened <- store/open-index path
@@ -96,7 +96,7 @@ source given before = do
   Ok (Source { root, mine })
 
 -- | Make an index where there's none.
-made: String -> Source -> [IO] Result Failure Unit
+made: Own -> Source -> [IO] Result Failure Unit
 made path wanted = do
   -- SQLite makes files that anybody can read, but keeps the permissions of one that's there
   _ <-? session/about "the index" (files/create path (string/to-bytes ""))
@@ -114,16 +114,16 @@ begun database wanted = do
 
 -- | Make an index beside the one that's there, and put it in its place when it's done.
 -- Until then, searches use the old one.
-replaced: String -> Source -> [IO] Result Failure Unit
+replaced: Own -> Source -> [IO] Result Failure Unit
 replaced path wanted = do
-  let next = string/concat path ".new"
+  let next = files/beside path ".new"
   _ <- each (\ending -> do
-    removed <- files/remove (string/concat next ending)
+    removed <- files/remove (files/beside next ending)
     ignore removed) ["", "-wal", "-shm"]
   _ <-? made next wanted
   _ <-? session/about "the index" (files/rename next path)
   _ <- each (\ending -> do
-    removed <- files/remove (string/concat path ending)
+    removed <- files/remove (files/beside path ending)
     ignore removed) ["-wal", "-shm"]
   Ok ()
 

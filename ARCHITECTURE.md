@@ -18,6 +18,12 @@ what changed in the maildir, answers and ends.
 `mail` knows nothing of `index`, and `index` nothing of `query` or `commands`.
 Each module starts with a comment that says what it does.
 
+Nothing changes a maildir. A function that makes, renames or removes a file, or
+opens the index to change it, takes a path of the type `Own`
+(`src/files.cinch`). Only two places claim one: `src/commands/session.cinch` for
+the index, and `src/commands/save.cinch` for the folder that `postie save` is
+given.
+
 ## The index
 
 The index is an SQLite database with a full-text table. `src/index/schema.sql`

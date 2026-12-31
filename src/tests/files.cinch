@@ -22,22 +22,23 @@ cases = do
 exercise: String -> [IO] List Check
 exercise root = do
   let within name = string/concat-all [root, "/", name]
-  made <- files/make-folders files/private (within "folder/deeper")
-  again <- files/make-folders files/private (within "folder/deeper")
+  let mine name = files/claim (within name)
+  made <- files/make-folders files/private (mine "folder/deeper")
+  again <- files/make-folders files/private (mine "folder/deeper")
   written <- write (within "message") "hello"
-  blocked <- files/make-folders files/private (within "message/deeper")
+  blocked <- files/make-folders files/private (mine "message/deeper")
   listed <- files/folders root
   named <- files/names root
   start <- files/head 4 (within "message")
-  kept <- files/create (within "message") (string/to-bytes "other")
-  new <- files/create (within "folder/new") (string/to-bytes "other")
+  kept <- files/create (mine "message") (string/to-bytes "other")
+  new <- files/create (mine "folder/new") (string/to-bytes "other")
   stored <- files/read (within "folder/new")
   moved <- files/details (within "message")
-  locked <- files/alone (within "lock") (\_ -> files/unless-busy (within "lock") (\_ -> ()))
-  free <- files/unless-busy (within "lock") (\_ -> files/details (within "folder"))
-  renamed <- files/rename (within "folder/new") (within "message")
+  locked <- files/alone (mine "lock") (\_ -> files/unless-busy (mine "lock") (\_ -> ()))
+  free <- files/unless-busy (mine "lock") (\_ -> files/details (within "folder"))
+  renamed <- files/rename (mine "folder/new") (mine "message")
   replaced <- files/head 9 (within "message")
-  removed <- files/remove (within "message")
+  removed <- files/remove (mine "message")
   gone <- files/names (within "message")
   nothing <- files/details (within "nothing/deeper")
   tilde <- each files/expanded ["~/Mail", "~", "~sam/Mail", "a/~/b"]

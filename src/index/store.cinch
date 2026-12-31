@@ -14,6 +14,7 @@ import sqlite as sqlite
 import sqlite (Conn, Error)
 import text/scan as scan
 
+import files (Own)
 import files as files
 import index/among as among
 import index/ident as ident
@@ -46,9 +47,9 @@ data Problem
   | Broken Error
 
 -- | Make an empty index in a new file.
-create: String -> [IO] Result Error Index
+create: Own -> [IO] Result Error Index
 create path = do
-  database <-? sqlite/open path
+  database <-? sqlite/open (files/path-of path)
   made <- lay-out database
   case made of
     Ok _ -> Ok database
@@ -76,13 +77,13 @@ prepare database = do
   sqlite/pragma database "temp_store = MEMORY"
 
 -- | Open an index that this version of the program made.
-open-index: String -> [IO] Result Problem Index
+open-index: Own -> [IO] Result Problem Index
 open-index path = do
-  there <- files/details path
+  there <- files/details (files/path-of path)
   case there of
     Ok None -> Err Absent
     _ -> do
-      opened <- sqlite/open-existing path
+      opened <- sqlite/open-existing (files/path-of path)
       case opened of
         Err failure -> Err (Broken failure)
         Ok database -> do

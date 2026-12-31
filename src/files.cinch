@@ -19,7 +19,7 @@ import cursor
 import lists
 
 export Details (..), details, folders, names, head, read, expanded, whole
-export create, private, make-folders, remove, rename, alone, unless-busy
+export Own, claim, path-of, parent, inside, beside, create, private, make-folders, remove, rename, alone, unless-busy
 
 data Details =
   { is-folder: Bool
@@ -160,10 +160,32 @@ tidy given = path/to-string (path/normalize (path/from-string given))
 
 -- Changing
 
+-- | The path of something that postie may change: its index, or what somebody asks it to
+-- save. What follows takes no other path, so nothing here can change a maildir.
+data Own
+  | Own String
+
+claim: String -> Own
+claim path = Own path
+
+path-of: Own -> String
+path-of (Own path) = path
+
+-- | The folder that something is in.
+parent: Own -> Own
+parent (Own path) = Own (path/dirname (path/from-string path))
+
+inside: Own -> String -> Own
+inside (Own folder) name = Own (string/concat-all [folder, "/", name])
+
+-- | The path with something added to its end.
+beside: Own -> String -> Own
+beside (Own path) ending = Own (string/concat path ending)
+
 -- | Make a file that only its owner can read. If something has its name already, nothing
 -- happens and the answer is no.
-create: String -> Bytes -> [IO] Result String Bool
-create path contents = do
+create: Own -> Bytes -> [IO] Result String Bool
+create (Own path) contents = do
   opened <- file/open-flags (path/from-string path) (bit-or-i64 (bit-or-i64 file/open-flag-write file/open-flag-create) file/open-flag-excl) 0o600
   case opened of
     Err fs/AlreadyExists -> Ok False
@@ -181,8 +203,8 @@ private = 0o700
 
 -- | Make a folder and those around it, where they don't exist. Another program may make them
 -- at the same time.
-make-folders: I32 -> String -> [IO] Result String Unit
-make-folders mode path = do
+make-folders: I32 -> Own -> [IO] Result String Unit
+make-folders mode (Own path) = do
   let
     names = list/filter (\name -> name /= "") (scan/string-split-on "/" path)
     top = if scan/string-starts-with "/" path then "" else "."
@@ -199,21 +221,21 @@ make-folder mode path = do
     Some found -> if found.is-folder then Ok () else Err "Not a directory"
 
 -- | Remove a file or a link.
-remove: String -> [IO] Result String Unit
-remove path = do
+remove: Own -> [IO] Result String Unit
+remove (Own path) = do
   code <- named path (\name -> unlink-raw name)
   succeeded code
 
 -- | Give a file another name, in place of any that has it.
-rename: (old: String) -> (new: String) -> [IO] Result String Unit
-rename old new = do
+rename: (old: Own) -> (new: Own) -> [IO] Result String Unit
+rename (Own old) (Own new) = do
   renamed <- fs/rename (path/from-string old) (path/from-string new)
   map-err explained renamed
 
 -- | Do something while no other process does the same, going by the lock on a file. This
 -- waits for one that does already.
-alone: forall a. String -> (Unit -> [IO] a) -> [IO] Result String a
-alone path act = do
+alone: forall a. Own -> (Unit -> [IO] a) -> [IO] Result String a
+alone (Own path) act = do
   held <- named path (\name -> lock-raw name 1)
   if held < 0 then failed else do
     outcome <- act ()
@@ -221,8 +243,8 @@ alone path act = do
     Ok outcome
 
 -- | The same, but nothing happens if another process does it already.
-unless-busy: forall a. String -> (Unit -> [IO] a) -> [IO] Result String (Option a)
-unless-busy path act = do
+unless-busy: forall a. Own -> (Unit -> [IO] a) -> [IO] Result String (Option a)
+unless-busy (Own path) act = do
   held <- named path (\name -> lock-raw name 0)
   if held == -2 then Ok None else if held < 0 then failed else do
     outcome <- act ()

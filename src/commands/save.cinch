@@ -13,10 +13,10 @@ import commands/session (Failure, Session)
 import commands/session as session
 import commands/text (Opened)
 import console (print)
+import files (Own)
 import files as files
 import index/lookup as lookup
 import index/lookup (Summary)
-import index/scan as folders
 import index/sql (Index)
 import lists
 import mail/body as body
@@ -37,10 +37,11 @@ run given = case given.words of
     wanted <-? wanted-of inside.body.attachments names
     let folder = option/from "." (options/value "to" given)
     target <-? session/about folder (files/whole folder)
-    _ <-? session/about target (files/make-folders 0o755 target)
+    let place = files/claim target
+    _ <-? session/about target (files/make-folders 0o755 place)
     paths <-? each-ok (\file -> do
       let contents = mime/contents inside.source file.part
-      session/about (folders/below target file.name) (write-new 1000 target file.name 1 contents)) wanted
+      session/about (files/path-of (files/inside place file.name)) (write-new 1000 place file.name 1 contents)) wanted
     print (concat-all (map (\one -> string/concat one "\n") paths))
     Ok ())
 
@@ -73,11 +74,11 @@ wanted-of every names =
 
 -- | Write a new file, with a number after its name if that's taken. The first argument is
 -- how many more numbers to try.
-write-new: Nat -> String -> String -> Nat -> Bytes -> [IO] Result String String
+write-new: Nat -> Own -> String -> Nat -> Bytes -> [IO] Result String String
 write-new tries target name number contents = do
-  let path = folders/below target (if number == 1 then name else body/with-number name number)
+  let path = files/inside target (if number == 1 then name else body/with-number name number)
   made <-? files/create path contents
-  if made then Ok path
+  if made then Ok (files/path-of path)
     else if tries == 0 then Err "there are too many files with that name"
     else write-new (tries - 1) target name (number + 1) contents
 
