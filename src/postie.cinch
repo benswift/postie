@@ -22,83 +22,88 @@ import options (Given)
 import spelling as spelling
 import version as version
 
-main: [IO] Int
-main = do
-  given <- process/args
-  case given of
-    Ok (command : words) -> started command words
-    _ -> do
-      print help/text
-      0
+data Command =
+  { name: String
+  , alone: List String
+  -- ^ the options that stand alone
+  , valued: List String
+  -- ^ and those with a value
+  , asks: Bool
+  -- ^ whether its words are a query
+  , is-read: Bool
+  -- ^ whether somebody reads what it prints. Another program would take a message for a path
+  , run: Given -> [IO] Result Failure Unit
+  }
 
-started: String -> List String -> [IO] Int
-started command words =
-  if list/elem command ["help", "--help", "-h"] || list/elem "--help" words then do
-      print help/text
-      0
-    else if command == "--version" then do
-      print (concat-all ["postie ", version/version, "\n"])
-      0
-    else case takes command of
-      None -> mistaken words (concat-all ["there's no command \"", command, "\""]) (option/or-else (list/lookup command others) (spelling/closest command commands))
-      Some (alone, valued) -> case options/read command alone valued words of
-        Err problem -> mistaken words problem (Some command)
-        Ok given -> do
-          outcome <- run command given
-          case outcome of
-            Ok _ -> 0
-            Err why -> fails (options/has "json" given) (command /= "path") why
-
-commands: List String
-commands = ["find", "read", "save", "path", "people", "update", "help"]
+commands: List Command
+commands =
+  [ Command { name = "find", alone = ["all", "newest", "threads", "json"], valued = ["n"], asks = True, is-read = True, run = find/run }
+  , Command { name = "read", alone = ["thread", "quotes", "headers", "json"], valued = [], asks = True, is-read = True, run = read/run }
+  , Command { name = "save", alone = [], valued = ["to"], asks = False, is-read = True, run = save/run }
+  , Command { name = "path", alone = [], valued = [], asks = False, is-read = False, run = save/path }
+  , Command { name = "people", alone = ["all", "json"], valued = ["n"], asks = False, is-read = True, run = people/run }
+  , Command { name = "update", alone = ["rebuild"], valued = ["me", "maildir"], asks = False, is-read = True, run = update/run } ]
 
 -- | What other programs call them.
 others: List (String, String)
 others = [("search", "find"), ("view", "read"), ("show", "read"), ("cat", "read"), ("extract", "save"), ("contacts", "people"), ("cfind", "people"), ("index", "update"), ("init", "update"), ("sync", "update")]
 
--- | The options of a command: those that stand alone, and those with a value.
-takes: String -> Option (List String, List String)
-takes command = case command of
-  "find" -> Some (["all", "newest", "threads", "json"], ["n"])
-  "read" -> Some (["thread", "quotes", "headers", "json"], [])
-  "save" -> Some ([], ["to"])
-  "path" -> Some ([], [])
-  "people" -> Some (["all", "json"], ["n"])
-  "update" -> Some (["rebuild"], ["me", "maildir"])
-  _ -> None
+called: String -> Option Command
+called name = list/find (\one -> one.name == name) commands
 
-run: String -> Given -> [IO] Result Failure Unit
-run command given = case command of
-  "find" -> find/run given
-  "read" -> read/run given
-  "save" -> save/run given
-  "path" -> save/path given
-  "people" -> people/run given
-  _ -> update/run given
+-- | The command that was likely meant. For `help` that's none.
+meant-by: String -> Option Command
+meant-by name = do
+  better <-? option/or-else (list/lookup name others) (spelling/closest name (map (\one -> one.name) commands <> ["help"]))
+  called better
+
+main: [IO] Int
+main = do
+  given <- process/args
+  case given of
+    Ok (name : words) -> started name words
+    _ -> do
+      print help/text
+      0
+
+started: String -> List String -> [IO] Int
+started name words =
+  if list/elem name ["help", "--help", "-h"] || list/elem "--help" words then do
+      print help/text
+      0
+    else if name == "--version" then do
+      print (concat-all ["postie ", version/version, "\n"])
+      0
+    else case called name of
+      None -> mistaken words (concat-all ["there's no command \"", name, "\""]) (meant-by name)
+      Some command -> case options/read command.name command.alone command.valued words of
+        Err problem -> mistaken words problem (Some command)
+        Ok given -> do
+          outcome <- command.run given
+          case outcome of
+            Ok _ -> 0
+            Err why -> fails (options/has "json" given) command.is-read why
 
 -- | Say what's wrong with a command, and which one to run instead.
-mistaken: List String -> String -> Option String -> [IO] Int
+mistaken: List String -> String -> Option Command -> [IO] Int
 mistaken words problem meant = do
   instead <- (case meant of
     None -> Some (instead/whole ["help"])
-    Some name -> corrected name words)
-  fails (list/elem "--json" words) (meant /= Some "path") (Failure { problem, instead })
+    Some command -> corrected command words)
+  fails (list/elem "--json" words) (option/maybe True (\command -> command.is-read) meant) (Failure { problem, instead })
 
 -- | A command without options that it doesn't have, if it makes sense then.
-corrected: String -> List String -> [IO] Option String
-corrected name words =
+corrected: Command -> List String -> [IO] Option String
+corrected command words =
   let better = instead/without-habits words
-  in case takes name of
-    None -> Some (instead/whole [name])
-    Some (alone, valued) -> case options/read name alone valued better of
-      Err _ -> None
-      Ok given -> if name == "find" || name == "read" then do
-          text <- find/corrected name given
-          Some text
-        else Some (instead/whole (name : better))
+  in case options/read command.name command.alone command.valued better of
+    Err _ -> None
+    Ok given | command.asks -> do
+      text <- find/corrected command.name given
+      Some text
+    Ok _ -> Some (instead/whole (command.name : better))
 
 -- | Say what went wrong where the results would have been, because that's what gets read.
--- `path` is for other programs, which would take a message for a path.
 fails: (as-json: Bool) -> (is-read: Bool) -> Failure -> [IO] Int
 fails as-json is-read why = do
   let
