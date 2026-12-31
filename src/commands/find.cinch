@@ -13,7 +13,6 @@ import commands/meeting as meeting
 import commands/session (Failure, Session)
 import commands/session as session
 import commands/text as text
-import console (print)
 import index/lookup as lookup
 import index/lookup (Summary)
 import index/sql (Index)
@@ -46,8 +45,7 @@ run given = do
       Messages -> message database here as-json (phrases question.search)
       Conversations -> conversation database here as-json) found.rows
     last <-? ending database here as-json kind question found
-    print (string/concat-all (rows <> [last]))
-    Ok ())
+    session/print (string/concat-all (rows <> [last])))
 
 -- | Understand a query, or say what's wrong with it and what to run instead.
 asked: Session -> String -> Given -> Result Failure Question

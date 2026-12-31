@@ -3,6 +3,7 @@
 import re
 import shlex
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -441,6 +442,19 @@ def test_mistakes_say_what_to_write(mail: World) -> None:
     failed = mail.run("find", "form:alice", "--json")
     assert (failed.status, failed.errors) == (1, "")
     assert '"instead":"postie find --json from:alice"' in failed.text
+
+
+FULL = Path("/dev/full")
+COMMANDS = ["help", "--version", "find tea", "find tea --json", "find form:alice"]
+COMMANDS += ["read lunch@mail.example", "path lunch@mail.example", "people alice", "update"]
+
+
+@pytest.mark.skipif(not FULL.exists(), reason="only Linux has a device that's always full")
+@pytest.mark.parametrize("command", COMMANDS)
+def test_a_command_fails_if_its_results_cannot_be_written(mail: World, command: str) -> None:
+    with FULL.open("w") as full, mail.start(*command.split(), output=full) as process:
+        _, errors = process.communicate(timeout=120)
+    assert (process.returncode, errors) == (1, "postie: the output can't be written\n")
 
 
 def test_ages_count_from_now(mail: World) -> None:

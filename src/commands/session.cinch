@@ -8,6 +8,7 @@ import effect/env as env
 import sqlite as sqlite
 import sqlite (Error)
 
+import console as console
 import files (Own)
 import files as files
 import index/sql (Index)
@@ -17,7 +18,7 @@ import index/update as update
 import lists
 import local-time
 
-export Failure (..), failure, moved, about, checked, Session (..), with-index, index-path, as-of, begin
+export Failure (..), failure, moved, about, checked, print, Session (..), with-index, index-path, as-of, begin
 
 -- | Why a command didn't do what it was asked, and a command to run instead.
 data Failure = { problem: String, instead: Option String }
@@ -40,6 +41,12 @@ checked: forall a. ([IO] Result Error a) -> [IO] Result Failure a
 checked action = do
   outcome <- action
   map-err database-failure outcome
+
+-- | Write results.
+print: String -> [IO] Result Failure Unit
+print text = do
+  outcome <- console/print text
+  map-err failure outcome
 
 database-failure: Error -> Failure
 database-failure failed = failure (string/concat "the index: " (sqlite/message failed))

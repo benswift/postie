@@ -12,7 +12,6 @@ import commands/read (Rows, Asked)
 import commands/session (Failure, Session)
 import commands/session as session
 import commands/text (Opened)
-import console (print)
 import files (Own)
 import files as files
 import index/lookup as lookup
@@ -42,8 +41,7 @@ run given = case given.words of
     paths <-? each-ok (\file -> do
       let contents = mime/contents file.part
       session/about (files/path-of (files/inside place file.name)) (write-new place file.name 1 contents)) wanted
-    print (concat-all (map (\one -> string/concat one "\n") paths))
-    Ok ())
+    session/print (concat-all (map (\one -> string/concat one "\n") paths)))
 
 -- | The one message that an ID stands for, or the newest of those with its Message-ID.
 the-message: Ref Index -> Session -> String -> [IO] Result Failure Summary
@@ -94,8 +92,7 @@ path given =
       Asked -> Err (session/failure (concat-all ["no message has the ID ", string/join given.words " "])))
     found <-? session/checked (lookup/summaries database rows)
     paths <-? each-ok (there-of here) found
-    print (concat-all (map (\one -> string/concat one "\n") paths))
-    Ok ())
+    session/print (concat-all (map (\one -> string/concat one "\n") paths)))
 
 -- | A file of a message that's there.
 there-of: Session -> Summary -> [IO] Result Failure String

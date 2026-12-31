@@ -11,7 +11,7 @@ import text/scan as scan
 import commands/describe as describe
 import commands/session (Failure)
 import commands/session as session
-import console (print, complain)
+import console (complain)
 import files (Own)
 import files as files
 import index/sql (Index)
@@ -116,8 +116,7 @@ filled database = do
   tally <-? session/about "the index" (update/update database None report)
   zone <- local-time/here
   _ <- each (\one -> complain (string/concat "Left out: " (visible/line one))) tally.problems
-  print (concat-all [string/join (said tally) ", ", "; as of ", option/maybe "no known time" (local-time/formatted "%Y-%m-%d %H:%M" zone) tally.fetched, "\n"])
-  Ok ()
+  session/print (concat-all [string/join (said tally) ", ", "; as of ", option/maybe "no known time" (local-time/formatted "%Y-%m-%d %H:%M" zone) tally.fetched, "\n"])
 
 said: Tally -> List String
 said tally =

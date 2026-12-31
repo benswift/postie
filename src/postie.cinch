@@ -62,18 +62,12 @@ main = do
   given <- process/args
   case given of
     Ok (name : words) -> started name words
-    _ -> do
-      print help/text
-      0
+    _ -> told help/text
 
 started: String -> List String -> [IO] Int
 started name words =
-  if list/elem name ["help", "--help", "-h"] || list/elem "--help" words then do
-      print help/text
-      0
-    else if name == "--version" then do
-      print (concat-all ["postie ", version/version, "\n"])
-      0
+  if list/elem name ["help", "--help", "-h"] || list/elem "--help" words then told help/text
+    else if name == "--version" then told (concat-all ["postie ", version/version, "\n"])
     else case called name of
       None -> mistaken words (concat-all ["there's no command \"", name, "\""]) (meant-by name)
       Some command -> case options/read command.name command.alone command.valued words of
@@ -83,6 +77,16 @@ started name words =
           case outcome of
             Ok _ -> 0
             Err why -> fails (options/has "json" given) command.is-read why
+
+-- | Write this in place of results, and give the program's status.
+told: String -> [IO] Int
+told text = do
+  outcome <- print text
+  case outcome of
+    Ok _ -> 0
+    Err why -> do
+      complain (string/concat "postie: " why)
+      1
 
 -- | Say what's wrong with a command, and which one to run instead.
 mistaken: List String -> String -> Option Command -> [IO] Int
@@ -109,5 +113,7 @@ fails as-json is-read why = do
   let
     text = concat-all (["postie: ", why.problem] <> option/maybe [] (\better -> ["\nTry: ", better]) why.instead)
     fields = [("error", JStr why.problem)] <> option/maybe [] (\better -> [("instead", JStr better)]) why.instead
-  _ <- (if as-json then print (describe/json-line fields) else if is-read then print (string/concat text "\n") else complain text)
+  _ <- (if as-json then told (describe/json-line fields) else if is-read then told (string/concat text "\n") else do
+    complain text
+    1)
   1

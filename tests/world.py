@@ -9,6 +9,7 @@ from email.message import EmailMessage
 from email.policy import default
 from email.utils import format_datetime
 from pathlib import Path
+from typing import IO
 from zoneinfo import ZoneInfo
 
 PROGRAM = Path(os.environ.get("POSTIE", Path(__file__).parent.parent / ".work/postie-test"))
@@ -85,7 +86,9 @@ class World:
         path.write_bytes(data)
         return path
 
-    def start(self, *words: str, **settings: str) -> subprocess.Popen[str]:
+    def start(
+        self, *words: str, output: int | IO[str] = subprocess.PIPE, **settings: str
+    ) -> subprocess.Popen[str]:
         """Start the program with nothing of this machine's but its system."""
         environment = {
             "HOME": str(self.root),
@@ -98,13 +101,13 @@ class World:
             env=environment | settings,
             cwd=self.root,
             stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
+            stdout=output,
             stderr=subprocess.PIPE,
             text=True,
         )
 
     def run(self, *words: str, **settings: str) -> Outcome:
-        with self.start(*words, **settings) as process:
+        with self.start(*words, output=subprocess.PIPE, **settings) as process:
             text, errors = process.communicate(timeout=120)
         assert process.returncode in (0, 1), f"{words} ended with {process.returncode}: {errors}"
         assert "compiler bug" not in errors, errors

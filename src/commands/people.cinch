@@ -9,7 +9,6 @@ import commands/describe as describe
 import commands/find as find
 import commands/session (Failure, Session)
 import commands/session as session
-import console (print)
 import lists
 import local-time as local-time
 import options as options
@@ -29,9 +28,8 @@ run given = do
   session/with-index (\database here -> do
     (total, found) <-? session/checked (search/people database most wanted)
     near <-? (if total == 0 then session/checked (search/nearest database (Has (Person With (Named wanted)))) else Ok [])
-    print (if as-json then concat-all (map (object here) found <> [totals here total (count found)])
-      else describe/lined (map (line here) found <> [ending here total (count found)] <> map find/nobody near <> map (string/concat "Note: ") here.notes))
-    Ok ())
+    session/print (if as-json then concat-all (map (object here) found <> [totals here total (count found)])
+      else describe/lined (map (line here) found <> [ending here total (count found)] <> map find/nobody near <> map (string/concat "Note: ") here.notes)))
 
 line: Session -> Contact -> String
 line here one =
