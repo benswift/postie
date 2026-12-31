@@ -61,12 +61,14 @@ after-tags: Bytes -> Nat -> Nat
 after-tags raw at =
   if at < bytes/len raw then
       let
-        next = at + 1
-        close = cursor/find 93 raw next
-        past = close + 1
-      in if is-space (cursor/byte-at raw at) then after-tags raw next
-        else if cursor/byte-at raw at == code '[' && close < bytes/len raw then after-tags raw past
-        else at
+        start = cursor/run is-space raw at
+        inside = start + 1
+      in if cursor/byte-at raw start /= code '[' then start
+        else
+          let
+            close = cursor/find 93 raw inside
+            past = close + 1
+          in if close < bytes/len raw then after-tags raw past else start
     else at
 
 is-letter: I64 -> Bool
@@ -160,7 +162,9 @@ quoted nature one outside =
 -- | The lines that introduce a quote, taken from the end of those before it.
 introduced: List Line -> (List Line, List Line)
 introduced outside =
-  let (gap, before) = list/span line/is-blank outside
+  let
+    (gap, _) = list/span line/is-blank (list/take longest-gap outside)
+    before = list/drop (list/length-nat gap) outside
   in case before of
     last : _ ->
       if is-introduction last then
@@ -176,6 +180,11 @@ introduced outside =
             Some count -> (list/reverse (list/take count before), list/drop count before)
             None -> ([], outside)
     [] -> ([], outside)
+
+-- | No introduction has more empty lines than this between it and its quote. Every quoted
+-- line can look back for one, and a message can have any number of empty lines.
+longest-gap: Nat
+longest-gap = 20
 
 is-introduction: Line -> Bool
 is-introduction one = one.mark == Introduction

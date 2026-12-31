@@ -2,12 +2,14 @@
 
 import os
 import re
+import resource
 import shutil
 import signal
 import sqlite3
 import stat
 import time
 from contextlib import closing
+from pathlib import Path
 
 import pytest
 
@@ -34,6 +36,31 @@ def test_an_index_is_only_made_on_request(world: World) -> None:
     assert stat.S_IMODE(world.index.stat().st_mode) == 0o600
     world.make("--rebuild")
     assert stat.S_IMODE(world.index.stat().st_mode) == 0o600
+
+
+REPEATED = {
+    "attributes without quotes": ("text/html", "<p ", "a=1 ", ">"),
+    "comments in a title that nothing closes": ("text/html", "<title>", "<!--a", ""),
+    "empty lines of a quote": ("text/plain", "", ">\n", ""),
+    "empty lines between those of a quote": ("text/plain", "", ">\n\n", ""),
+}
+
+
+@pytest.mark.parametrize("name", REPEATED)
+def test_no_message_keeps_an_update_busy(tmp_path: Path, name: str) -> None:
+    """Whatever a message repeats, the time grows with its size, and not with its square."""
+    kind, before, piece, after = REPEATED[name]
+
+    def seconds(size: int) -> float:
+        world = World(tmp_path / str(size))
+        text = before + piece * (size // len(piece)) + after
+        heading = f"From: {ALICE}\nMessage-ID: <long@mail.example>\nContent-Type: {kind}\n\n"
+        world.put((heading + text).encode())
+        start = resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime
+        world.make()
+        return resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime - start
+
+    assert seconds(1_600_000) < 24 * seconds(200_000)
 
 
 def test_an_empty_maildir_has_no_known_time(world: World) -> None:

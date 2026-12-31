@@ -108,7 +108,11 @@ class World:
 
     def run(self, *words: str, **settings: str) -> Outcome:
         with self.start(*words, output=subprocess.PIPE, **settings) as process:
-            text, errors = process.communicate(timeout=120)
+            try:
+                text, errors = process.communicate(timeout=120)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                raise
         assert process.returncode in (0, 1), f"{words} ended with {process.returncode}: {errors}"
         assert "compiler bug" not in errors, errors
         return Outcome(text, errors, process.returncode)
