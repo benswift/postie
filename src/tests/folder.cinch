@@ -6,6 +6,7 @@ import effect/fs as fs
 import effect/process as process
 import effect/test (Check)
 import effect/test as test
+import foreign/managed (with-alive)
 
 import buffer
 
@@ -22,10 +23,10 @@ with-folder exercise = do
       Ok (Some folder) | folder /= "" -> folder
       _ -> "/tmp"
     name = c-string (string/concat parent "/postie-test-XXXXXX")
-  made <- hold name (mkdtemp-raw (bytes-data name))
+  made <- with-alive name (mkdtemp-raw (bytes-data name))
   folder <- text-from (bytes-data name)
   if made == 0 || folder == "" then [test/assert "a temporary folder" False] else do
-    results <- hold name (exercise folder)
+    results <- with-alive name (exercise folder)
     removed <- process/run (process/command (path/from-string "/bin/rm") ["-r", folder]) ""
     case removed of
       Ok (0, _) -> results

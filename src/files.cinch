@@ -11,6 +11,7 @@ import data/string as string
 import effect/env as env
 import effect/file as file
 import effect/fs as fs
+import foreign/managed (with-alive)
 import text/scan as scan
 
 import buffer
@@ -57,7 +58,7 @@ details path = do
   let
     name = c-string path
     slot = bytes/new 32
-  code <- hold name (hold slot (details-raw (bytes-data name) (bytes-data slot)))
+  code <- with-alive name (with-alive slot (details-raw (bytes-data name) (bytes-data slot)))
   if code == 1 then Ok None else do
     _ <-? succeeded code
     Ok (Some (details-in slot))
@@ -92,7 +93,7 @@ kind-of code = if code == 1 then Regular else if code == 2 then Folder else Othe
 reading: forall a. String -> (I64 -> [IO] Result String a) -> [IO] Result String a
 reading path act = do
   let name = c-string path
-  folder <- hold name (open-raw (bytes-data name))
+  folder <- with-alive name (open-raw (bytes-data name))
   if folder == 0 then failed else do
     found <- act folder
     _ <- close-raw folder
@@ -106,7 +107,7 @@ entries path = reading path (\folder -> read-entries folder (bytes/new 1024) (by
 #[diverges]
 read-entries: I64 -> Bytes -> { slot: Bytes | bytes/len slot == 32 } -> List Entry -> [IO] Result String (List Entry)
 read-entries folder name slot found = do
-  size <- hold name (hold slot (next-entry-raw folder (bytes-data name) (bytes-data slot)))
+  size <- with-alive name (with-alive slot (next-entry-raw folder (bytes-data name) (bytes-data slot)))
   if size == 0 then Ok found else if size < 0 then failed else do
     let written = cursor/slice name 0 (option/from 0 (nat/checked-from-i64 size))
     read-entries folder name slot ((case string/from-bytes written of
@@ -119,7 +120,7 @@ head size path = do
   let
     name = c-string path
     slot = bytes/new size
-  length <- hold name (hold slot (head-raw (bytes-data name) (bytes-data slot) (bytes/len-i64 slot)))
+  length <- with-alive name (with-alive slot (head-raw (bytes-data name) (bytes-data slot) (bytes/len-i64 slot)))
   cursor/slice slot 0 (option/from 0 (nat/checked-from-i64 length))
 
 -- | The names of the files in a folder as C has them, with a zero byte after each. Hidden
@@ -131,7 +132,7 @@ names path = reading path (\folder -> read-names folder [])
 read-names: I64 -> List Bytes -> [IO] Result String (List Bytes)
 read-names folder found = do
   let slot = bytes/new 262144
-  size <- hold slot (names-raw folder (bytes-data slot) (bytes/len-i64 slot))
+  size <- with-alive slot (names-raw folder (bytes-data slot) (bytes/len-i64 slot))
   if size == 0 then Ok found else if size < 0 then failed
     else read-names folder (cursor/slice slot 0 (option/from 0 (nat/checked-from-i64 size)) : found)
 
@@ -140,7 +141,7 @@ read-names folder found = do
 alone: forall a. (waits: Bool) -> String -> (Unit -> [IO] a) -> [IO] Result String (Option a)
 alone waits path act = do
   let name = c-string path
-  held <- hold name (lock-raw (bytes-data name) (if waits then 1 else 0))
+  held <- with-alive name (lock-raw (bytes-data name) (if waits then 1 else 0))
   if held == -2 then Ok None else if held < 0 then failed else do
     outcome <- act ()
     unlock-raw held
@@ -211,7 +212,7 @@ private = 448
 make-folder: I32 -> String -> [IO] Result String Unit
 make-folder mode path = do
   let name = c-string path
-  code <- hold name (mkdir-raw (bytes-data name) mode)
+  code <- with-alive name (mkdir-raw (bytes-data name) mode)
   succeeded code
 
 -- | Make a folder and those around it, where they don't exist. Another program may make them
@@ -235,7 +236,7 @@ make-through mode path names made = case names of
 remove: String -> [IO] Result String Unit
 remove path = do
   let name = c-string path
-  code <- hold name (unlink-raw (bytes-data name))
+  code <- with-alive name (unlink-raw (bytes-data name))
   succeeded code
 
 -- | Give a file another name, in place of any that has it.
@@ -244,5 +245,5 @@ rename old new = do
   let
     from = c-string old
     to = c-string new
-  code <- hold from (hold to (rename-raw (bytes-data from) (bytes-data to)))
+  code <- with-alive from (with-alive to (rename-raw (bytes-data from) (bytes-data to)))
   succeeded code

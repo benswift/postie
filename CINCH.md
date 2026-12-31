@@ -299,8 +299,8 @@ shared machine.
 
 - A foreign import has to declare an effect, even for a pure calculation. Type a
   C `int` result as `I32`.
-- Pass a buffer with `bytes-data` and keep it alive with `hold` from
-  src/buffer.cinch until the call returns.
+- Pass a buffer with `bytes-data` and keep it alive with `with-alive` from
+  `foreign/managed` until the call returns.
 - A pure function can call C only from a `prim` with an `unsafe llvm` body. List
   each C function it calls as `uses (name: type), (name: type)`. Make the result
   depend on every call, so that none is dropped as unused.

@@ -12,6 +12,7 @@ import data/list as list
 import data/machine
 import data/option as option
 import data/string as string
+import foreign/managed (with-alive)
 import text/scan as scan
 
 import buffer
@@ -280,7 +281,7 @@ open-converter name = do
   let
     to = c-string "UTF-8"
     from = c-string name
-  handle-address <- hold to (hold from (iconv-open (bytes-data to) (bytes-data from)))
+  handle-address <- with-alive to (with-alive from (iconv-open (bytes-data to) (bytes-data from)))
   if handle-address == -1 then None else Some (Converter handle-address)
 
 close-converter: Converter %1 -> [IO] Unit
@@ -326,7 +327,7 @@ pump address source state chunk steps out =
         _ = store state 24 (bytes/len-i64 chunk)
         slot = bytes-data state
         before = load state 8
-      status <- hold source (hold state (hold chunk
+      status <- with-alive source (with-alive state (with-alive chunk
         (iconv-convert address slot (wrapping-add-i64 slot 8) (wrapping-add-i64 slot 16) (wrapping-add-i64 slot 24))))
       let
         room = load state 24
@@ -340,7 +341,7 @@ pump address source state chunk steps out =
           let
             _ = store state 16 (bytes-data chunk)
             _ = store state 24 (bytes/len-i64 chunk)
-          _ <- hold state (hold chunk (iconv-convert address 0 0 (wrapping-add-i64 slot 16) (wrapping-add-i64 slot 24)))
+          _ <- with-alive state (with-alive chunk (iconv-convert address 0 0 (wrapping-add-i64 slot 16) (wrapping-add-i64 slot 24)))
           builder/push-bytes-slice produced chunk 0 (wrapping-sub-i64 (bytes/len-i64 chunk) (load state 24))
         -- A nearly full chunk may be why it stopped. Otherwise the next byte can't be converted.
         else if full then
