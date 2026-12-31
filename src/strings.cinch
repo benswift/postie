@@ -43,9 +43,10 @@ after beginning text =
 -- | What comes before a certain ending, if a text has it.
 before: String -> String -> Option String
 before ending text =
-  if scan/string-ends-with ending text && string/byte-length ending <= string/byte-length text
-    then Some (string/slice-bytes text 0 (string/byte-length text - string/byte-length ending))
-    else None
+  let
+    size = string/byte-length text
+    left = string/byte-length ending
+  in if scan/string-ends-with ending text && left <= size then Some (string/slice-bytes text 0 (size - left)) else None
 
 -- | A text with something else wherever it had a certain piece.
 replace: String -> String -> String -> String

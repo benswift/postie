@@ -203,7 +203,7 @@ iso found year month rest =
     after-day = digits-end raw 0
     day = value-of raw 0 0
     dated = case (number year, number month) of
-      (Some y, Some m) | after-day > 0 -> { ..found, year = Some y, month = Some m, day = Some day }
+      (Some y, Some m) | after-day > 0 -> Found { ..found, year = Some y, month = Some m, day = Some day }
       _ -> found
   in if cursor/byte-at raw after-day == 84 then
       let
