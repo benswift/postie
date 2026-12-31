@@ -15,6 +15,7 @@ import data/option as option
 import data/string as string
 import text/scan as scan
 
+import cursor as cursor
 import index/unicode as unicode
 
 export fold, words, listed, separator
@@ -36,7 +37,7 @@ words text = scan/string-words (from-valid (listed text))
 listed: String -> Bytes
 listed text =
   let plain = folded (string/to-bytes text)
-  in builder/finish (split plain 0 (-1) (builder/with-capacity (wrapping-add-i64 (bytes/len-i64 plain) 1)))
+  in builder/finish (split plain 0 None (builder/with-capacity (wrapping-add-i64 (bytes/len-i64 plain) 1)))
 
 from-valid: Bytes -> String
 from-valid raw = option/from "" (string/from-bytes raw)
@@ -125,20 +126,23 @@ digit at =
     else 0
 
 -- | Append the words of a folded text from a place on. `start` is where the current word
--- began, or -1 between words.
-split: Bytes -> I64 -> (start: I64) -> BytesBuilder %1 -> BytesBuilder
+-- began, if there is one.
+#[decreases(bytes/len text - at)]
+split: Bytes -> (at: Nat) -> (start: Option I64) -> BytesBuilder %1 -> BytesBuilder
 split text at start out =
-  if 0 <= at && at < bytes/len-i64 text then
-      let
-        class = class-at text at
-        next = wrapping-add-i64 at 1
-      in if class == word-part then split text next (if start >= 0 then start else if in-code text at then (-1) else at) out
-        else if class == continuation then split text next start out
-        else
-          let ended = if start < 0 then out else push-word text start at out
-          in if class == alone then split text next (-1) (push-alone text at ended)
-            else split text next (-1) ended
-    else if start < 0 then out else push-word text start at out
+  if at < bytes/len text then
+      let next = at + 1
+      in case class-at text (cursor/signed at) of
+        Part -> split text next (if option/is-none start && not (in-code text (cursor/signed at)) then Some (cursor/signed at) else start) out
+        Continuation -> split text next start out
+        Alone -> split text next None (push-alone text (cursor/signed at) (end-word text start (cursor/signed at) out))
+        Between -> split text next None (end-word text start (cursor/signed at) out)
+    else end-word text start (cursor/signed at) out
+
+end-word: Bytes -> (start: Option I64) -> I64 -> BytesBuilder %1 -> BytesBuilder
+end-word text start at out = case start of
+  Some from -> push-word text from at out
+  None -> out
 
 -- | Whether a letter or digit that would start a word belongs to a code in a link, such as
 -- the `20` in `Budget%20Report`. Only codes of ASCII characters count, so that nothing is
@@ -158,26 +162,30 @@ is-octal byte = byte >= 48 && byte <= 55
 is-hex: U8 -> Bool
 is-hex byte = (byte >= 48 && byte <= 57) || (byte >= 97 && byte <= 102)
 
--- | Classes of characters, as `unicode/table` has them, and one more for the second and
--- later bytes of a character.
-word-part: I64
-word-part = 1
-
-alone: I64
-alone = 2
-
-continuation: I64
-continuation = 3
+-- | What a byte is, or the character that it starts.
+data Class
+  | Between
+  | Part
+  -- ^ of a word
+  | Alone
+  -- ^ a word by itself
+  | Continuation
+  -- ^ the second or a later byte of a character
 
 -- | The class of the byte at a place, or of the character that it starts. The text is folded,
 -- so it has no capitals.
 #[inline]
-class-at: Bytes -> I64 -> I64
+class-at: Bytes -> I64 -> Class
 class-at text at =
   let byte = byte-at text at
-  in if byte < 128 then (if (byte >= 97 && byte <= 122) || (byte >= 48 && byte <= 57) then word-part else 0)
-    else if byte < 192 then continuation
-    else let (code, _) = character-at text at in bit-and-i64 (number-of code) 3
+  in if byte < 128 then (if (byte >= 97 && byte <= 122) || (byte >= 48 && byte <= 57) then Part else Between)
+    else if byte < 192 then Continuation
+    else
+      let (code, _) = character-at text at
+      in case bit-and-i64 (number-of code) 3 of
+        1 -> Part
+        2 -> Alone
+        _ -> Between
 
 -- | The byte at a place, or zero outside the text.
 #[inline]
@@ -219,7 +227,9 @@ suffix text at =
   let
     count = marks text at 0
     after = wrapping-add-i64 at count
-  in if count > 3 || count == 0 || class-at text after == word-part then 0 else count
+  in case class-at text after of
+    Part -> 0
+    _ -> if count > 3 then 0 else count
 
 marks: Bytes -> I64 -> I64 -> I64
 marks text at so-far =
