@@ -257,19 +257,14 @@ apart database search = case search of
 -- | Whether a query names a place where a search doesn't look otherwise.
 reaches-hidden: List sql/MailboxRow -> Search -> Bool
 reaches-hidden places search = case search of
-  All parts -> any-reaches places parts
-  Any parts -> any-reaches places parts
+  All parts -> list/any (\one -> reaches-hidden places one) parts
+  Any parts -> list/any (\one -> reaches-hidden places one) parts
   Not _ -> False
   Has term -> case term of
     In Everywhere -> True
     In (Folder name) -> any (\one -> mailbox/is-hidden one.kind) (folders-called places name)
     Message _ -> True
     _ -> False
-
-any-reaches: List sql/MailboxRow -> List Search -> Bool
-any-reaches places parts = case parts of
-  [] -> False
-  one : rest -> reaches-hidden places one || any-reaches places rest
 
 -- Conditions
 

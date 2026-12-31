@@ -71,7 +71,7 @@ left is-elsewhere is-own one =
 holds: (I64 -> Bool) -> List Stretch -> Bool
 holds test text = case hashes text of
   [] -> False
-  all -> not (any (\one -> not (test one)) all)
+  all -> list/all test all
 
 nothing: Content
 nothing = Content { written = [], signed = [], quoted = [] }

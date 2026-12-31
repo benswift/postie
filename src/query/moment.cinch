@@ -1,5 +1,5 @@
 -- Dates and ages in queries.
-import data/list as list
+import category/traversable (traverse)
 import data/nat as nat
 import data/option as option
 import data/string as string
@@ -23,9 +23,9 @@ day context text = case text of
   "yesterday" -> date/yesterday (local-time/date-at context.zone context.now)
   _ ->
     let parts = scan/string-split-on "-" (strings/replace "/" "-" text)
-    in case list/filter-map strings/number parts of
-      [year, month, number] | list/length-nat parts == 3 && string/byte-length text >= 8 -> date/date year month number
-      [_] | string/byte-length text == 8 -> compact text
+    in case traverse strings/number parts of
+      Some [year, month, number] | string/byte-length text >= 8 -> date/date year month number
+      Some [_] | string/byte-length text == 8 -> compact text
       _ -> None
 
 compact: String -> Option Date
