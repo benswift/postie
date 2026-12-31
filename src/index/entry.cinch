@@ -66,12 +66,13 @@ read source =
       topic.answered)
     spoken = list/foldl (\so-far one -> content/add one.nature one.page (content/add one.nature one.plain so-far)) content/nothing inside.sections
     words-in = content/add found.nature (list/concat-map (\one -> option/maybe [] about (calendar/read one)) inside.calendars) spoken
-    entry = Entry
-      { hash, message-id = found.message-id, digest = 0, date = found.date, subject = found.subject
+    files = map (\one -> one.name) inside.attachments
+  in Entry
+      { hash, message-id = found.message-id, digest = digest found files words-in, date = found.date, subject = found.subject
       , from = found.from, to = found.to, cc = found.cc, bcc = found.bcc
-      , files = map (\one -> one.name) inside.attachments
+      , files
       , flags = flag/from-list
-          ((if list/is-empty inside.attachments then [] else [Attached])
+          ((if list/is-empty files then [] else [Attached])
             <> (if found.nature == quote/Forward then [Forward] else [])
             <> (if list/is-empty words-in.quoted then [] else [Quoting])
             <> list/concat-map calendar-flags inside.calendars)
@@ -80,7 +81,6 @@ read source =
       , parents = list/sort (list/filter (_ /= hash) (option/cat-options [map hash-text found.parent, map hash-topic answered]))
       , content = words-in
       }
-  in { ..entry, digest = digest entry }
 
 -- | What a meeting is and where, which the text of an invitation often leaves out.
 about: Meeting -> List Line
@@ -99,14 +99,14 @@ calendar-flags calendar =
   else if scan/string-contains "BEGIN:VEVENT" calendar then [Invitation]
   else []
 
-digest: Entry -> I64
-digest entry =
+digest: Message -> (files: List String) -> Content -> I64
+digest found files inside =
   let
     people list = string/join (map (\one -> string/concat-all [one.email, "\t", option/from "" one.name]) list) "\n"
     headers = string/join
-      ([option/from "" entry.message-id, option/maybe "" string/from-i64 entry.date, entry.subject]
-        <> map people [entry.from, entry.to, entry.cc, entry.bcc] <> entry.files) "\u{0}"
-    parts = [entry.content.written, entry.content.signed, content/quotes entry.content]
+      ([option/from "" found.message-id, option/maybe "" string/from-i64 found.date, found.subject]
+        <> map people [found.from, found.to, found.cc, found.bcc] <> files) "\u{0}"
+    parts = [inside.written, inside.signed, content/quotes inside]
     text = list/concat-map (\one -> 0 : list/concat-map (\each -> map (\piece -> piece.hash) each.pieces) one) parts
   in ident/hash (cursor/joined [string/to-bytes headers, among/packed text])
 
