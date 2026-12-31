@@ -18,11 +18,11 @@ import mail/encoded as encoded
 import mail/header as header
 import mail/header (Header)
 import mail/mime as mime
-import mail/mime (Part)
+import mail/mime (Tree)
 import mail/quote as quote
 import mail/quote (Nature)
 
-export Message (..), read, of-part, identified
+export Message (..), read, of-tree, identified
 
 data Message =
   { from: List Address
@@ -43,18 +43,18 @@ data Message =
   -- ^ Outlook's Thread-Index: 22 bytes for a conversation, and 5 more for each answer.
   -- Empty if there is none
   , nature: Nature
-  , root: Part
+  , parts: Tree
   }
 
 -- | Read a raw message.
 read: Bytes -> Message
-read source = of-part (mime/read source)
+read source = of-tree (mime/read source)
 
--- | The message whose headers a part has.
-of-part: Part -> Message
-of-part root =
+-- | The message whose headers the part at the top has.
+of-tree: Tree -> Message
+of-tree parts =
   let
-    headers = root.headers
+    headers = (mime/top parts).headers
     from = addresses "from" headers
     subject = string/join (scan/string-words (text-of (header/find-last "subject" headers))) " "
     before = ids (text-of (header/find "references" headers))
@@ -71,7 +71,7 @@ of-part root =
     , parent = option/or-else (list/head answered) (list/last before)
     , topic = topic-of headers
     , nature = quote/nature subject (not (list/is-empty before && list/is-empty answered))
-    , root
+    , parts
     }
 
 -- | The Date header, unless the message arrived more than a day before it.

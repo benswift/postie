@@ -23,7 +23,7 @@ import mail/link as link
 import mail/message as message
 import mail/message (Message)
 import mail/mime as mime
-import mail/mime (Part)
+import mail/mime (Tree, Single, Multipart, Enclosed, Part)
 import mail/quote (Nature, Forward)
 import strings
 import visible as visible
@@ -58,29 +58,29 @@ data Found = { section: Section, pictures: List String }
 read: Zone -> Bytes -> Message -> Body
 read zone source found =
   let
-    every = sections zone source found.nature found.root
-    calendars = texts source (list/filter (\part -> part.media == "text/calendar" && not part.attached) (leaves found.root))
+    every = sections zone source found.nature found.parts
+    calendars = texts source (list/filter (\part -> part.media == "text/calendar" && not part.attached) (singles found.parts))
     pictures = list/concat-map (\one -> one.pictures) every
     is-shown part = case part.content-id of
       Some name -> list/elem name pictures
       None -> False
-    files = list/filter (\part -> is-attachment part && not (is-shown part)) (leaves found.root)
+    files = list/filter (\(part, _) -> is-attachment part && not (is-shown part)) (leaves found.parts)
     attachments = snd (list/map-accum attachment hash-map/empty files)
   in Body { sections = map (\one -> one.section) every, attachments, calendars }
 
-sections: Zone -> Bytes -> Nature -> Part -> List Found
-sections zone source nature part =
-  if part.media == "multipart/alternative" then
-      let (pages, plain) = list/partition (\one -> one.media == "text/html") (list/filter is-text (leaves part))
-      in [found nature (texts source plain) (texts source pages)]
-    else if is-enclosed part then list/concat-map (\inner ->
-      let message = message/of-part inner
-      in found Forward [introduction zone message] [] : sections zone source message.nature inner) part.children
-    else if mime/is-multipart part.media then list/concat-map (sections zone source nature) part.children
-    else if not (is-text part) then []
-    else
-      let written = texts source [part]
-      in [if part.media == "text/html" then found nature [] written else found nature written []]
+sections: Zone -> Bytes -> Nature -> Tree -> List Found
+sections zone source nature tree = case tree of
+  Multipart part _ | part.media == "multipart/alternative" ->
+    let (pages, plain) = list/partition (\one -> one.media == "text/html") (list/filter is-text (singles tree))
+    in [found nature (texts source plain) (texts source pages)]
+  Multipart _ parts -> list/concat-map (sections zone source nature) parts
+  Enclosed _ inner ->
+    let message = message/of-tree inner
+    in found Forward [introduction zone message] [] : sections zone source message.nature inner
+  Single part | is-text part ->
+    let written = texts source [part]
+    in [if part.media == "text/html" then found nature [] written else found nature written []]
+  Single _ -> []
 
 -- | The headers of an enclosed message as a mail program shows them.
 introduction: Zone -> Message -> String
@@ -185,20 +185,19 @@ opens-link text at = string/slice-bytes text at (at + 5) == "<http"
 
 -- The parts
 
--- | The parts that aren't multiparts, with those of an enclosed message after it. A
--- mailing list's digest is its messages, and a report that one wasn't delivered goes with
--- it, so those aren't files to the reader.
-leaves: Part -> List Part
-leaves part =
-  if is-enclosed part then part : list/concat-map leaves part.children
-  else if list/elem part.media ["multipart/digest", "multipart/report"] then list/filter (\one -> not (is-enclosed one)) (list/concat-map leaves part.children)
-  else if mime/is-multipart part.media then list/concat-map leaves part.children
-  else [part]
+-- | The parts that aren't multiparts, each with the message that it encloses. Those of an
+-- enclosed message come after it. A mailing list's digest is its messages, and a report that
+-- one wasn't delivered goes with it, so those aren't files to the reader.
+leaves: Tree -> List (Part, Option Tree)
+leaves tree = case tree of
+  Single part -> [(part, None)]
+  Enclosed part inner -> (part, Some inner) : leaves inner
+  Multipart part parts ->
+    let every = list/concat-map leaves parts
+    in if list/elem part.media ["multipart/digest", "multipart/report"] then list/filter (\(_, inner) -> option/is-none inner) every else every
 
--- | Whether a part is a message to be read as such. One that's encoded, which no message
--- should be, is only a file.
-is-enclosed: Part -> Bool
-is-enclosed part = mime/is-message part.media && not (list/is-empty part.children)
+singles: Tree -> List Part
+singles tree = map (\(part, _) -> part) (leaves tree)
 
 is-text: Part -> Bool
 is-text part = not part.attached && list/elem part.media ["text/plain", "text/html", "text/markdown", "text/enriched", "text/x-patch", "text/x-diff"]
@@ -211,18 +210,17 @@ is-attachment part =
   else not (is-machinery part.media) && (option/is-some part.name || not (scan/string-starts-with "text/" part.media))
 
 is-machinery: String -> Bool
-is-machinery media =
-  mime/is-multipart media || list/elem media
-    [ "application/pgp-signature", "application/pgp-encrypted", "application/pkcs7-signature", "application/x-pkcs7-signature"
-    , "message/delivery-status", "message/disposition-notification", "message/feedback-report", "text/rfc822-headers"
-    ]
+is-machinery media = list/elem media
+  [ "application/pgp-signature", "application/pgp-encrypted", "application/pkcs7-signature", "application/x-pkcs7-signature"
+  , "message/delivery-status", "message/disposition-notification", "message/feedback-report", "text/rfc822-headers"
+  ]
 
 -- | An attachment with a name that isn't taken. The map has those that are, in lower case,
 -- because some file systems see no difference, each with the number for the next of its name.
-attachment: HashMap String Nat -> Part -> (HashMap String Nat, Attachment)
-attachment taken part =
+attachment: HashMap String Nat -> (Part, Option Tree) -> (HashMap String Nat, Attachment)
+attachment taken (part, inner) =
   let
-    name = named part
+    name = named part inner
     lowered = scan/string-downcase-ascii name
   in case hash-map/lookup-str lowered taken of
     None -> (hash-map/insert-str lowered 2 taken, Attachment { name, part })
@@ -259,25 +257,22 @@ apart name = case list/reverse (scan/string-split-on "." name) of
 
 -- | What to call an attachment. The sender chose its name, so only the last step of a path
 -- counts, a dot or a dash can't stand in front, and what can't be seen is left out.
-named: Part -> String
-named part =
+named: Part -> Option Tree -> String
+named part inner =
   let
-    given = option/from "" (sent-name part)
+    given = option/from "" (option/maybe part.name (\tree -> Some (titled part.name (message/of-tree tree).subject)) inner)
     step = option/from "" (list/last (list/filter (\one -> one /= "") (list/concat-map (scan/string-split-on "\\") (scan/string-split-on "/" given))))
     clean = scan/string-strip (visible/line step)
     bare = string/pack (after-marks (string/unpack clean))
   in if bare == "" then unnamed part.media else shortened bare
 
--- | The name that a part came with. A message has at least its subject.
-sent-name: Part -> Option String
-sent-name part = case part.children of
-  inner : _ | is-enclosed part ->
-    let
-      subject = (message/of-part inner).subject
-      title = if subject == "" then "message" else strings/replace "\\" "-" (strings/replace "/" "-" subject)
-      name = option/from title part.name
-    in Some (if string/has-suffix ".eml" (strings/lowered name) then name else string/concat name ".eml")
-  _ -> part.name
+-- | The name of an enclosed message: the one that it came with, or else its subject.
+titled: Option String -> (subject: String) -> String
+titled sent subject =
+  let
+    title = if subject == "" then "message" else strings/replace "\\" "-" (strings/replace "/" "-" subject)
+    name = option/from title sent
+  in if string/has-suffix ".eml" (strings/lowered name) then name else string/concat name ".eml"
 
 after-marks: List Char -> List Char
 after-marks letters = case letters of

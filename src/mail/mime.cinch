@@ -23,7 +23,15 @@ import mail/header (Header)
 import mail/transfer as transfer
 import mail/transfer (Encoding)
 
-export Part (..), read, contents, text, is-message, is-multipart
+export Tree (..), Part (..), read, top, contents, text
+
+-- | A part and what's in it.
+data Tree
+  | Single Part
+  -- ^ a text or a file
+  | Multipart Part (List Tree)
+  | Enclosed Part Tree
+  -- ^ a `message/rfc822`, with the message that it holds
 
 data Part =
   { headers: List Header
@@ -40,9 +48,14 @@ data Part =
   , start: Nat
   -- ^ where the body starts in the message
   , end: Nat
-  , children: List Part
-  -- ^ the parts of a multipart, or the one message that a `message/rfc822` holds
   }
+
+-- | The part that a tree starts with.
+top: Tree -> Part
+top tree = case tree of
+  Single part -> part
+  Multipart part _ -> part
+  Enclosed part _ -> part
 
 -- | Parts nested deeper than this aren't looked into.
 deepest: Nat
@@ -53,8 +66,8 @@ most-parts: Nat
 most-parts = 10000
 
 -- | The parts of a raw message.
-read: Bytes -> Part
-read source = let (part, _, _) = entity source 0 [] deepest "text/plain" most-parts in part
+read: Bytes -> Tree
+read source = let (tree, _, _) = entity source 0 [] deepest "text/plain" most-parts in tree
 
 -- | A line that ends a part: which of the enclosing boundaries it belongs to,
 -- counting from the innermost, and where the next line starts.
@@ -64,7 +77,7 @@ data Delimiter = { at: Nat, level: Nat, closing: Bool, next: Nat }
 -- boundaries, innermost first, looking at most `levels` deeper. Also give the line
 -- that ended it, if one did, and how many more parts there's room for.
 #[decreases(levels, 2, 0)]
-entity: Bytes -> Nat -> List Bytes -> Nat -> String -> Nat -> (Part, Option Delimiter, Nat)
+entity: Bytes -> Nat -> List Bytes -> Nat -> String -> Nat -> (Tree, Option Delimiter, Nat)
 entity source from stops levels otherwise room =
   let
     cut = header-end source from stops
@@ -79,70 +92,63 @@ entity source from stops levels otherwise room =
     (kind, kind-parameters) = structured "content-type" headers
     (disposition, disposition-parameters) = structured "content-disposition" headers
     media = media-type otherwise kind
-    shell = Part
+    part = Part
       { headers, media, charset = option/from "" (nonempty "charset" kind-parameters), attached = disposition == "attachment"
       , name = option/or-else (nonempty "filename" disposition-parameters) (nonempty "name" kind-parameters)
       , content-id = map bare (last-header "content-id" headers), encoding = encoding-of headers
-      , start = body, end = limit, children = [] }
-    boundary = if levels > 0 && scan/string-starts-with "multipart/" media
-      then nonempty "boundary" kind-parameters else None
+      , start = body, end = limit }
+    boundary = if levels > 0 && is-multipart media then nonempty "boundary" kind-parameters else None
     left = nat/saturating-sub room 1
   in case cut of
     -- The header block ran into a boundary, so there's no body.
-    Some line -> (childless shell, Some line, left)
+    Some line -> (alone part, Some line, left)
     None -> case boundary of
-      Some mark -> multipart source shell (string/to-bytes mark) stops levels left
+      Some mark -> multipart source part (string/to-bytes mark) stops levels left
       None ->
-        if media == "message/rfc822" && levels > 0 && left > 0 && transfer/is-identity shell.encoding then
+        if media == "message/rfc822" && levels > 0 && left > 0 && transfer/is-identity part.encoding then
             let (inner, ended, remaining) = entity source body stops (levels - 1) "text/plain" left
-            in ({ ..shell, end = inner.end, children = [inner] }, ended, remaining)
+            in (Enclosed ({ ..part, end = (top inner).end }) inner, ended, remaining)
           else
             let ended = seek source body stops
-            in ({ ..childless shell, end = end-before source body ended }, ended, left)
+            in (alone ({ ..part, end = end-before source body ended }), ended, left)
 
--- | A multipart without parts holds text that would otherwise be lost, unless its
--- type says something by itself.
-childless: Part -> Part
-childless part =
-  if is-multipart part.media && not (list/elem part.media ["multipart/signed", "multipart/encrypted"]) then
-    { ..part, media = "text/plain" }
-  else part
-
--- | Whether a type is one that holds a whole message.
-is-message: String -> Bool
-is-message media = list/elem media ["message/rfc822", "message/global", "message/news"]
+-- | A part with no others in it. A multipart like that holds text that would otherwise be
+-- lost, unless its type says something by itself.
+alone: Part -> Tree
+alone part =
+  if not (is-multipart part.media) then Single part
+  else if list/elem part.media ["multipart/signed", "multipart/encrypted"] then Multipart part []
+  else Single ({ ..part, media = "text/plain" })
 
 is-multipart: String -> Bool
 is-multipart = scan/string-starts-with "multipart/"
 
 #[decreases(levels, 1, 0)]
-multipart: Bytes -> Part -> Bytes -> List Bytes -> Nat -> Nat -> (Part, Option Delimiter, Nat)
-multipart source shell mark stops levels room =
+multipart: Bytes -> Part -> Bytes -> List Bytes -> Nat -> Nat -> (Tree, Option Delimiter, Nat)
+multipart source part mark stops levels room =
   let
     all = mark : stops
-    first = seek source shell.start all
-    otherwise = if shell.media == "multipart/digest" then "message/rfc822" else "text/plain"
-    (children, ended, left) = siblings source first all levels otherwise room most-parts []
-    end = end-before source shell.start ended
-  in if list/is-empty children then
-      (childless { ..shell, end }, ended, left)
-    else ({ ..shell, end, children }, ended, left)
+    first = seek source part.start all
+    otherwise = if part.media == "multipart/digest" then "message/rfc822" else "text/plain"
+    (parts, ended, left) = siblings source first all levels otherwise room most-parts []
+    whole = { ..part, end = end-before source part.start ended }
+  in (if list/is-empty parts then alone whole else Multipart whole parts, ended, left)
 
 -- | Read the parts that follow each delimiter of the innermost boundary, at most
 -- `quota` of them.
 #[decreases(levels, 0, quota)]
-siblings: Bytes -> Option Delimiter -> List Bytes -> Nat -> String -> Nat -> Nat -> List Part
-  -> (List Part, Option Delimiter, Nat)
-siblings source found all levels otherwise room quota children = case found of
-  None -> (list/reverse children, None, room)
+siblings: Bytes -> Option Delimiter -> List Bytes -> Nat -> String -> Nat -> Nat -> List Tree
+  -> (List Tree, Option Delimiter, Nat)
+siblings source found all levels otherwise room quota before = case found of
+  None -> (list/reverse before, None, room)
   Some line ->
     if line.level > 0 then
-      (list/reverse children, Some ({ ..line, level = nat/saturating-sub line.level 1 }), room)
+      (list/reverse before, Some ({ ..line, level = nat/saturating-sub line.level 1 }), room)
     else if line.closing || room == 0 || quota == 0 || levels == 0 then
-      (list/reverse children, seek source line.next (list/drop 1 all), room)
+      (list/reverse before, seek source line.next (list/drop 1 all), room)
     else
-      let (child, ended, left) = entity source line.next all (levels - 1) otherwise room
-      in siblings source ended all levels otherwise left (quota - 1) (child : children)
+      let (one, ended, left) = entity source line.next all (levels - 1) otherwise room
+      in siblings source ended all levels otherwise left (quota - 1) (one : before)
 
 -- | The delimiter line among a part's headers, if one comes before the empty line.
 header-end: Bytes -> Nat -> List Bytes -> Option Delimiter
