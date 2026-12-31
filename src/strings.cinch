@@ -61,9 +61,12 @@ split piece text = case list/reverse (scan/string-split-on piece (string/concat 
 
 -- | What comes before and after the first of some mark, if there is one.
 cut: String -> String -> Option (String, String)
-cut mark text = case scan/string-index-of mark text of
-  None -> None
-  Some at -> Some (scan/string-take at text, scan/string-drop (wrapping-add-u64 at (wrapping-i64-to-u64 (bytes/len-i64 (string/to-bytes mark)))) text)
+cut mark text =
+  let
+    raw = string/to-bytes text
+    wanted = string/to-bytes mark
+    at = cursor/find-bytes wanted raw 0
+  in if at < bytes/len raw then Some (cursor/text raw 0 at, cursor/text raw (at + bytes/len wanted) (bytes/len raw)) else None
 
 -- | The same, for a mark of one byte that isn't between double quotes.
 cut-unquoted: U8 -> String -> Option (String, String)
