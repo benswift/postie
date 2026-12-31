@@ -25,7 +25,7 @@ import query/moment (Context)
 import query/parse as parse
 import query/parse (Question, Mistake)
 import query/search as search
-import query/search (Found, Hit, Trouble, Mistaken, Failed, Messages, Conversations, Newest, Best)
+import query/search (Found, Hit, Kind, Trouble, Mistaken, Failed, Messages, Conversations, Newest, Best)
 import query/token as token
 import query/tree
 import visible as visible
@@ -37,13 +37,15 @@ run given = do
   most <-? map-err session/failure (options/most given)
   let
     as-json = options/has "json" given
-    threads = options/has "threads" given
+    kind = if options/has "threads" given then Conversations else Messages
   session/with-index (\database here -> do
     question <-? asked here "find" given
     let order = if options/has "newest" given then Newest else Best here.now
-    found <-? trouble (search/run database (if threads then Conversations else Messages) order most question.search)
-    rows <-? each-ok (if threads then conversation database here as-json else message database here as-json (phrases question.search)) found.rows
-    last <-? ending database here as-json threads question found
+    found <-? trouble (search/run database kind order most question.search)
+    rows <-? each-ok (case kind of
+      Messages -> message database here as-json (phrases question.search)
+      Conversations -> conversation database here as-json) found.rows
+    last <-? ending database here as-json kind question found
     print (string/concat-all (rows <> [last]))
     Ok ())
 
@@ -136,27 +138,29 @@ phrases query = case query of
 -- The end
 
 -- | What a reader has to know besides the rows.
-ending: Ref Index -> Session -> (as-json: Bool) -> (threads: Bool) -> Question -> Found -> [IO] Result Failure String
-ending database here as-json threads question found =
+ending: Ref Index -> Session -> (as-json: Bool) -> Kind -> Question -> Found -> [IO] Result Failure String
+ending database here as-json kind question found =
   if as-json then Ok (totals here question found) else do
     why <-? (if found.total == 0 then explained database here question else Ok [])
     let
       understood = if question.mixes then [string/concat "Read as: " (written question.search)] else []
       hidden = if found.hidden == 0 then [] else [concat-all [string/from-i64 found.hidden, " more in trash and spam (in:anywhere)"]]
-      line = string/join (outcome threads found : hidden <> [session/as-of here]) "; "
+      line = string/join (outcome kind found : hidden <> [session/as-of here]) "; "
     Ok (describe/lined (understood <> [line] <> why <> map (string/concat "Note: ") here.notes))
 
 -- | How many there are, and how to see the rest.
-outcome: (threads: Bool) -> Found -> String
-outcome threads found =
+outcome: Kind -> Found -> String
+outcome kind found =
   let
-    kind = if threads then "conversation" else "message"
+    (thing, named) = case kind of
+      Messages -> ("message", "")
+      Conversations -> ("conversation", " conversations")
     shown = count found.rows
     order = if found.ranked then ", best first" else ", newest first"
-  in if found.total == 0 then concat-all ["No ", kind, "s"]
+  in if found.total == 0 then concat-all ["No ", thing, "s"]
     else if shown < found.total then
-      concat-all [string/from-i64 shown, " of ", string/from-i64 found.total, if threads then " conversations" else "", order, more shown (if found.ranked then "--all, or --newest" else "or --all")]
-    else string/concat (describe/plural found.total kind) (if found.total > 1 then order else "")
+      concat-all [string/from-i64 shown, " of ", string/from-i64 found.total, named, order, more shown (if found.ranked then "--all, or --newest" else "or --all")]
+    else string/concat (describe/plural found.total thing) (if found.total > 1 then order else "")
 
 -- | How to see more than some rows, with the other options for that.
 more: I64 -> String -> String

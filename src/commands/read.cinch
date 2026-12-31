@@ -37,7 +37,7 @@ import mail/mime (Part)
 import options as options
 import options (Given)
 import query/search as search
-import query/search (Hit, Messages, Conversations, Newest)
+import query/search (Hit, Kind, Messages, Conversations, Newest)
 import strings
 import visible as visible
 
@@ -50,13 +50,14 @@ run given =
     picked <-? chosen database here given.words
     let
       wants = Wants
-        { quotes = options/has "quotes" given, headers = options/has "headers" given, as-json = options/has "json" given, alone = not (options/has "thread" given) }
+        { quotes = options/has "quotes" given, headers = options/has "headers" given, as-json = options/has "json" given
+        , kind = if options/has "thread" given then Conversations else Messages }
     case picked of
       Rows rows -> wanted database here wants (map (\row -> Hit { message = row, whole = True }) rows)
       Asked -> from-query database here wants given)
 
 -- | How to show messages.
-data Wants = { quotes: Bool, headers: Bool, as-json: Bool, alone: Bool }
+data Wants = { quotes: Bool, headers: Bool, as-json: Bool, kind: Kind }
 
 -- Choosing
 
@@ -104,22 +105,25 @@ most-at-once = 10
 from-query: Ref Index -> Session -> Wants -> Given -> [IO] Result Failure Unit
 from-query database here wants given = do
   question <-? find/asked here "read" given
-  found <-? find/trouble (search/run database (if wants.alone then Messages else Conversations) Newest (Some most-at-once) question.search)
+  found <-? find/trouble (search/run database wants.kind Newest (Some most-at-once) question.search)
   if found.total == 0 then do
-      last <-? find/ending database here wants.as-json (not wants.alone) question found
+      last <-? find/ending database here wants.as-json wants.kind question found
       print last
       Ok ()
-    else if wants.alone && found.total > most-at-once then
-      Err (session/failure (concat-all ["that matches ", string/from-i64 found.total, " messages, and read takes up to ", string/from-i64 most-at-once, " at once. Say more in the query, or pick some with postie find"]))
-    else if not wants.alone && found.total > 1 then
-      Err (session/failure (concat-all ["that matches messages in ", string/from-i64 found.total, " conversations. Pick one with postie find --threads, and read its ID with --thread"]))
-    else wanted database here wants found.rows
+    else case wants.kind of
+      Messages | found.total > most-at-once ->
+        Err (session/failure (concat-all ["that matches ", string/from-i64 found.total, " messages, and read takes up to ", string/from-i64 most-at-once, " at once. Say more in the query, or pick some with postie find"]))
+      Conversations | found.total > 1 ->
+        Err (session/failure (concat-all ["that matches messages in ", string/from-i64 found.total, " conversations. Pick one with postie find --threads, and read its ID with --thread"]))
+      _ -> wanted database here wants found.rows
 
 -- | Show some messages, or the whole conversations that they're in.
 wanted: Ref Index -> Session -> Wants -> List Hit -> [IO] Result Failure Unit
-wanted database here wants hits = if wants.alone then messages database here wants hits else do
-  conversations <-? session/checked (each-ok (\hit -> lookup/conversation-of database hit.message) hits)
-  whole-threads database here wants (unique (option/cat-options conversations))
+wanted database here wants hits = case wants.kind of
+  Messages -> messages database here wants hits
+  Conversations -> do
+    conversations <-? session/checked (each-ok (\hit -> lookup/conversation-of database hit.message) hits)
+    whole-threads database here wants (unique (option/cat-options conversations))
 
 -- Messages
 
