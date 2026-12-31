@@ -14,6 +14,7 @@ import index/ident as ident
 import index/words as words
 import query/moment as moment
 import query/moment (Context)
+import query/token as token
 import query/token (Token, Word, Mark, Open, Close, Minus, Between, Or, Plain)
 import query/tree
 import spelling as spelling
@@ -33,12 +34,12 @@ fields: List String
 fields = ["from", "to", "cc", "with", "subject", "filename", "has", "is", "in", "account", "after", "before", "newer_than", "older_than", "id", "thread"]
 
 meaning: Context -> Word -> Meaning
-meaning context word =
-  if word.field == "" then bare word
-  else if word.text == "" then
-    (if list/elem word.field fields then Wrong (string/concat word.field ": needs a value right after the colon") None
-      else bare ({ ..word, text = word.field, field = "" }))
-  else case word.field of
+meaning context word = case word.field of
+  None -> bare word
+  Some name | word.text == "" ->
+    if list/elem name fields then Wrong (string/concat name ": needs a value right after the colon") None
+      else bare ({ ..word, text = name, field = None })
+  Some name -> case name of
     "from" -> person From word
     "to" -> person To word
     "cc" -> person Cc word
@@ -49,10 +50,10 @@ meaning context word =
     "is" -> is word
     "in" -> place word
     "account" -> Means (Has (Account word.text))
-    "after" -> on-day After context word
-    "newer" -> on-day After context word
-    "before" -> on-day Before context word
-    "older" -> on-day Before context word
+    "after" -> on-day After name context word
+    "newer" -> on-day After name context word
+    "before" -> on-day Before name context word
+    "older" -> on-day Before name context word
     "newer_than" -> aged After context word
     "newer-than" -> aged After context word
     "older_than" -> aged Before context word
@@ -61,7 +62,7 @@ meaning context word =
     "msgid" -> Means (Has (Message (bare-id word.text)))
     "rfc822msgid" -> Means (Has (Message (bare-id word.text)))
     "thread" -> Means (Has (Conversation (bare-id word.text)))
-    _ -> other context word
+    _ -> other context name word
 
 -- Words
 
@@ -194,7 +195,7 @@ without-slashes text = if text == "/" then text else
   in option/from front (strings/before "/" front)
 
 plain: String -> String -> Token Word
-plain field text = Plain (Word { field, text, quoted = scan/string-contains " " text })
+plain field text = Plain (Word { field = Some field, text, quoted = scan/string-contains " " text })
 
 -- | A Message-ID without its brackets.
 bare-id: String -> String
@@ -214,10 +215,10 @@ by-age side = case side of
   Before -> "older_than"
   After -> "newer_than"
 
-on-day: Side -> Context -> Word -> Meaning
-on-day side context word = case moment/day context word.text of
+on-day: Side -> (name: String) -> Context -> Word -> Meaning
+on-day side name context word = case moment/day context word.text of
   Some day -> Means (Has (Sent side (moment/start context day) (string/concat-all [by-day side, ":", moment/iso day])))
-  None -> Wrong (string/concat-all [word.field, ":", word.text, " isn't a date: write one such as ", word.field, ":2026-10-01"]) (case partial context word.text of
+  None -> Wrong (string/concat-all [name, ":", word.text, " isn't a date: write one such as ", name, ":2026-10-01"]) (case partial context word.text of
     Some (first, _) -> Some [plain (by-day side) (moment/iso first)]
     None -> map (\age -> [plain (by-age side) age]) (an-age context word.text))
 
@@ -282,91 +283,55 @@ edge context side written =
 
 -- Other programs' fields
 
-other: Context -> Word -> Meaning
-other context word =
-  let
-    unknown = string/concat word.field ": isn't a search word"
-    renamed field text = Wrong unknown (Some [plain field text])
-    same field = Wrong unknown (Some (if is-pattern word.text then pattern ({ ..word, field }) else [Plain ({ ..word, field })]))
-    range = case dated context (strings/lowered word.text) of
-      Some instead -> Wrong unknown (Some instead)
-      None -> Wrong (string/concat unknown ". Write after:2026-10-01, before:2026-10-31, newer_than:7d or older_than:1y") None
-    name = without-slashes (strings/replace "*" "" word.text)
-    folder = Wrong unknown (Some [plain (if scan/string-contains "*" word.text then "account" else "in") name])
-  in case word.field of
-    "date" -> range
-    "d" -> range
-    "sent" -> range
-    "received" -> range
-    "since" -> renamed "after" word.text
-    "until" -> case moment/day context word.text of
-      Some day -> renamed "before" (moment/iso (moment/next-day day))
-      None -> renamed "before" word.text
-    "f" -> same "from"
-    "sender" -> same "from"
-    "author" -> same "from"
-    "t" -> same "to"
-    "bcc" -> same "to"
-    "h" -> same "to"
-    "list" -> same "to"
-    "v" -> same "to"
-    "deliveredto" -> same "to"
-    "recip" -> same "to"
-    "recipient" -> same "to"
-    "c" -> same "cc"
-    "contact" -> same "with"
-    "person" -> same "with"
-    "people" -> same "with"
-    "participant" -> same "with"
-    "s" -> same "subject"
-    "title" -> same "subject"
-    "b" -> same ""
-    "body" -> same ""
-    "text" -> same ""
-    "content" -> same ""
-    "e" -> same ""
-    "embed" -> same ""
-    "file" -> same "filename"
-    "j" -> same "filename"
-    "attachment" -> same "filename"
-    "i" -> same "id"
-    "message-id" -> same "id"
-    "messageid" -> same "id"
-    "conversation" -> same "thread"
-    "maildir" -> folder
-    "m" -> folder
-    "folder" -> folder
-    "mailbox" -> folder
-    "label" -> folder
-    "l" -> folder
-    "flag" -> flagged word
-    "g" -> flagged word
-    _ -> case spelling/closest word.field fields of
-      Some field -> Wrong (string/concat-all [word.field, ": isn't a search word. Did you mean ", field, ":? For the words themselves, put quotes around them"]) (Some [Plain ({ ..word, field })])
-      None -> Wrong (string/concat-all [word.field, ": isn't a search word. There are ", string/join (map (\one -> string/concat one ":") fields) " ", ". For the words themselves, put quotes around them"])
-        (Some [Plain (Word { field = "", text = string/concat-all [word.field, ":", word.text], quoted = True })])
+-- | What other programs call our fields, or words without one.
+elsewhere: List (Option String, List String)
+elsewhere =
+  [ (Some "from", ["f", "sender", "author"])
+  , (Some "to", ["t", "bcc", "h", "list", "v", "deliveredto", "recip", "recipient"])
+  , (Some "cc", ["c"])
+  , (Some "with", ["contact", "person", "people", "participant"])
+  , (Some "subject", ["s", "title"])
+  , (Some "filename", ["file", "j", "attachment"])
+  , (Some "id", ["i", "message-id", "messageid"])
+  , (Some "thread", ["conversation"])
+  , (None, ["b", "body", "text", "content", "e", "embed"])
+  ]
 
--- | mu's flags in our words.
-flagged: Word -> Meaning
-flagged word =
-  let to instead = Wrong (string/concat word.field ": isn't a search word") (Some instead)
-  in case strings/lowered word.text of
-    "unread" -> to [plain "is" "unread"]
-    "u" -> to [plain "is" "unread"]
-    "new" -> to [plain "is" "unread"]
-    "seen" -> to [plain "is" "read"]
-    "read" -> to [plain "is" "read"]
-    "s" -> to [plain "is" "read"]
-    "flagged" -> to [plain "is" "flagged"]
-    "f" -> to [plain "is" "flagged"]
-    "replied" -> to [plain "is" "answered"]
-    "r" -> to [plain "is" "answered"]
-    "attach" -> to [plain "has" "attachment"]
-    "attachment" -> to [plain "has" "attachment"]
-    "a" -> to [plain "has" "attachment"]
-    "draft" -> to [plain "in" "drafts"]
-    "d" -> to [plain "in" "drafts"]
-    "trashed" -> to [plain "in" "trash"]
-    "t" -> to [plain "in" "trash"]
-    "personal" -> to [plain "to" "me"]
-    _ -> Wrong (string/concat word.field ": isn't a search word. Write is:unread, is:read, is:flagged, is:answered or has:attachment") None
+other: Context -> String -> Word -> Meaning
+other context name word =
+  let
+    unknown = string/concat name ": isn't a search word"
+    renamed field text = Wrong unknown (Some [plain field text])
+  in if list/elem name ["date", "d", "sent", "received"] then
+      case dated context (strings/lowered word.text) of
+        Some instead -> Wrong unknown (Some instead)
+        None -> Wrong (string/concat unknown ". Write after:2026-10-01, before:2026-10-31, newer_than:7d or older_than:1y") None
+    else if list/elem name token/folders then
+      renamed (if scan/string-contains "*" word.text then "account" else "in") (without-slashes (strings/replace "*" "" word.text))
+    else if list/elem name ["flag", "g"] then flagged name word
+    else if name == "since" then renamed "after" word.text
+    else if name == "until" then renamed "before" (option/maybe word.text (\day -> moment/iso (moment/next-day day)) (moment/day context word.text))
+    else case list/find (\(_, names) -> list/elem name names) elsewhere of
+      Some (field, _) -> Wrong unknown (Some (if is-pattern word.text then pattern ({ ..word, field }) else [Plain ({ ..word, field })]))
+      None -> case spelling/closest name fields of
+        Some field -> Wrong (string/concat-all [name, ": isn't a search word. Did you mean ", field, ":? For the words themselves, put quotes around them"]) (Some [Plain ({ ..word, field = Some field })])
+        None -> Wrong (string/concat-all [name, ": isn't a search word. There are ", string/join (map (\one -> string/concat one ":") fields) " ", ". For the words themselves, put quotes around them"])
+          (Some [Plain (Word { field = None, text = string/concat-all [name, ":", word.text], quoted = True })])
+
+-- | mu's flags, and what each is as a field with its value.
+flags: List ((String, String), List String)
+flags =
+  [ (("is", "unread"), ["unread", "u", "new"])
+  , (("is", "read"), ["seen", "read", "s"])
+  , (("is", "flagged"), ["flagged", "f"])
+  , (("is", "answered"), ["replied", "r"])
+  , (("has", "attachment"), ["attach", "attachment", "a"])
+  , (("in", "drafts"), ["draft", "d"])
+  , (("in", "trash"), ["trashed", "t"])
+  , (("to", "me"), ["personal"])
+  ]
+
+flagged: String -> Word -> Meaning
+flagged name word = case list/find (\(_, names) -> list/elem (strings/lowered word.text) names) flags of
+  Some ((field, value), _) -> Wrong (string/concat name ": isn't a search word") (Some [plain field value])
+  None -> Wrong (string/concat name ": isn't a search word. Write is:unread, is:read, is:flagged, is:answered or has:attachment") None

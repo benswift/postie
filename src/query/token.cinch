@@ -9,7 +9,7 @@ import cursor
 import mail/byte as byte
 import strings
 
-export Token (..), Sign (..), Operator (..), Word (..), tokens, joined, shown, called
+export Token (..), Sign (..), Operator (..), Word (..), tokens, folders, joined, shown, called
 
 -- | A mark or a word, which can be the one that was written or what it asks for.
 data Token word
@@ -28,8 +28,8 @@ data Operator
   deriving (Eq)
 
 data Word =
-  { field: String
-  -- ^ in lower case, or empty
+  { field: Option String
+  -- ^ in lower case
   , text: String
   , quoted: Bool
   }
@@ -41,29 +41,29 @@ tokens query = scanned (string/to-bytes (list/foldl (\text mark -> strings/repla
 
 -- | `open` has the fields of the brackets that aren't closed yet, innermost first.
 #[decreases(bytes/len source - at)]
-scanned: Bytes -> Nat -> (open: List String) -> List (Token Word) -> Result String (List (Token Word))
+scanned: Bytes -> Nat -> (open: List (Option String)) -> List (Token Word) -> Result String (List (Token Word))
 scanned source at open found =
   if at < bytes/len source then
       let
         byte = cursor/byte-at source at
         next = at + 1
         following = cursor/byte-at source next
-        around = option/from "" (list/head open)
+        around = option/from None (list/head open)
       in if byte <= 32 then scanned source next open found
         else if byte == 40 then scanned source next (around : open) (Mark Open : found)
         else if byte == 41 then scanned source next (list/drop 1 open) (Mark Close : found)
         else if byte == 45 && (following <= 32 || following == 41) then scanned source next open found
         else if byte == 45 then scanned source next open (Mark Minus : found)
-        else if byte == 34 then phrase source "" next open found
+        else if byte == 34 then phrase source None next open found
         else
           let
             end = word-end source at next
             past = end + 1
             text = cursor/text source at end
           in case named text of
-            Some (field, "") | cursor/byte-at source end == 40 -> scanned source past (field : open) (Mark Open : found)
-            Some (field, "") | cursor/byte-at source end == 34 -> phrase source field past open found
-            Some (field, value) -> scanned source end open (Plain (Word { field, text = value, quoted = False }) : found)
+            Some (field, "") | cursor/byte-at source end == 40 -> scanned source past (Some field : open) (Mark Open : found)
+            Some (field, "") | cursor/byte-at source end == 34 -> phrase source (Some field) past open found
+            Some (field, value) -> scanned source end open (Plain (Word { field = Some field, text = value, quoted = False }) : found)
             None -> scanned source end open (bare around text : found)
     else Ok (list/reverse found)
 
@@ -83,7 +83,7 @@ word-end source start at =
 folders: List String
 folders = ["in", "maildir", "m", "folder", "mailbox", "label", "l"]
 
-bare: String -> String -> Token Word
+bare: Option String -> String -> Token Word
 bare field text = case text of
   "OR" -> Mark (Between Or)
   "|" -> Mark (Between Or)
@@ -95,7 +95,7 @@ bare field text = case text of
 
 -- | A phrase, from after its first quote. A `*` after it belongs to its last word.
 #[decreases(bytes/len source - at)]
-phrase: Bytes -> String -> Nat -> (open: List String) -> List (Token Word) -> Result String (List (Token Word))
+phrase: Bytes -> Option String -> Nat -> (open: List (Option String)) -> List (Token Word) -> Result String (List (Token Word))
 phrase source field at open found =
   if at < bytes/len source then
       let
@@ -103,7 +103,7 @@ phrase source field at open found =
         text = cursor/text source at end
         next = end + 1
         past = end + 2
-        (name, value) = if field == "" then fielded (option/from "" (list/head open)) text else (field, text)
+        (name, value) = if option/is-none field then fielded (option/from None (list/head open)) text else (field, text)
       in if end >= bytes/len source then Err (string/concat-all ["there's no closing quote after \"", text])
         else if cursor/byte-at source next == 42 then scanned source past open (Plain (Word { field = name, text = string/concat value "*", quoted = True }) : found)
         else scanned source next open (Plain (Word { field = name, text = value, quoted = True }) : found)
@@ -111,9 +111,9 @@ phrase source field at open found =
 
 -- | A phrase with the field that mu lets people write inside the quotes, or else with the one
 -- that's given. Other words with a colon there are text.
-fielded: String -> String -> (String, String)
+fielded: Option String -> String -> (Option String, String)
 fielded field text = case named text of
-  Some (name, value) | list/elem name ["maildir", "msgid", "flag"] && value /= "" && not (string/has-prefix " " value) -> (name, value)
+  Some (name, value) | list/elem name ["maildir", "msgid", "flag"] && value /= "" && not (string/has-prefix " " value) -> (Some name, value)
   _ -> (field, text)
 
 -- | What a word can hold: all but spaces, quotes and brackets.
@@ -175,7 +175,7 @@ written token = case token of
     Minus -> "-"
     Between operator -> called operator
   Plain word -> string/concat-all
-    [ if word.field == "" then "" else string/concat word.field ":"
+    [ option/maybe "" (\field -> string/concat field ":") word.field
     , if word.quoted then string/concat-all ["\"", word.text, "\""] else word.text ]
 
 called: Operator -> String
