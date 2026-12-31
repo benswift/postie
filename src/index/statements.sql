@@ -130,6 +130,7 @@ INSERT OR REPLACE INTO name (hash, conversation) VALUES (:hash, :conversation);
 
 -- In the order in which their quotes are compared
 -- name: members
+-- row: member
 SELECT m.id, m.date, m.hash, d.digest, m.flags, d.pieces, d.loose FROM message m JOIN detail d ON d.message = m.id WHERE m.conversation = :conversation ORDER BY m.date, m.hash, d.digest;
 
 -- name: names-in
@@ -235,6 +236,7 @@ SELECT conversation FROM message WHERE id = :id;
 SELECT id, flags FROM message WHERE conversation = :conversation ORDER BY date, id;
 
 -- name: folders
+-- row: mailbox
 SELECT id, path, kind FROM folder ORDER BY path;
 
 -- Searches

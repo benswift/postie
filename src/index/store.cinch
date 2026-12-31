@@ -37,7 +37,7 @@ import strings
 
 export Source (..), About (..), Problem (..), create, open-index, about, complete
 export Place (..), folder-number, put, pass-over, move, forget, mixed-with, roles
-export Member (..), members, others-say, reword
+export members, others-say, reword
 
 -- | What an index is made from: a maildir, and the owner's addresses in lower case.
 data Source = { maildir: String, mine: List String }
@@ -235,7 +235,7 @@ add database mine date new = do
   id <-? sqlite/query-one database sql/next-message ()
   before <-? members database conversation
   let
-    here = Member { id, date, hash = new.hash, digest = new.digest, flags = flag/none, pieces = among/packed (content/pieces new.content), loose = bytes/new 0 }
+    here = sql/MemberRow { id, date, hash = new.hash, digest = new.digest, flags = flag/none, pieces = among/packed (content/pieces new.content), loose = bytes/new 0 }
     found = content/rest (others-say here before) new.content
     said = content/pieces new.content <> found.loose
     is-elsewhere = among/among said (map (\one -> one.loose) before)
@@ -290,23 +290,19 @@ person-number database mine one = do
 
 -- Conversations
 
--- | What the messages of a conversation have to know of each other.
-data Member = { id: MessageNumber, date: I64, hash: I64, digest: I64, flags: Flags, pieces: Bytes, loose: Bytes }
-
--- | The messages of a conversation in the order in which their quotes are compared.
-members: Ref Index -> ConversationNumber -> [IO] Result Error (List Member)
-members database conversation = do
-  found <-? sqlite/query database sql/members conversation
-  Ok (map (\one -> Member { id = one.id, date = one.date, hash = one.hash, digest = one.digest, flags = one.flags, pieces = one.pieces, loose = one.loose }) found)
+-- | What the messages of a conversation have to know of each other, in the order in which their
+-- quotes are compared.
+members: Ref Index -> ConversationNumber -> [IO] Result Error (List sql/MemberRow)
+members database conversation = sqlite/query database sql/members conversation
 
 -- | What the other messages of a conversation say, for one that may quote them: what each
 -- sender wrote, and what the earlier ones quote.
-others-say: Member -> List Member -> List Bytes
+others-say: sql/MemberRow -> List sql/MemberRow -> List Bytes
 others-say one all =
   let others = list/filter (\each -> each.id /= one.id) all
   in list/filter (\each -> bytes/len each > 0) (map (\each -> each.pieces) others <> map (\each -> each.loose) (list/filter (is-before one) others))
 
-is-before: Member -> Member -> Bool
+is-before: sql/MemberRow -> sql/MemberRow -> Bool
 is-before one other =
   other.date < one.date || (other.date == one.date && (other.hash < one.hash || (other.hash == one.hash && other.digest < one.digest)))
 

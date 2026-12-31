@@ -142,7 +142,7 @@
     {"statement_name":"set-flags","reads_only":false,"rows":"none","params_type":"SetFlagsParams","row_type":"","makes_row":false,"sql":"UPDATE message SET flags = (flags & ~:among) | :added WHERE id = :id"},
     {"statement_name":"conversation-named","reads_only":true,"rows":"at most one","params_type":"","row_type":"","makes_row":false,"sql":"SELECT conversation FROM name WHERE hash = :hash"},
     {"statement_name":"add-name","reads_only":false,"rows":"none","params_type":"AddNameParams","row_type":"","makes_row":false,"sql":"INSERT OR REPLACE INTO name (hash, conversation) VALUES (:hash, :conversation)"},
-    {"statement_name":"members","reads_only":true,"rows":"many","params_type":"","row_type":"MembersRow","makes_row":true,"sql":"SELECT m.id, m.date, m.hash, d.digest, m.flags, d.pieces, d.loose FROM message m JOIN detail d ON d.message = m.id WHERE m.conversation = :conversation ORDER BY m.date, m.hash, d.digest"},
+    {"statement_name":"members","reads_only":true,"rows":"many","params_type":"","row_type":"MemberRow","makes_row":true,"sql":"SELECT m.id, m.date, m.hash, d.digest, m.flags, d.pieces, d.loose FROM message m JOIN detail d ON d.message = m.id WHERE m.conversation = :conversation ORDER BY m.date, m.hash, d.digest"},
     {"statement_name":"names-in","reads_only":true,"rows":"many","params_type":"","row_type":"NamesInRow","makes_row":true,"sql":"SELECT m.id, d.names FROM message m JOIN detail d ON d.message = m.id WHERE m.conversation = :conversation ORDER BY m.id"},
     {"statement_name":"join-conversations","reads_only":false,"rows":"none","params_type":"JoinConversationsParams","row_type":"","makes_row":false,"sql":"UPDATE message SET conversation = :into WHERE conversation = :other"},
     {"statement_name":"set-conversation","reads_only":false,"rows":"none","params_type":"SetConversationParams","row_type":"","makes_row":false,"sql":"UPDATE message SET conversation = :conversation WHERE id = :id"},
@@ -173,7 +173,7 @@
     {"statement_name":"messages-with","reads_only":true,"rows":"many","params_type":"","row_type":"","makes_row":false,"sql":"SELECT id FROM message WHERE hash = :hash ORDER BY date DESC"},
     {"statement_name":"conversation-of","reads_only":true,"rows":"at most one","params_type":"","row_type":"","makes_row":false,"sql":"SELECT conversation FROM message WHERE id = :id"},
     {"statement_name":"conversation-members","reads_only":true,"rows":"many","params_type":"","row_type":"ConversationMembersRow","makes_row":true,"sql":"SELECT id, flags FROM message WHERE conversation = :conversation ORDER BY date, id"},
-    {"statement_name":"folders","reads_only":true,"rows":"many","params_type":"","row_type":"FoldersRow","makes_row":true,"sql":"SELECT id, path, kind FROM folder ORDER BY path"},
+    {"statement_name":"folders","reads_only":true,"rows":"many","params_type":"","row_type":"MailboxRow","makes_row":true,"sql":"SELECT id, path, kind FROM folder ORDER BY path"},
     {"statement_name":"count-matches","reads_only":true,"rows":"one","params_type":"","row_type":"","makes_row":false,"sql":"SELECT count(*) FROM (SELECT 1 FROM word WHERE word MATCH :expression LIMIT 50000)"},
     {"statement_name":"count-messages-of","reads_only":true,"rows":"one","params_type":"","row_type":"","makes_row":false,"sql":"SELECT count(*) FROM party WHERE person = :person"}
   ],

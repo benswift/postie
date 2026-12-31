@@ -28,9 +28,9 @@ import index/entry (Entry)
 import index/number (ConversationNumber, FolderNumber)
 import index/scan as folders
 import index/sql as sql
-import index/sql (Index)
+import index/sql (Index, MemberRow)
 import index/store as store
-import index/store (Source, About, Place, Member)
+import index/store (Source, About, Place)
 import lists
 import mail/date as date
 import mail/flag as flag
@@ -295,7 +295,7 @@ settle database source (conversation, entirely) = do
 -- those after it, so if one of them gives up a quote (`gone`), a later one may have to take
 -- it on. That can only be the message that says the same itself, because for all others
 -- it's still elsewhere.
-settle-from: Ref Index -> Source -> Bool -> (gone: List I64) -> List Member -> List Member -> [IO] Result Error Unit
+settle-from: Ref Index -> Source -> Bool -> (gone: List I64) -> List MemberRow -> List MemberRow -> [IO] Result Error Unit
 settle-from database source entirely gone before after = case after of
   [] -> Ok ()
   one : rest -> do
@@ -310,7 +310,7 @@ settle-from database source entirely gone before after = case after of
     settle-from database source entirely (list/filter (\each -> not (is-left each)) loose <> gone) (current : before) rest
 
 -- | Read a message again, and index those of its quotes that no other message has.
-compared: Ref Index -> Source -> Member -> List Bytes -> [IO] Result Error Member
+compared: Ref Index -> Source -> MemberRow -> List Bytes -> [IO] Result Error MemberRow
 compared database source one others = do
   copies <-? sqlite/query database sql/copies one.id
   found <- first-entry source (map (\copy -> concat-all [folders/below source.maildir copy.path, "/", copy.name]) copies)

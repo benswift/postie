@@ -24,7 +24,7 @@ import text/scan as scan
 
 import index/ident as ident
 import index/lookup as lookup
-import index/lookup (Identity, Unknown, Known, Several, Mailbox)
+import index/lookup (Identity, Unknown, Known, Several)
 import index/number (Number, FolderNumber, MessageNumber)
 import index/sql as sql
 import index/sql (Index)
@@ -255,7 +255,7 @@ apart database search = case search of
   _ -> Ok []
 
 -- | Whether a query names a place where a search doesn't look otherwise.
-reaches-hidden: List Mailbox -> Search -> Bool
+reaches-hidden: List sql/MailboxRow -> Search -> Bool
 reaches-hidden places search = case search of
   All parts -> any-reaches places parts
   Any parts -> any-reaches places parts
@@ -266,7 +266,7 @@ reaches-hidden places search = case search of
     Message _ -> True
     _ -> False
 
-any-reaches: List Mailbox -> List Search -> Bool
+any-reaches: List sql/MailboxRow -> List Search -> Bool
 any-reaches places parts = case parts of
   [] -> False
   one : rest -> reaches-hidden places one || any-reaches places rest
@@ -308,7 +308,7 @@ matching expression = plain "IN (SELECT rowid FROM word WHERE word MATCH " <> te
 
 -- | What a part of a query comes to. If there are `few` messages to check, it looks up the
 -- people of each. Otherwise it lists all messages that those people are in.
-resolved: Ref Index -> List Mailbox -> (few: Bool) -> Search -> [IO] Result Trouble Condition
+resolved: Ref Index -> List sql/MailboxRow -> (few: Bool) -> Search -> [IO] Result Trouble Condition
 resolved database places few search = case search of
   All parts -> do
     found <-? resolved-all database places few parts
@@ -323,7 +323,7 @@ resolved database places few search = case search of
     found <-? of-term database places few term
     Ok (has found)
 
-resolved-all: Ref Index -> List Mailbox -> (few: Bool) -> List Search -> [IO] Result Trouble (List Condition)
+resolved-all: Ref Index -> List sql/MailboxRow -> (few: Bool) -> List Search -> [IO] Result Trouble (List Condition)
 resolved-all database places few parts = case parts of
   [] -> Ok []
   one : rest -> do
@@ -382,7 +382,7 @@ either-of conditions = has (case traverse (said-in True) conditions of
 joined-by: String -> List String -> String
 joined-by operator expressions = string/concat-all ["(", string/join expressions operator, ")"]
 
-of-term: Ref Index -> List Mailbox -> (few: Bool) -> Term -> [IO] Result Trouble What
+of-term: Ref Index -> List sql/MailboxRow -> (few: Bool) -> Term -> [IO] Result Trouble What
 of-term database places few term = case term of
   Words column said more ->
     let found = expression column said more
@@ -469,12 +469,12 @@ flagged one = plain (string/concat "m.flags & " (bits [one]))
 
 -- Folders
 
-placed: String -> List Mailbox -> [IO] Result Trouble What
+placed: String -> List sql/MailboxRow -> [IO] Result Trouble What
 placed problem found =
-  if list/is-empty found then Err (Mistaken problem) else Ok (Placed (map (\one -> one.number) found))
+  if list/is-empty found then Err (Mistaken problem) else Ok (Placed (map (\one -> one.id) found))
 
 -- | The folders of a kind such as `sent`, or with a name or the end of a path.
-folders-called: List Mailbox -> String -> List Mailbox
+folders-called: List sql/MailboxRow -> String -> List sql/MailboxRow
 folders-called places name =
   let
     lowered = strings/lowered name
