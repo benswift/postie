@@ -6,12 +6,14 @@ import data/bytes as bytes
 import data/bytes-builder (BytesBuilder)
 import data/bytes-builder as builder
 import data/bytes/search as search
+import data/bytes/utf8 as utf8
+import data/bytes/utf8 (Valid)
 import data/machine
 import data/nat (from-i64, to-i64, checked-to-i64)
 import data/option as option
 import data/string as string
 
-export byte-at, byte-at-i64, signed, run, run-back, back-over, find, find-before, find-bytes, beyond-ascii, holds, onwards, joined, slice, text, push
+export byte-at, byte-at-i64, signed, run, run-back, back-over, find, find-before, find-bytes, beyond-ascii, character, holds, onwards, joined, slice, text, push
 
 -- | The byte at an offset, or -1 past the end.
 #[inline]
@@ -98,6 +100,16 @@ beyond-ascii source at =
 onwards: (at <= bytes/len source) => (source: Bytes) -> (at: Nat) -> I64 -> { end: Nat | at <= end }
 onwards source at found =
   if to-i64 at <= found && found <= bytes/len-i64 source then from-i64 found else bytes/len source
+
+-- | The character at an offset, if it's written as UTF-8 says, and the offset after it.
+character: (source: Bytes) -> (at: Nat) -> Option ({ after: Nat | at < after }, Char)
+character source at =
+  let
+    step = utf8/decode-at source at
+    end = at + utf8/step-width step
+  in case utf8/step-status step of
+    Valid | at < end -> Some (end, utf8/step-char step)
+    _ -> None
 
 -- | Whether some bytes stand at an offset.
 holds: (wanted: Bytes) -> (source: Bytes) -> (at: Nat) -> Bool

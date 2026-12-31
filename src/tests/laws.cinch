@@ -19,6 +19,7 @@ import text/scan as scan
 import text/show (Show, show)
 import text/time/rfc2822 as rfc2822
 
+import cursor as cursor
 import lists (below, unique)
 import mail/address (Address)
 import mail/address as address
@@ -42,6 +43,7 @@ cases =
           string/to-bytes (string/pack (list/concat-map (\letter -> [letter, '*']) (string/unpack (base64/encode raw))))))
       , always "quoted-printable" contents (reads-back QuotedPrintable (encode-bytes Binary))
       , always "UTF-8, with a NUL after it" texts (\text -> charset/decode "utf-8" (string/to-bytes (string/concat text "\u{0}")) == text)
+      , always "UTF-8 after a byte that isn't" texts (\text -> charset/guess (cursor/joined [bytes/from-u8s [0xE9], string/to-bytes text]) == string/concat "é" text)
       , always "encoded words in Base64" texts (in-words mime/b-encoding)
       , always "encoded words in Q" texts (in-words mime/q-encoding)
       , always "a parameter" texts (\text ->

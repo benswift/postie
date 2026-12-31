@@ -8,6 +8,7 @@ import data/bytes as bytes
 import data/bytes-builder (BytesBuilder)
 import data/bytes-builder as builder
 import data/bytes/utf8 as utf8
+import data/char as char
 import data/list as list
 import data/machine
 import data/mutable (run-mut)
@@ -138,7 +139,7 @@ mended source at out =
         next = stop + 1
         after = stop + 2
         kept = cursor/push source at stop out
-      in if is-control source stop then mended source after (push-latin kept (cursor/byte-at source next))
+      in if is-control source stop then mended source after (builder/push-utf8-char kept (letter (cursor/byte-at source next)))
         else if cursor/byte-at source stop == 0 then mended source next kept
         else mended source next (cursor/push source stop next kept)
     else out
@@ -161,63 +162,44 @@ latin-from: Bytes -> Nat -> BytesBuilder %1 -> BytesBuilder
 latin-from source at out =
   if at < bytes/len source then
       let
-        byte = cursor/byte-at source at
-        next = at + 1
-      in if byte < 128 then
-          let stop = cursor/beyond-ascii source next
-          in latin-from source stop (cursor/push source at stop out)
-        else latin-from source next (push-latin out byte)
+        stop = cursor/beyond-ascii source at
+        next = stop + 1
+        kept = cursor/push source at stop out
+      in if stop >= bytes/len source then kept
+        else latin-from source next (builder/push-utf8-char kept (letter (cursor/byte-at source stop)))
     else out
 
-push-latin: BytesBuilder %1 -> I64 -> BytesBuilder
-push-latin out byte =
-  let point = if byte < 160 then windows-point byte else byte
-  in if point < 2048 then
-      let lead = builder/push-u8 out (low-byte (wrapping-add-i64 192 (wrapping-shr-i64 point 6)))
-      in builder/push-u8 lead (continuation point)
-    else
-      let
-        lead = builder/push-u8 out (low-byte (wrapping-add-i64 224 (wrapping-shr-i64 point 12)))
-        middle = builder/push-u8 lead (continuation (wrapping-shr-i64 point 6))
-      in builder/push-u8 middle (continuation point)
-
-low-byte: I64 -> U8
-low-byte value = wrapping-i64-to-u8 value
-
-continuation: I64 -> U8
-continuation value = low-byte (wrapping-add-i64 128 (bit-and-i64 value 63))
-
--- | What windows-1252 puts from 0x80 to 0x9F.
-windows-point: I64 -> I64
-windows-point byte = case byte of
-  0x80 -> 0x20AC
-  0x82 -> 0x201A
-  0x83 -> 0x0192
-  0x84 -> 0x201E
-  0x85 -> 0x2026
-  0x86 -> 0x2020
-  0x87 -> 0x2021
-  0x88 -> 0x02C6
-  0x89 -> 0x2030
-  0x8A -> 0x0160
-  0x8B -> 0x2039
-  0x8C -> 0x0152
-  0x8E -> 0x017D
-  0x91 -> 0x2018
-  0x92 -> 0x2019
-  0x93 -> 0x201C
-  0x94 -> 0x201D
-  0x95 -> 0x2022
-  0x96 -> 0x2013
-  0x97 -> 0x2014
-  0x98 -> 0x02DC
-  0x99 -> 0x2122
-  0x9A -> 0x0161
-  0x9B -> 0x203A
-  0x9C -> 0x0153
-  0x9E -> 0x017E
-  0x9F -> 0x0178
-  _ -> 0xFFFD
+-- | What a byte that isn't ASCII stands for in windows-1252.
+letter: I64 -> Char
+letter byte = case byte of
+  0x80 -> '€'
+  0x82 -> '‚'
+  0x83 -> 'ƒ'
+  0x84 -> '„'
+  0x85 -> '…'
+  0x86 -> '†'
+  0x87 -> '‡'
+  0x88 -> 'ˆ'
+  0x89 -> '‰'
+  0x8A -> 'Š'
+  0x8B -> '‹'
+  0x8C -> 'Œ'
+  0x8E -> 'Ž'
+  0x91 -> '‘'
+  0x92 -> '’'
+  0x93 -> '“'
+  0x94 -> '”'
+  0x95 -> '•'
+  0x96 -> '–'
+  0x97 -> '—'
+  0x98 -> '˜'
+  0x99 -> '™'
+  0x9A -> 'š'
+  0x9B -> '›'
+  0x9C -> 'œ'
+  0x9E -> 'ž'
+  0x9F -> 'Ÿ'
+  _ -> if byte < 0xA0 then '\u{FFFD}' else option/from '\u{FFFD}' (char/from-u32 (wrapping-i64-to-u32 byte))
 
 -- | UTF-8 from bytes that are UTF-8 only in places.
 mixed: Bytes -> Bytes
@@ -227,41 +209,14 @@ mixed-from: Bytes -> Nat -> BytesBuilder %1 -> BytesBuilder
 mixed-from source at out =
   if at < bytes/len source then
       let
-        byte = cursor/byte-at source at
-        next = at + 1
-      in if byte < 128 then
-          let stop = cursor/beyond-ascii source next
-          in mixed-from source stop (cursor/push source at stop out)
-        else
-          let
-            width = scalar-width source at byte
-            stop = at + width
-          in if width > 0 then mixed-from source stop (cursor/push source at stop out)
-            else mixed-from source next (push-latin out byte)
+        stop = cursor/beyond-ascii source at
+        next = stop + 1
+        kept = cursor/push source at stop out
+      in if stop >= bytes/len source then kept
+        else case cursor/character source stop of
+          Some (after, _) -> mixed-from source after (cursor/push source stop after kept)
+          None -> mixed-from source next (builder/push-utf8-char kept (letter (cursor/byte-at source stop)))
     else out
-
--- | The length of the well formed UTF-8 scalar that starts with a byte, or zero.
-scalar-width: Bytes -> Nat -> I64 -> Nat
-scalar-width source at lead =
-  let
-    second = cursor/byte-at source (at + 1)
-    third = cursor/byte-at source (at + 2)
-    fourth = cursor/byte-at source (at + 3)
-  in if lead >= 0xC2 && lead <= 0xDF then (if follows second then 2 else 0)
-    else if lead >= 0xE0 && lead <= 0xEF then
-      let
-        least = if lead == 0xE0 then 0xA0 else 0x80
-        greatest = if lead == 0xED then 0x9F else 0xBF
-      in if second >= least && second <= greatest && follows third then 3 else 0
-    else if lead >= 0xF0 && lead <= 0xF4 then
-      let
-        least = if lead == 0xF0 then 0x90 else 0x80
-        greatest = if lead == 0xF4 then 0x8F else 0xBF
-      in if second >= least && second <= greatest && follows third && follows fourth then 4 else 0
-    else 0
-
-follows: I64 -> Bool
-follows byte = byte >= 0x80 && byte <= 0xBF
 
 -- | A converter from one character set to UTF-8. What it makes of some bytes can depend on
 -- the ones before them, so each step takes it and gives it back.
