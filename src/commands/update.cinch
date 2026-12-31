@@ -104,14 +104,10 @@ made path wanted = do
 replaced: Own -> Source -> [IO] Result Failure Unit
 replaced path wanted = do
   let next = files/beside path ".new"
-  _ <- each (\ending -> do
-    removed <- files/remove (files/beside next ending)
-    ignore removed) ["", "-wal", "-shm"]
+  _ <- each (\ending -> files/remove (files/beside next ending)) ["", "-wal", "-shm"]
   _ <-? made next wanted
   _ <-? session/about "the index" (files/rename next path)
-  _ <- each (\ending -> do
-    removed <- files/remove (files/beside path ending)
-    ignore removed) ["-wal", "-shm"]
+  _ <- each (\ending -> files/remove (files/beside path ending)) ["-wal", "-shm"]
   Ok ()
 
 filled: Ref Index -> [IO] Result Failure Unit
