@@ -77,11 +77,11 @@ has name given = any (\(other, _) -> other == name) given.options
 value: String -> Given -> Option String
 value name given = list/lookup name given.options
 
--- | How many results to print: `-n`, or 20. `--all` is a limit of -1, which is none.
-most: Given -> Result String I64
+-- | How many results to print: `-n`, or 20, or all with `--all`.
+most: Given -> Result String (Option I64)
 most given = do
   limit <-? number "n" given
-  Ok (if has "all" given then -1 else option/from 20 limit)
+  Ok (if has "all" given then None else Some (option/from 20 limit))
 
 -- | An option's value as a number above zero.
 number: String -> Given -> Result String (Option I64)

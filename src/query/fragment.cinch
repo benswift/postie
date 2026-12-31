@@ -1,12 +1,13 @@
 -- SQL that's put together while the program runs, with the values for its question marks.
 import algebra/semigroup
 import data/list as list
+import data/option as option
 import sqlite as sqlite
 import sqlite (Error, Row, Value, Integer, Text)
 
 import index/sql (Index)
 
-export Fragment, plain, number, text, all-of, any-of, query, is-true
+export Fragment, plain, number, text, all-of, any-of, up-to, query, is-true
 
 -- | A piece of SQL, and a value for each question mark in it, in their order.
 data Fragment = { sql: String, values: List Value }
@@ -42,6 +43,10 @@ joined operator none conditions = case map bracketed conditions of
 
 bracketed: Fragment -> Fragment
 bracketed one = plain "(" <> one <> plain ")"
+
+-- | A limit on the number of rows, if there's one.
+up-to: Option I64 -> Fragment
+up-to limit = option/maybe (plain "") (\most -> plain " LIMIT " <> number most) limit
 
 query: forall a. Ref Index -> Fragment -> (forall (s: Region). Ref s Row -> [IO] Result Error a) -> [IO] Result Error (List a)
 query database whole decode = sqlite/query database (sqlite/dynamic whole.sql decode) whole.values
