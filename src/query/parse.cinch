@@ -11,7 +11,7 @@ import query/field as field
 import query/field (Means, Nothing, Wrong)
 import query/moment (Context)
 import query/token as token
-import query/token (Token, Word, Open, Close, Or, And, Minus, Field, Plain)
+import query/token (Token, Word, Mark, Operator, Open, Close, Minus, Between, Or, Plain)
 import query/tree
 
 export Question (..), Mistake (..), parse
@@ -32,29 +32,12 @@ data Mistake =
 parse: Context -> String -> Result Mistake Question
 parse context text = do
   tokens <-? map-err (\problem -> Mistake { problem, instead = None }) (token/tokens text)
-  steps <-? interpreted context (spread tokens [])
-  built steps [new-group]
-
--- | Give the words in `from:(alice OR bob)` their field.
-spread: List Token -> (open: List String) -> List Token
-spread tokens open = case tokens of
-  [] -> []
-  Field name : rest -> case rest of
-    Open : inside -> Open : spread inside (name : open)
-    _ -> spread rest open
-  Open : rest -> Open : spread rest (option/from "" (list/head open) : open)
-  Close : rest -> Close : spread rest (list/drop 1 open)
-  Plain word : rest -> Plain (if word.field == "" then { ..word, field = option/from "" (list/head open) } else word) : spread rest open
-  one : rest -> one : spread rest open
-
--- | A token, or what a word asks for.
-data Step
-  | Part Search
-  | Mark Token
+  steps <-? interpreted context tokens
+  built steps new-group []
 
 -- | Find out what each word asks for. If some can't be right, the first says why, and the
 -- others are put right with it if they can be.
-interpreted: Context -> List Token -> Result Mistake (List Step)
+interpreted: Context -> List (Token Word) -> Result Mistake (List (Token Search))
 interpreted context tokens =
   let
     found = map (\one -> case one of
@@ -71,11 +54,10 @@ interpreted context tokens =
       { problem
       , instead = if any option/is-none replacements then None else Some (token/shown (list/concat (option/cat-options replacements)))
       })
-    [] -> Ok (list/filter-map (\(one, meaning) -> case meaning of
-      Means search -> Some (Part search)
-      _ -> case one of
-        Plain _ -> None
-        _ -> Some (Mark one)) found)
+    [] -> Ok (list/filter-map (\found -> case found of
+      (_, Means search) -> Some (Plain search)
+      (Mark sign, _) -> Some (Mark sign)
+      _ -> None) found)
 
 -- | A group that isn't closed yet.
 data Group =
@@ -83,8 +65,8 @@ data Group =
   -- ^ those that all have to be there, latest first
   , choices: List Search
   -- ^ the choices that `OR` puts between the last ones, latest first
-  , waits: Option String
-  -- ^ an operator that needs something after it
+  , waits: Option Operator
+  -- ^ one that needs something after it
   , negated: Bool
   , chooses: Bool
   -- ^ whether there's an `OR` in it
@@ -95,35 +77,29 @@ data Group =
 new-group: Group
 new-group = Group { parts = [], choices = [], waits = None, negated = False, chooses = False, mixed = False }
 
--- | Go through the steps with the open groups at hand, innermost first.
-built: List Step -> List Group -> Result Mistake Question
-built steps groups = case groups of
-  [] -> Err (Mistake { problem = "there's a closing bracket without an opening one", instead = None })
-  group : outer -> case steps of
-    [] -> do
+-- | Go through the steps with the innermost open group and those around it.
+built: List (Token Search) -> Group -> (outer: List Group) -> Result Mistake Question
+built steps group outer = case steps of
+  [] -> do
+    search <-? closed group
+    if list/is-empty outer then Ok (Question { search, mixes = has-mixed group })
+      else Err (Mistake { problem = "a bracket isn't closed", instead = None })
+  Plain search : rest -> built rest (extended search group) outer
+  Mark sign : rest -> case sign of
+    Open -> built rest new-group (group : outer)
+    Close -> do
       search <-? closed group
-      if list/is-empty outer then Ok (Question { search, mixes = has-mixed group })
-        else Err (Mistake { problem = "a bracket isn't closed", instead = None })
-    Part search : rest -> built rest (extended search group : outer)
-    Mark mark : rest -> case mark of
-      Open -> built rest (new-group : group : outer)
-      Close -> do
-        search <-? closed group
-        case outer of
-          [] -> Err (Mistake { problem = "there's a closing bracket without an opening one", instead = None })
-          around : others -> built rest ({ ..extended search around, mixed = around.mixed || has-mixed group } : others)
-      Minus -> built rest ({ ..group, negated = not group.negated } : outer)
-      Or -> if takes-operator group then built rest ({ ..group, waits = Some "OR", chooses = True } : outer) else alone "OR"
-      And -> if takes-operator group then built rest ({ ..group, waits = Some "AND" } : outer) else alone "AND"
-      Field _ -> built rest groups
-      Plain _ -> built rest groups
+      case outer of
+        [] -> Err (Mistake { problem = "there's a closing bracket without an opening one", instead = None })
+        around : others -> built rest { ..extended search around, mixed = around.mixed || has-mixed group } others
+    Minus -> built rest { ..group, negated = not group.negated } outer
+    Between operator ->
+      if takes-operator group then built rest { ..group, waits = Some operator, chooses = group.chooses || operator == Or } outer
+        else Err (Mistake { problem = string/concat (token/called operator) " has to stand between two things to search for", instead = None })
 
 -- | Whether an `OR` or an `AND` can follow what's in a group.
 takes-operator: Group -> Bool
 takes-operator group = not (list/is-empty group.choices) && option/is-none group.waits && not group.negated
-
-alone: String -> Result Mistake Question
-alone operator = Err (Mistake { problem = string/concat operator " has to stand between two things to search for", instead = None })
 
 has-mixed: Group -> Bool
 has-mixed group = group.mixed || (group.chooses && list/length-nat (finished group) > 1)
@@ -132,7 +108,7 @@ has-mixed group = group.mixed || (group.chooses && list/length-nat (finished gro
 extended: Search -> Group -> Group
 extended search group =
   let one = if group.negated then Not search else search
-  in if group.waits == Some "OR" then { ..group, choices = one : group.choices, waits = None, negated = False }
+  in if group.waits == Some Or then { ..group, choices = one : group.choices, waits = None, negated = False }
     else { ..group, parts = finished group, choices = [one], waits = None, negated = False }
 
 -- | The parts of a group with its last choices among them.
@@ -144,7 +120,7 @@ finished group = case group.choices of
 
 closed: Group -> Result Mistake Search
 closed group = case group.waits of
-  Some operator -> Err (Mistake { problem = string/concat operator " has nothing after it", instead = None })
+  Some operator -> Err (Mistake { problem = string/concat (token/called operator) " has nothing after it", instead = None })
   None -> if group.negated then Err (Mistake { problem = "a - has nothing after it", instead = None }) else Ok (case finished group of
     [only] -> only
     parts -> All (list/concat-map (\one -> case one of

@@ -14,7 +14,7 @@ import index/ident as ident
 import index/words as words
 import query/moment as moment
 import query/moment (Context)
-import query/token (Token, Word, Open, Close, Or, Minus, Plain)
+import query/token (Token, Word, Mark, Open, Close, Minus, Between, Or, Plain)
 import query/tree
 import spelling as spelling
 import strings
@@ -25,7 +25,7 @@ data Meaning
   | Means Search
   | Nothing
   -- ^ punctuation alone, which isn't searched for
-  | Wrong String (Option (List Token))
+  | Wrong String (Option (List (Token Word)))
   -- ^ what's the matter, and what to write
 
 -- | The fields that a query can use.
@@ -70,15 +70,15 @@ bare: Word -> Meaning
 bare word =
   if word.quoted then spoken Anywhere word else case word.text of
     "*" -> Means (All [])
-    "or" -> operator "or" "OR" [Or]
+    "or" -> operator "or" "OR" [Mark (Between Or)]
     "and" -> operator "and" "nothing, or AND," []
-    "not" -> operator "not" "- before a word" [Minus]
+    "not" -> operator "not" "- before a word" [Mark Minus]
     text ->
       if string/has-prefix "<" text && scan/string-contains "@" text && string/has-suffix ">" text then Means (Has (Message (bare-id text)))
       else if list/is-empty (words/words text) then Nothing
       else spoken Anywhere word
 
-operator: String -> String -> List Token -> Meaning
+operator: String -> String -> List (Token Word) -> Meaning
 operator word right instead =
   Wrong (string/concat-all ["`", word, "` would be a word to search for. Write ", right, " for the operator, or \"", word, "\" in quotes for the word"]) (Some instead)
 
@@ -87,7 +87,7 @@ spoken column word =
   let
     more = string/has-suffix "*" word.text
     text = if more then option/from "" (strings/before "*" word.text) else word.text
-    write written = Some [Plain ({ ..word, text = written })]
+    write written = Some [Plain (Word { ..word, text = written })]
   in if is-pattern text then Wrong "there are no patterns between slashes. Write the words" (Some (pattern word))
     else if scan/string-contains "*" text then
       Wrong "a * can only stand at the end of a word, for any ending" (write (option/from (after-stars word.text) (map (\(start, _) -> string/concat start "*") (strings/cut "*" (after-stars word.text)))))
@@ -104,7 +104,7 @@ is-pattern: String -> Bool
 is-pattern text = string/has-prefix "/" text && string/has-suffix "/" text && string/byte-length text > 2
 
 -- | The words of a pattern, for the same field. Those on either side of a `|` are choices.
-pattern: Word -> List Token
+pattern: Word -> List (Token Word)
 pattern word =
   let
     inside = string/slice word.text 1 (nat/saturating-sub (string/length word.text) 1)
@@ -113,9 +113,12 @@ pattern word =
     choices = list/filter (\one -> not (list/is-empty one)) (map choice (scan/string-split-on "|" inside))
   in case choices of
     [only] -> only
-    _ -> [Open] <> list/intercalate [Or] (map (\one -> case one of
+    _ -> in-brackets (list/intercalate [Mark (Between Or)] (map (\one -> case one of
       [single] -> [single]
-      _ -> [Open] <> one <> [Close]) choices) <> [Close]
+      _ -> in-brackets one) choices))
+
+in-brackets: List (Token Word) -> List (Token Word)
+in-brackets inside = [Mark Open] <> inside <> [Mark Close]
 
 is-letter: Char -> Bool
 is-letter letter = not (list/elem letter (string/unpack "^$.*+?()[]{}\\|/<>\"'"))
@@ -163,8 +166,8 @@ is word =
     "invitation" -> known Invites
     "invite" -> instead "is" "invitation"
     "replied" -> instead "is" "answered"
-    "unanswered" -> Wrong "is:unanswered isn't known" (Some [Minus, plain "is" "answered"])
-    "unreplied" -> Wrong "is:unreplied isn't known" (Some [Minus, plain "is" "answered"])
+    "unanswered" -> Wrong "is:unanswered isn't known" (Some [Mark Minus, plain "is" "answered"])
+    "unreplied" -> Wrong "is:unreplied isn't known" (Some [Mark Minus, plain "is" "answered"])
     "new" -> instead "is" "unread"
     "seen" -> instead "is" "read"
     "important" -> instead "is" "flagged"
@@ -190,7 +193,7 @@ without-slashes text = if text == "/" then text else
   let front = if string/has-prefix "/" text then string/slice text 1 (string/length text) else text
   in option/from front (strings/before "/" front)
 
-plain: String -> String -> Token
+plain: String -> String -> Token Word
 plain field text = Plain (Word { field, text, quoted = scan/string-contains " " text })
 
 -- | A Message-ID without its brackets.
@@ -251,7 +254,7 @@ ends day next = do
   Some (first, last)
 
 -- | What `date:` with a range, a day, a month or a year stands for.
-dated: Context -> String -> Option (List Token)
+dated: Context -> String -> Option (List (Token Word))
 dated context text = case strings/cut ".." text of
   Some (from, to) -> do
     start <-? edge context "after" "newer_than" from
@@ -264,7 +267,7 @@ dated context text = case strings/cut ".." text of
       Some [plain "after" (moment/iso day), plain "before" (moment/iso (moment/next-day day))]
 
 -- | One end of a range. The last day of mu's belongs to it, and `before:` leaves its day out.
-edge: Context -> String -> String -> String -> Option (List Token)
+edge: Context -> String -> String -> String -> Option (List (Token Word))
 edge context field age written =
   let end first after = moment/iso (if field == "after" then first else after)
   in if written == "" || written == "now" then Some [] else case moment/day context written of
