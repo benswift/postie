@@ -3,6 +3,9 @@
 -- A meeting's time is local to a zone that the file describes, so nothing here depends on
 -- the system's own table of zones.
 import algebra/semigroup
+import data/bytes as bytes
+import data/bytes-builder (BytesBuilder)
+import data/bytes-builder as builder
 import data/list as list
 import data/nat as nat
 import data/option as option
@@ -12,6 +15,7 @@ import data/time/weekday (Weekday, Monday, Tuesday, Wednesday, Thursday, Friday,
 import function/combinators (fst, snd, on)
 import text/scan as scan
 
+import cursor
 import lists
 import strings
 
@@ -63,7 +67,7 @@ data Property = { name: String, parameters: List (String, String), value: String
 read: String -> Option Meeting
 read written =
   let
-    properties = list/filter-map property (unfolded (scan/string-split-on "\n" (strings/replace "\r" "" written)))
+    properties = list/filter-map property (scan/string-split-on "\n" (unfolded (strings/replace "\r" "" written)))
     event = between "VEVENT" properties
     zones = list/concat-map described (every-between "VTIMEZONE" properties)
   in map (\start -> Meeting
@@ -82,11 +86,9 @@ read written =
 
 -- Lines
 
--- | Join each line with those after it that start with a space or a tab.
-unfolded: List String -> List String
-unfolded lines = list/reverse (list/foldl (\before line -> case before of
-  last : rest | string/has-prefix " " line || string/has-prefix "\t" line -> string/concat last (string/slice-bytes line 1 (string/byte-length line)) : rest
-  _ -> line : before) [] lines)
+-- | A line that starts with a space or a tab goes on from the one before.
+unfolded: String -> String
+unfolded written = strings/replace "\n " "" (strings/replace "\n\t" "\n " written)
 
 property: String -> Option Property
 property line = case strings/cut-unquoted 58 line of
@@ -125,8 +127,23 @@ value name properties = map (\one -> one.value) (list/find (\one -> one.name == 
 -- | A text without its escapes, on one line.
 plain: String -> String
 plain written =
-  let undone = list/foldl (\text (escape, letter) -> strings/replace escape letter text) written [("\\n", " "), ("\\N", " "), ("\\,", ","), ("\\;", ";"), ("\\\\", "\\")]
+  let undone = option/from "" (string/from-bytes (builder/finish (unescaped (string/to-bytes written) 0 (builder/new ()))))
   in string/join (scan/string-words undone) " "
+
+-- | A new line becomes a space. A backslash before a letter that needs none stays.
+unescaped: Bytes -> Nat -> BytesBuilder %1 -> BytesBuilder
+unescaped source at out =
+  if at < bytes/len source then
+      let
+        mark = cursor/find 92 source at
+        next = mark + 1
+        past = mark + 2
+        letter = cursor/byte-at source next
+        kept = cursor/push source at mark out
+      in if letter == 110 || letter == 78 then unescaped source past (builder/push-u8 kept 32)
+        else if letter == 44 || letter == 59 || letter == 92 then unescaped source past (cursor/push source next past kept)
+        else unescaped source next (cursor/push source mark next kept)
+    else out
 
 -- People
 
@@ -207,9 +224,12 @@ counted (seconds, digits) letter =
 
 -- Zones
 
--- | When a zone's clocks change to an offset: at a time of day on a weekday of a month
--- each year, or once.
-data ZoneRule = { zone: String, offset: I64, start: Clock, month: I64, week: I64, weekday: Option Weekday }
+-- | When a zone's clocks change to an offset: for the first time, and then on what day of each
+-- year, unless it's only once.
+data ZoneRule = { zone: String, offset: I64, start: Clock, yearly: Option Yearly }
+
+-- | A weekday of a month, such as the first or the last (-1) Sunday of October.
+data Yearly = { month: I64, week: I64, weekday: Weekday }
 
 described: List Property -> List ZoneRule
 described properties =
@@ -220,25 +240,27 @@ rule: String -> List Property -> Option ZoneRule
 rule zone properties = do
   offset <-? option/maybe None seconds-ahead (value "TZOFFSETTO" properties)
   (start, _) <-? option/maybe None clock (value "DTSTART" properties)
-  let
-    fields = parts (option/from "" (value "RRULE" properties))
-    month = option/from 0 (option/maybe None strings/number (list/lookup "BYMONTH" fields))
-    (week, day) = option/maybe (0, None) weekday-in (list/lookup "BYDAY" fields)
-  Some (ZoneRule { zone, offset, start, month, week, weekday = day })
+  Some (ZoneRule { zone, offset, start, yearly = option/maybe None yearly (value "RRULE" properties) })
+
+yearly: String -> Option Yearly
+yearly written = do
+  let fields = parts written
+  month <-? option/maybe None strings/number (list/lookup "BYMONTH" fields)
+  (week, weekday) <-? option/maybe None weekday-in (list/lookup "BYDAY" fields)
+  Some (Yearly { month, week, weekday })
 
 -- | The fields of `FREQ=YEARLY;BYDAY=1SU;BYMONTH=10`.
 parts: String -> List (String, String)
 parts written = list/filter-map (strings/cut "=") (scan/string-split-on ";" written)
 
--- | The week and the day in `1SU` or `-1SU`.
-weekday-in: String -> (I64, Option Weekday)
-weekday-in written =
-  let
-    size = string/length written
-    count = string/slice written 0 (nat/saturating-sub size 2)
-    digits = option/from count (strings/after "-" (option/from count (strings/after "+" count)))
-    number = option/from 0 (strings/number digits)
-  in (if string/has-prefix "-" count then wrapping-sub-i64 0 number else number, list/lookup (string/slice written (nat/saturating-sub size 2) size) weekdays)
+-- | The week and the day in `1SU`, `-1SU` or `SU`.
+weekday-in: String -> Option (I64, Weekday)
+weekday-in written = list/find-map (\(name, weekday) -> map (\count -> (week-in count, weekday)) (strings/before name written)) weekdays
+
+week-in: String -> I64
+week-in count = case strings/after "-" count of
+  Some digits -> wrapping-sub-i64 0 (option/from 1 (strings/number digits))
+  None -> option/from 1 (strings/number (option/from count (strings/after "+" count)))
 
 weekdays: List (String, Weekday)
 weekdays = [("MO", Monday), ("TU", Tuesday), ("WE", Wednesday), ("TH", Thursday), ("FR", Friday), ("SA", Saturday), ("SU", Sunday)]
@@ -265,9 +287,9 @@ offset-in rules at =
 -- | When a rule takes effect in a year.
 change: ZoneRule -> I64 -> I64
 change one year = option/from (total one.start) (do
-  first <-? date/date year one.month 1
-  day <-? one.weekday
-  found <-? date/nth-weekday-of-month (if one.week == 0 then 1 else one.week) day first
+  each <-? one.yearly
+  first <-? date/date year each.month 1
+  found <-? date/nth-weekday-of-month each.week each.weekday first
   Some (total ({ ..one.start, day = date/to-epoch-days found })))
 
 -- | What a repetition rule says, in words.
@@ -276,16 +298,15 @@ repetition written =
   let
     fields = parts (scan/string-upcase-ascii written)
     interval = option/from "1" (list/lookup "INTERVAL" fields)
-    (alone, several) = case list/lookup "FREQ" fields of
-      Some "DAILY" -> ("daily", "days")
-      Some "WEEKLY" -> ("weekly", "weeks")
-      Some "MONTHLY" -> ("monthly", "months")
-      Some "YEARLY" -> ("yearly", "years")
-      _ -> ("", "")
-    often = if interval == "1" then alone else string/concat-all ["every ", interval, " ", several]
     until = option/maybe None (\text -> map (\(at, _) -> string/concat " until " (day-text at.day)) (clock text)) (list/lookup "UNTIL" fields)
     count = map (\times -> string/concat-all [", ", times, " times"]) (list/lookup "COUNT" fields)
-  in if alone == "" then None else Some (string/concat often (option/from "" (option/or-else until count)))
+    end = option/from "" (option/or-else until count)
+  in map (\(alone, several) -> string/concat (if interval == "1" then alone else string/concat-all ["every ", interval, " ", several]) end)
+      (option/maybe None (\kind -> list/lookup kind frequencies) (list/lookup "FREQ" fields))
+
+-- | How often something happens, every time and every few times.
+frequencies: List (String, (String, String))
+frequencies = [("DAILY", ("daily", "days")), ("WEEKLY", ("weekly", "weeks")), ("MONTHLY", ("monthly", "months")), ("YEARLY", ("yearly", "years"))]
 
 day-text: I64 -> String
 day-text days = case date/from-epoch-days days of

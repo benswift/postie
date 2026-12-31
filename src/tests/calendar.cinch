@@ -25,12 +25,14 @@ cases = do
     , "ORGANIZER;CN=\"Baker, Sam: chair\":mailto:sam@example.net"
     , "ATTENDEE;PARTSTAT=ACCEPTED;CN=Zoe:mailto:zoe@example.org", "ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION:MAILTO:alex@example.org"
     , "ATTENDEE;CUTYPE=ROOM;CN=Room 1:mailto:room@example.org" ])
+  escaped <- calendar/read (meeting ["DTSTART:20261001T010000Z", "SUMMARY:Bring C:\\\\new\\; not C:\\old\\nplease\\\\"])
   other <- calendar/read "METHOD:REPLY\nBEGIN:VEVENT\nDTSTART:20261001\nATTENDEE;PARTSTAT=DECLINED:mailto:zoe@example.org\nEND:VEVENT"
   none <- calendar/read "BEGIN:VTODO\nSUMMARY:x\nEND:VTODO"
   [ checks "when a meeting is" times
   , checks "repetitions" repeats
   , checks "the rest of an invitation"
       [ assert-eq "what it's about" (Some (("Tea, and scones", "Room 1 Upstairs"), Request)) (map (\one -> ((one.title, one.place), one.method)) whole)
+      , assert-eq "every escape" (Some "Bring C:\\new; not C:\\old please\\") (map (\one -> one.title) escaped)
       , assert-eq "who asks" (Some (Some (Guest { name = "Baker, Sam: chair", address = "sam@example.net", answer = Unanswered }))) (map (\one -> one.organiser) whole)
       , assert-eq "who is asked" (Some [Guest { name = "Zoe", address = "zoe@example.org", answer = Accepted }, Guest { name = "", address = "alex@example.org", answer = Unanswered }])
           (map (\one -> one.guests) whole)
