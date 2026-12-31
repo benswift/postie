@@ -39,6 +39,8 @@ run given =
 -- | Bring the index up to date, or make a new one if there's none that will do.
 locked: Own -> Given -> [IO] Result Failure Unit
 locked path given = do
+  -- What's left of one that wasn't finished, because something stopped the program
+  _ <- without (next-to path) ["", "-journal", "-wal", "-shm"]
   before <- store/source-in (files/path-of path)
   wanted <-? source given before
   opened <- store/open-index path
@@ -86,12 +88,20 @@ made path wanted = do
 -- Until then, searches use the old one.
 replaced: Own -> Source -> [IO] Result Failure Unit
 replaced path wanted = do
-  let next = files/beside path ".new"
-  _ <- each (\ending -> files/remove (files/beside next ending)) ["", "-wal", "-shm"]
-  _ <-? made next wanted
-  _ <-? session/about "the index" (files/rename next path)
-  _ <- each (\ending -> files/remove (files/beside path ending)) ["-wal", "-shm"]
+  _ <-? made (next-to path) wanted
+  _ <-? session/about "the index" (files/rename (next-to path) path)
+  _ <- without path ["-wal", "-shm"]
   Ok ()
+
+-- | Where an index is while it's made, if there's another already.
+next-to: Own -> Own
+next-to path = files/beside path ".new"
+
+-- | Remove the files of an index with these endings, where they exist.
+without: Own -> List String -> [IO] Unit
+without path endings = do
+  _ <- each (\ending -> files/remove (files/beside path ending)) endings
+  ()
 
 filled: Ref Index -> [IO] Result Failure Unit
 filled database = do

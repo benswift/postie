@@ -261,6 +261,20 @@ def test_an_update_that_was_cut_short_goes_on(world: World) -> None:
     assert index.contents(world.index) == index.contents(other.index)
 
 
+def test_an_update_removes_what_a_stopped_one_left(world: World) -> None:
+    world.put(letter(ALICE, HOME, "Tea", "Tea?", name="tea"))
+    world.make()
+    left = [
+        world.index.with_name("index.db.new" + ending)
+        for ending in ("", "-journal", "-wal", "-shm")
+    ]
+    for one in left:
+        one.write_bytes(b"half an index")
+    assert "Nothing new" in world.make().text
+    assert not [one for one in left if one.exists()]
+    assert world.names("tea") == ["tea"]
+
+
 def test_the_maildir_is_never_written_to(everything: World) -> None:
     def state() -> dict[str, tuple[int, int]]:
         found = {}
