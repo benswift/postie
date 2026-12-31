@@ -3,7 +3,6 @@
 --
 -- Where mail breaks the rules this reads what was meant. Words may split a character or
 -- a base64 group between them, and a word needs no space around it.
-import algebra/semigroup
 import data/bytes as bytes
 import data/bytes-builder (BytesBuilder)
 import data/bytes-builder as builder

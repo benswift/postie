@@ -1,5 +1,4 @@
 -- Helpers for text that the library lacks.
-import algebra/semigroup
 import data/bytes as bytes
 import data/list as list
 import data/option as option

@@ -3,7 +3,6 @@
 import data/bytes as bytes
 import data/bytes-builder as builder
 import data/bytes-builder (BytesBuilder)
-import data/machine
 import data/nat as nat
 import data/option as option
 import data/string as string

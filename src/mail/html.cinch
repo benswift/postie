@@ -4,7 +4,6 @@
 -- This walks the page once, one token at a time, and keeps no tree, so unclosed tags and
 -- deep nesting cost little. The library's tokeniser isn't used because it takes time
 -- quadratic in the number of a tag's attributes. Its table of character references is.
-import algebra/semigroup
 import data/bytes as bytes
 import data/bytes-builder as builder
 import data/bytes-builder (BytesBuilder)

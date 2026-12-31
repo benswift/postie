@@ -5,7 +5,7 @@ import data/option as option
 import data/string as string
 import foreign/managed (with-alive)
 
-export c-string, copy-from, text-from
+export c-string, text-from
 
 foreign import ccall "memmove" memmove: I64 -> I64 -> I64 -> [IO] I64
 foreign import ccall "strlen" strlen: I64 -> [IO] I64

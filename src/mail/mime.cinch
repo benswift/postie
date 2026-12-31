@@ -4,11 +4,8 @@
 -- attachment costs one scan for the line that ends it. Nothing fails. A multipart
 -- that lacks its closing line ends where its parent does, and one with no usable
 -- boundary is read as plain text.
-import algebra/semigroup
 import data/bytes as bytes
-import data/bytes-builder (BytesBuilder)
 import data/list as list
-import data/machine
 import data/nat as nat
 import data/option as option
 import data/string as string

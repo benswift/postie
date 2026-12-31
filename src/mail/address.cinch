@@ -2,7 +2,6 @@
 --
 -- A value is cut into tokens, and the tokens into addresses by their punctuation. What
 -- can't be an address is passed over. Groups are flattened.
-import algebra/semigroup
 import data/bytes as bytes
 import data/bytes-builder (BytesBuilder)
 import data/bytes-builder as builder

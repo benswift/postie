@@ -13,7 +13,7 @@ import text/scan as scan
 import cursor
 import mail/byte as byte
 import strings
-import mail/line (Line, Mark, Unmarked, Introduction, Headers, Signed)
+import mail/line (Line, Introduction, Headers, Signed)
 import mail/line as line
 
 export Passage (..), Nature (..), nature, passages
