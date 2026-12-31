@@ -44,10 +44,9 @@ locked path given = do
   wanted <-? source given before
   opened <- store/open-index path
   case opened of
-    Ok database | before == Some wanted && not (options/has "rebuild" given) -> do
-      outcome <- filled database
-      sqlite/close database
-      outcome
+    Ok connection | before == Some wanted && not (options/has "rebuild" given) -> do
+      using database <- connection with sqlite/close
+      filled database
     Ok database -> do
       sqlite/close database
       replaced path wanted
@@ -66,9 +65,9 @@ source-in path = do
       opened <- sqlite/open-read-only path
       case opened of
         Err _ -> None
-        Ok database -> do
+        Ok connection -> do
+          using database <- connection with sqlite/close
           found <- store/about database
-          sqlite/close database
           result/to-option (map (\one -> one.source) found)
     _ -> None
 
@@ -95,10 +94,9 @@ made: Own -> Source -> [IO] Result Failure Unit
 made path wanted = do
   -- SQLite makes files that anybody can read, but keeps the permissions of one that's there
   _ <-? session/about "the index" (files/create path (string/to-bytes ""))
-  database <-? session/checked (store/create path wanted)
-  outcome <- filled database
-  sqlite/close database
-  outcome
+  connection <-? session/checked (store/create path wanted)
+  using database <- connection with sqlite/close
+  filled database
 
 -- | Make an index beside the one that's there, and put it in its place when it's done.
 -- Until then, searches use the old one.

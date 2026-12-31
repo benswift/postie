@@ -94,10 +94,9 @@ with-index act = do
     Err Absent -> Err (Failure { problem = "there's no index yet. Make one, with all of your own addresses", instead = Some begin })
     Err Outdated -> Err (Failure { problem = "another version of postie made the index, so it has to be made again", instead = Some "postie update" })
     Err (Broken failed) -> Err (database-failure failed)
-    Ok database -> do
-      outcome <- opened-index path database act
-      sqlite/close database
-      outcome
+    Ok connection -> do
+      using database <- connection with sqlite/close
+      opened-index path database act
 
 opened-index: Own -> Ref Index -> (Ref Index -> Session -> [IO] Result Failure Unit) -> [IO] Result Failure Unit
 opened-index path database act = do
