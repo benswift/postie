@@ -275,6 +275,24 @@ def test_an_update_removes_what_a_stopped_one_left(world: World) -> None:
     assert world.names("tea") == ["tea"]
 
 
+def test_a_search_can_go_on_while_the_index_is_made_again(world: World) -> None:
+    world.put(letter(ALICE, HOME, "Tea", "Tea?", name="tea"))
+    world.make()
+    with closing(sqlite3.connect(f"file:{world.index}?mode=ro", uri=True)) as search:
+        search.execute("BEGIN")
+        assert search.execute("SELECT count(*) FROM message").fetchone() == (1,)
+        # The log of the old index keeps this change, because the search doesn't see it
+        world.put(letter(ALICE, HOME, "Milk", "Milk?", name="milk"))
+        world.make()
+        assert world.index.with_name("index.db-wal").stat().st_size > 0
+        world.make("--rebuild")
+        assert sorted(world.names("from:alice")) == ["milk", "tea"]
+        assert search.execute("SELECT count(*) FROM message").fetchone() == (1,)
+    assert sorted(world.names("from:alice")) == ["milk", "tea"]
+    with closing(sqlite3.connect(world.index)) as database:
+        assert database.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+
+
 def test_the_maildir_is_never_written_to(everything: World) -> None:
     def state() -> dict[str, tuple[int, int]]:
         found = {}

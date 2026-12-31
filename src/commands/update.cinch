@@ -89,6 +89,9 @@ made path wanted = do
 replaced: Own -> Source -> [IO] Result Failure Unit
 replaced path wanted = do
   _ <-? made (next-to path) wanted
+  -- While a search has the old one open, its log stays, and SQLite would take that for the
+  -- new one's. So it goes before the name does, in case something stops the program here.
+  _ <- without path ["-wal", "-shm"]
   _ <-? session/about "the index" (files/rename (next-to path) path)
   _ <- without path ["-wal", "-shm"]
   Ok ()
