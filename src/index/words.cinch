@@ -47,7 +47,7 @@ folded text = builder/finish (push-folded text 0 (builder/with-capacity (bytes/l
 #[decreases(bytes/len text - at)]
 push-folded: Bytes -> Nat -> BytesBuilder %1 -> BytesBuilder
 push-folded text at out =
-  if at + 8 <= bytes/len text && bit-and-u64 (bytes/load-le64 text at) 0x8080808080808080 == 0 then
+  if at + 8 <= bytes/len text && ascii (bytes/load-le64 text at) == bytes/load-le64 text at then
       let next = at + 8
       in push-folded text next (builder/push-u64-le out (lower-all (bytes/load-le64 text at)))
     else if at < bytes/len text then
@@ -58,8 +58,9 @@ push-folded text at out =
       in push-folded text next longer
     else out
 
+-- | The comparisons have names because the proof below can't see through `<=`.
 lower: U8 -> U8
-lower byte = if 65 <= byte && byte <= 90 then wrapping-add-u8 byte 32 else byte
+lower byte = if ge-u8 byte 65 && le-u8 byte 90 then wrapping-add-u8 byte 32 else byte
 
 -- | Eight ASCII characters in lower case. The two sums set the top bit of each byte from
 -- `A` on, and of each byte after `Z`.
@@ -70,6 +71,16 @@ lower-all eight =
     after-z = wrapping-add-u64 eight 0x2525252525252525
     capitals = bit-and-u64 (bit-xor-u64 from-a after-z) 0x8080808080808080
   in bit-or-u64 eight (wrapping-shr-u64 capitals 2)
+
+ascii: U64 -> U64
+ascii eight = bit-and-u64 eight 0x7f7f7f7f7f7f7f7f
+
+-- | The byte of eight that starts at one of the bits 0, 8, 16 to 56.
+byte-of: U64 -> U32 -> U8
+byte-of eight bit = wrapping-u64-to-u8 (wrapping-shr-u64 eight (bit-and-u32 bit 56))
+
+proof lower-each: (eight: U64) -> (bit: U32) -> Eq (byte-of (lower-all (ascii eight)) bit) (lower (byte-of (ascii eight) bit))
+lower-each eight bit = by bv_decide
 
 -- | Append the character that starts at a place, or what replaces it. Nothing starts at the
 -- second and later bytes of a character.
