@@ -2,6 +2,8 @@
 import algebra/semigroup
 import data/bytes as bytes
 import data/bytes/search as search
+import data/hash-map (HashMap)
+import data/hash-map as hash-map
 import data/list as list
 import data/nat as nat
 import data/option as option
@@ -26,14 +28,18 @@ import mail/quote (Nature, Forward)
 import strings
 import visible as visible
 
-export Body (..), Section (..), read, preferred, attachment-names, with-number
+export Body (..), Section (..), Attachment (..), read, preferred, with-number
 
 data Body =
   { sections: List Section
-  , attachments: List Part
+  , attachments: List Attachment
   , calendars: List String
   -- ^ calendar files that aren't sent as attachments
   }
+
+-- | A file that came with a message. Its name is safe to give to a file, and different from
+-- those of the attachments before it.
+data Attachment = { name: String, part: Part }
 
 -- | A text, in up to two versions.
 data Section =
@@ -58,7 +64,8 @@ read zone source found =
     is-shown part = case part.content-id of
       Some name -> list/elem name pictures
       None -> False
-    attachments = map titled (list/filter (\part -> is-attachment part && not (is-shown part)) (leaves found.root))
+    files = list/filter (\part -> is-attachment part && not (is-shown part)) (leaves found.root)
+    attachments = snd (list/map-accum attachment hash-map/empty files)
   in Body { sections = map (\one -> one.section) every, attachments, calendars }
 
 sections: Zone -> Bytes -> Nature -> Part -> List Found
@@ -210,33 +217,31 @@ is-machinery media =
     , "message/delivery-status", "message/disposition-notification", "message/feedback-report", "text/rfc822-headers"
     ]
 
--- | An attachment with a name that says what it is, if it's a message: its subject, unless
--- the sender gave one.
-titled: Part -> Part
-titled part = case part.children of
-  inner : _ | is-enclosed part ->
-    let
-      found = message/of-part inner
-      subject = if found.subject == "" then "message" else strings/replace "\\" "-" (strings/replace "/" "-" found.subject)
-      name = option/from subject part.name
-    in { ..part, name = Some (if string/has-suffix ".eml" (strings/lowered name) then name else string/concat name ".eml") }
-  _ -> part
+-- | An attachment with a name that isn't taken. The map has those that are, in lower case,
+-- because some file systems see no difference, each with the number for the next of its name.
+attachment: HashMap String Nat -> Part -> (HashMap String Nat, Attachment)
+attachment taken part =
+  let
+    name = named part
+    lowered = scan/string-downcase-ascii name
+  in case hash-map/lookup-str lowered taken of
+    None -> (hash-map/insert-str lowered 2 taken, Attachment { name, part })
+    Some number ->
+      let (next, free) = numbered taken name number (hash-map/size taken)
+      in (hash-map/insert-str (scan/string-downcase-ascii free) 2 (hash-map/insert-str lowered next taken), Attachment { name = free, part })
 
--- | A name for each attachment, different from those before it.
-attachment-names: List Part -> List String
-attachment-names parts = list/reverse (list/foldl (\before part -> distinct (named part) before : before) [] parts)
-
--- | A name that isn't taken, by lower-case comparison: some file systems see no difference.
-distinct: String -> List String -> String
-distinct name taken = numbered name (map scan/string-downcase-ascii taken) 2 (list/length-nat taken + 1)
-
-numbered: String -> List String -> Nat -> Nat -> String
-numbered name taken number tries =
-  let candidate = if number == 2 then name else with-number name (nat/saturating-sub number 1)
-  in if tries > 0 && list/elem (scan/string-downcase-ascii candidate) taken then
-      let fewer = tries - 1
-      in numbered name taken (number + 1) fewer
-    else candidate
+-- | The first name from a number on that isn't taken, and the number after it. No more of
+-- them can be taken than there are names.
+numbered: HashMap String Nat -> String -> Nat -> (taken-at-most: Nat) -> (Nat, String)
+numbered taken name number taken-at-most =
+  let
+    candidate = with-number name number
+    next = number + 1
+  in case hash-map/lookup-str (scan/string-downcase-ascii candidate) taken of
+    Some _ | taken-at-most > 0 ->
+      let fewer = taken-at-most - 1
+      in numbered taken name next fewer
+    _ -> (next, candidate)
 
 -- | A name with a number before its extension, as in `plan (2).pdf`.
 with-number: String -> Nat -> String
@@ -257,11 +262,22 @@ apart name = case list/reverse (scan/string-split-on "." name) of
 named: Part -> String
 named part =
   let
-    given = option/from "" part.name
+    given = option/from "" (sent-name part)
     step = option/from "" (list/last (list/filter (\one -> one /= "") (list/concat-map (scan/string-split-on "\\") (scan/string-split-on "/" given))))
     clean = scan/string-strip (visible/line step)
     bare = string/pack (after-marks (string/unpack clean))
   in if bare == "" then unnamed part.media else shortened bare
+
+-- | The name that a part came with. A message has at least its subject.
+sent-name: Part -> Option String
+sent-name part = case part.children of
+  inner : _ | is-enclosed part ->
+    let
+      subject = (message/of-part inner).subject
+      title = if subject == "" then "message" else strings/replace "\\" "-" (strings/replace "/" "-" subject)
+      name = option/from title part.name
+    in Some (if string/has-suffix ".eml" (strings/lowered name) then name else string/concat name ".eml")
+  _ -> part.name
 
 after-marks: List Char -> List Char
 after-marks letters = case letters of

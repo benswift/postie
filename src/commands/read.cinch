@@ -29,7 +29,6 @@ import index/number (ConversationNumber, MessageNumber)
 import index/sql (Index)
 import lists
 import local-time as local-time
-import mail/body as body
 import mail/flag as flag
 import mail/flag (Flags, Hidden, Invitation, Mine)
 import mail/calendar (Meeting)
@@ -197,9 +196,9 @@ some-people them =
 
 attachment-lines: Opened -> List String
 attachment-lines inside =
-  let parts = inside.body.attachments
-  in if list/is-empty parts then [] else
-    [string/concat "Attachments: " (string/join (map (\(name, part) -> concat-all [name, " (", size (bytes/len-i64 (mime/contents inside.source part)), ")"]) (list/zip (body/attachment-names parts) parts)) ", ")]
+  let files = inside.body.attachments
+  in if list/is-empty files then [] else
+    [string/concat "Attachments: " (string/join (map (\file -> concat-all [file.name, " (", size (bytes/len-i64 (mime/contents inside.source file.part)), ")"]) files) ", ")]
 
 size: I64 -> String
 size number =
@@ -244,10 +243,9 @@ as-json database here wants one inside replies last = do
   found <- meeting/first-meeting inside.body.calendars
   let
     read = text/reading wants.quotes inside.body
-    parts = inside.body.attachments
     known = list/filter (\(name, _) -> name /= "attachments") (describe/message-fields here one)
-    attachments = describe/array (map (\(name, part) -> describe/object
-      [("name", JStr name), ("type", JStr part.media), ("size", describe/whole-number (bytes/len-i64 (mime/contents inside.source part)))]) (list/zip (body/attachment-names parts) parts))
+    attachments = describe/array (map (\file -> describe/object
+      [("name", JStr file.name), ("type", JStr file.part.media), ("size", describe/whole-number (bytes/len-i64 (mime/contents inside.source file.part)))]) inside.body.attachments)
   print (describe/json-line (known <>
     [ ("attachments", attachments)
     , ("meeting", option/maybe JNull (meeting/fields here replies) found)

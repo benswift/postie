@@ -70,7 +70,7 @@ read source =
     entry = Entry
       { hash, message-id = found.message-id, digest = 0, date = found.date, subject = found.subject
       , from = found.from, to = found.to, cc = found.cc, bcc = found.bcc
-      , files = body/attachment-names inside.attachments
+      , files = map (\one -> one.name) inside.attachments
       , flags = flag/from-list
           ((if list/is-empty inside.attachments then [] else [Attached])
             <> (if found.nature == quote/Forward then [Forward] else [])

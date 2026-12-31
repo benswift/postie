@@ -22,7 +22,7 @@ cases = do
     assert-eq written expected (list/concat-map (\one -> [written-lines (body/preferred one)]) found.sections)) shown
   files <- each (\(written, expected) -> do
     found <- read written
-    assert-eq written expected (body/attachment-names found.attachments)) attached
+    assert-eq written expected (map (\one -> one.name) found.attachments)) attached
   invited <- read (multi "alternative" [typed "text/plain" "Come", typed "text/calendar; method=REQUEST" "BEGIN:VCALENDAR"])
   [ checks "the text to read" texts
   , checks "attachments" files
@@ -75,6 +75,8 @@ attached =
   [ (multi "mixed" [typed "text/plain" "one", file "application/pdf" "plan.pdf", file "application/pdf" "Plan.pdf", typed "image/png" "x"], ["plan.pdf", "Plan (2).pdf", "unnamed.png"])
   , (multi "mixed" [typed "text/plain" "one", file "text/csv" "../../a/.b.csv", file "x/y" "C:\\\\a\\\\-rf", file "x/y" "a\u{202E}b", file "application/zip" "/"], ["b.csv", "rf", "ab", "unnamed.zip"])
   , (file "application/pdf" "a.pdf", ["a.pdf"])
+  -- The sender can have numbered some already
+  , (multi "mixed" (map (file "text/csv") ["a.csv", "A.csv", "a (2).csv", "a (4).csv", "a.csv", "a.csv"]), ["a.csv", "A (2).csv", "a (2) (2).csv", "a (4).csv", "a (3).csv", "a (5).csv"])
   -- A picture that the page shows isn't one, and another is
   , ( multi "related"
         [ typed "text/html" "<img src=\"cid:one%40x\"><img src='https://example.org/a.png'>"

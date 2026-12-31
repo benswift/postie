@@ -5,7 +5,6 @@ import data/option as option
 import data/result as result
 import data/string (concat-all)
 import data/string as string
-import function/combinators (fst)
 
 import commands/describe as describe
 import commands/read as read
@@ -21,8 +20,8 @@ import index/scan as folders
 import index/sql (Index)
 import lists
 import mail/body as body
+import mail/body (Attachment)
 import mail/mime as mime
-import mail/mime (Part)
 import options as options
 import options (Given)
 import strings
@@ -35,16 +34,13 @@ run given = case given.words of
   id : names -> session/with-index (\database here -> do
     one <-? the-message database here id
     inside <-? read/present here one
-    let
-      parts = inside.body.attachments
-      every = list/zip (body/attachment-names parts) parts
-    wanted <-? wanted-of every names
+    wanted <-? wanted-of inside.body.attachments names
     let folder = option/from "." (options/value "to" given)
     target <-? session/about folder (files/whole folder)
     _ <-? session/about target (files/make-folders 493 target)
-    paths <-? each-ok (\(name, part) -> do
-      let contents = mime/contents inside.source part
-      session/about (folders/below target name) (write-new 1000 target name 1 contents)) wanted
+    paths <-? each-ok (\file -> do
+      let contents = mime/contents inside.source file.part
+      session/about (folders/below target file.name) (write-new 1000 target file.name 1 contents)) wanted
     print (concat-all (map (\one -> string/concat one "\n") paths))
     Ok ())
 
@@ -59,16 +55,16 @@ the-message database here id = do
 
 -- | The attachments with some names, or all of them. Part of a name is enough if only one
 -- has it.
-wanted-of: List (String, Part) -> List String -> [IO] Result Failure (List (String, Part))
+wanted-of: List Attachment -> List String -> [IO] Result Failure (List Attachment)
 wanted-of every names =
   if list/is-empty every then Err (session/failure "that message has no attachments")
   else if list/is-empty names then Ok every
   else each-ok (\name ->
     let
       lowered = strings/lowered name
-      exact = list/filter (\(other, _) -> strings/lowered other == lowered) every
-      partly = list/filter (\(other, _) -> string/has-substring lowered (strings/lowered other)) every
-      listed = string/join (map fst every) ", "
+      exact = list/filter (\file -> strings/lowered file.name == lowered) every
+      partly = list/filter (\file -> string/has-substring lowered (strings/lowered file.name)) every
+      listed = string/join (map (\file -> file.name) every) ", "
     in case (exact, partly) of
       (one : _, _) -> Ok one
       ([], [one]) -> Ok one
