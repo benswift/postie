@@ -54,7 +54,8 @@ locked path given = do
     Err Absent -> made path wanted
     Err (Broken failed) | not (options/has "rebuild" given) && not (options/has "me" given) -> Err (Failure
       { problem = string/concat "the index can't be read: " (sqlite/message failed), instead = Some "postie update --rebuild" })
-    Err _ -> replaced path wanted
+    Err (Broken _) -> replaced path wanted
+    Err Outdated -> replaced path wanted
 
 -- | What an index was made with, whatever version of the program made it.
 source-in: String -> [IO] Option Source
