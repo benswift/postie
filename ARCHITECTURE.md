@@ -22,7 +22,7 @@ Nothing changes a maildir. A function that makes, renames or removes a file, or
 opens the index to change it, takes a path of the type `Own`
 (`src/files.cinch`). Only two places claim one: `src/commands/session.cinch` for
 the index, and `src/commands/save.cinch` for the folder that `postie save` is
-given.
+given, which can't be in the maildir.
 
 ## The index
 

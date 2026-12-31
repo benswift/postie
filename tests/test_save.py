@@ -77,6 +77,26 @@ def test_nothing_is_ever_replaced(mail: World) -> None:
     assert not (mail.root / "elsewhere").exists()
 
 
+def test_nothing_is_saved_in_a_maildir(mail: World) -> None:
+    before = sorted(mail.maildir.rglob("*"))
+    folder, link = mail.maildir / "home/INBOX/cur", mail.root / "link"
+    link.symlink_to(folder)
+    for one in (mail.maildir, folder, folder / "new/er", link, link / "new"):
+        assert mail.fails("save", "files@mail.example", f"--to={one}") == (
+            f"postie: {one}: it's in the maildir, and postie never changes that\n"
+        )
+    assert sorted(mail.maildir.rglob("*")) == before
+    beside = f"{mail.maildir}2"
+    assert mail.says("save", "files@mail.example", "doc", f"--to={beside}").startswith(beside)
+
+
+def test_a_maildir_behind_a_link_is_safe_too(mail: World) -> None:
+    (mail.root / "link").symlink_to(mail.maildir)
+    mail.make(f"--maildir={mail.root}/link")
+    assert "never changes" in mail.fails("save", "files@mail.example", f"--to={mail.maildir}/new")
+    assert not (mail.maildir / "new").exists()
+
+
 def test_what_cannot_be_saved(mail: World) -> None:
     assert mail.fails("save", "none@mail.example") == "postie: that message has no attachments\n"
     assert mail.fails("save", "files@mail.example", "plan") == (

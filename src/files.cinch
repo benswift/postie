@@ -19,7 +19,7 @@ import cursor
 import lists
 
 export Details (..), details, folders, names, head, read, expanded, whole
-export Own, claim, path-of, parent, inside, beside, create, private, make-folders, remove, rename, alone, unless-busy
+export Own, claim, claim-outside, path-of, parent, inside, beside, create, private, make-folders, remove, rename, alone, unless-busy
 
 data Details =
   { is-folder: Bool
@@ -35,6 +35,7 @@ foreign import ccall "postie_next_folder" next-folder-raw: I64 -> I64 -> [IO] I6
 foreign import ccall "postie_reason" reason-raw: [IO] I64
 foreign import ccall "opendir" open-raw: I64 -> [IO] I64
 foreign import ccall "closedir" close-raw: I64 -> [IO] I32
+foreign import ccall "realpath" real-path-raw: I64 -> I64 -> [IO] I64
 foreign import ccall "mkdir" mkdir-raw: I64 -> I32 -> [IO] I32
 foreign import ccall "unlink" unlink-raw: I64 -> [IO] I32
 foreign import ccall "postie_names" names-raw: I64 -> I64 -> I64 -> [IO] I64
@@ -158,6 +159,21 @@ whole given = do
 tidy: String -> String
 tidy given = path/to-string (path/normalize (path/from-string given))
 
+-- | Where a whole path leads, once every link in it is followed. What isn't there yet is
+-- taken to be in the closest folder that is. PATH_MAX is 4096 on Linux and 1024 on macOS.
+#[diverges]
+followed: String -> [IO] String
+followed given = do
+  let
+    room = bytes/new 4096
+    path = path/from-string given
+  there <- named given (\name -> with-alive room (do
+    start <- real-path-raw name (bytes-data room)
+    if start == 0 then "" else text-from start))
+  if there /= "" then there else do
+    around <- followed (path/dirname path)
+    string/concat-all [around, "/", path/basename path]
+
 -- Changing
 
 -- | The path of something that postie may change: its index, or what somebody asks it to
@@ -167,6 +183,15 @@ data Own
 
 claim: String -> Own
 claim path = Own path
+
+-- | Claim a folder, which may not be there yet, unless it's in a maildir or a link in its
+-- path leads there.
+claim-outside: (maildir: String) -> (path: String) -> [IO] Result String Own
+claim-outside maildir path = do
+  start <- followed maildir
+  end <- followed path
+  if scan/string-starts-with (string/concat start "/") (string/concat end "/")
+    then Err "it's in the maildir, and postie never changes that" else Ok (Own path)
 
 path-of: Own -> String
 path-of (Own path) = path

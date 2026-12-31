@@ -36,7 +36,7 @@ run given = case given.words of
     wanted <-? wanted-of inside.body.attachments names
     let folder = option/from "." (options/value "to" given)
     target <-? session/about folder (files/whole folder)
-    let place = files/claim target
+    place <-? session/about target (files/claim-outside here.root target)
     _ <-? session/about target (files/make-folders 0o755 place)
     paths <-? each-ok (\file -> do
       let contents = mime/contents file.part
