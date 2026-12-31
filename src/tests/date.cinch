@@ -1,14 +1,9 @@
 -- Date headers.
 import algebra/semigroup
-import data/list as list
 import data/machine
-import data/nat as nat
-import data/option as option
 import data/string as string
-import data/time/date as date
 import effect/test (Case, Check, assert-eq)
 import effect/test as test
-import effect/test/property as property
 
 import mail/date as mail-date
 import shows
@@ -16,12 +11,11 @@ import tests/runner
 
 export cases
 
-cases: [IO] List Case
+cases: List Case
 cases =
   [ test/Case "usual dates" (\_ -> map checked usual)
   , test/Case "odd dates with a plain meaning" (\_ -> map checked odd)
   , test/Case "what is no date" (\_ -> map unread nonsense)
-  , test/Case "any time, written out" (\_ -> [laws])
   ]
 
 checked: (String, I64) -> Check
@@ -118,43 +112,3 @@ nonsense =
   , "((((((((( 24 Dec 2026"
   , string/repeat 100000 "1 "
   ]
-
--- | A time written as RFC 5322 says is read back.
-laws: Check
-laws =
-  let times = property/gen-pair (property/gen-nat 40000)
-        (property/gen-triple (property/gen-nat 23) (property/gen-nat 59) (property/gen-nat 59))
-  in case property/prop-check times reads-back of
-    Ok _ -> test/assert "any time is read back" True
-    Err failure -> case property/prop-failure-shrunk failure of
-      (days, _) -> assert-eq "a counterexample, in days" 0 days
-
-reads-back: (Nat, (Nat, (Nat, Nat))) -> Bool
-reads-back (days, (hour, (minute, second))) =
-  let
-    day-number = option/from 0 (nat/checked-to-i64 days)
-    h = option/from 0 (nat/checked-to-i64 hour)
-    m = option/from 0 (nat/checked-to-i64 minute)
-    s = option/from 0 (nat/checked-to-i64 second)
-  in case date/from-epoch-days day-number of
-    None -> True
-    Some day ->
-      let
-        written = string/concat-all
-          [ digits (date/day day), " ", month-name (date/month day), " ", digits (date/year day), " "
-          , digits h, ":", digits m, ":", digits s, " +0000"
-          ]
-        in-day = wrapping-add-i64 (wrapping-mul-i64 h 3600) (wrapping-add-i64 (wrapping-mul-i64 m 60) s)
-        expected = wrapping-add-i64 (wrapping-mul-i64 day-number 86400) in-day
-      in mail-date/read (string/to-bytes written) == Some expected
-
-digits: I64 -> String
-digits value = string/from-i64 value
-
-month-name: I64 -> String
-month-name month =
-  let names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-  in option/from "?" (list/head (list/drop (nat-of month) names))
-
-nat-of: I64 -> Nat
-nat-of value = if value <= 1 then 0 else 1 + nat-of (wrapping-sub-i64 value 1)

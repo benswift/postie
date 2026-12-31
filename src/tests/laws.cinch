@@ -1,0 +1,118 @@
+-- What holds whatever a message says. The library makes values up, writes them by the rules,
+-- and looks for the simplest one that isn't read back.
+import algebra/semigroup
+import data/bytes as bytes
+import data/list as list
+import data/machine
+import data/result as result
+import data/string as string
+import data/time/offset as offset
+import data/time/timestamp as timestamp
+import data/time/zone as zone
+import effect/test (Case, Check, assert-eq)
+import effect/test/property (Gen, gen-bind, gen-element, gen-list, gen-map, gen-pair, gen-pure, gen-range, gen-u32, gen-u8, prop-check, prop-failure-shrunk)
+import text/base64 as base64
+import text/mime as mime
+import text/mime (WordEncoder)
+import text/quoted-printable (Binary, encode-bytes)
+import text/scan as scan
+import text/show (Show, show)
+import text/time/rfc2822 as rfc2822
+
+import lists (below, unique)
+import mail/address (Address)
+import mail/address as address
+import mail/body as body
+import mail/charset as charset
+import mail/date as date
+import mail/encoded as encoded
+import mail/message as message
+import mail/transfer as transfer
+import mail/transfer (Encoding, Base64, QuotedPrintable)
+import tests/runner
+import visible as visible
+
+export cases
+
+cases: List Case
+cases =
+  [ checks "whatever a message says"
+      [ always "Base64" contents (reads-back Base64 (\raw -> string/to-bytes (base64/encode raw)))
+      , always "Base64 with other marks in it" contents (reads-back Base64 (\raw ->
+          string/to-bytes (string/pack (list/concat-map (\letter -> [letter, '*']) (string/unpack (base64/encode raw))))))
+      , always "quoted-printable" contents (reads-back QuotedPrintable (encode-bytes Binary))
+      , always "UTF-8, with a NUL after it" texts (\text -> charset/decode "utf-8" (string/to-bytes (string/concat text "\u{0}")) == text)
+      , always "encoded words in Base64" texts (in-words mime/b-encoding)
+      , always "encoded words in Q" texts (in-words mime/q-encoding)
+      , always "a parameter" texts (\text ->
+          encoded/parameters (string/to-bytes (mime/format-media-type (string/to-bytes "a/b") (mime/parameters [(string/to-bytes "name", string/to-bytes text)])))
+            == ("a/b", [("name", text)]))
+      , always "an address with a name" texts (\text ->
+          let one = Address { name = Some (string/concat-all ["a", text, "a"]), email = "a@x.org" }
+          in address/read (string/to-bytes (address/show-address one)) == [one])
+      , always "a date" (gen-pair gen-u32 gen-u8) dated
+      , always "attachments of one message" names differ
+      , always "a line that can be seen already" lines (\text -> visible/line (string/concat text "\n") == string/concat (visible/line text) " ")
+      ]
+  ]
+
+reads-back: Encoding -> (Bytes -> Bytes) -> List U8 -> Bool
+reads-back encoding written numbers =
+  let
+    raw = bytes/from-u8s numbers
+    source = written raw
+  in transfer/decode encoding source 0 (bytes/len source) == raw
+
+in-words: WordEncoder -> String -> Bool
+in-words encoder text = case mime/word-encode-text encoder "utf-8" text of
+  Ok written -> encoded/text (string/to-bytes written) == text
+  Err _ -> False
+
+-- | Whether a time is read back, in one of the zones at most eleven hours from Greenwich.
+dated: (U32, U8) -> Bool
+dated (time, zone) =
+  let
+    seconds = u32-to-i64 time
+    ahead = wrapping-mul-i64 (wrapping-sub-i64 (u8-to-i64 zone) 128) 300
+    written = (do
+      place <-? offset/from-seconds ahead
+      instant <-? timestamp/from-unix-seconds seconds
+      result/to-option (rfc2822/from-timestamp place instant))
+  in case written of
+    Some text -> date/read (string/to-bytes text) == Some seconds
+    None -> False
+
+-- | Whether attachments with some names all get a name of their own, whatever the case.
+differ: List String -> Bool
+differ names =
+  let
+    parts = list/concat-map (\name -> ["--X\nContent-Disposition: attachment; filename=\"", name, "\"\n\nx\n"]) names
+    written = string/concat-all (["Content-Type: multipart/mixed; boundary=X\n\n"] <> parts <> ["--X--\n"])
+    found = map (\one -> scan/string-downcase-ascii one.name) (body/read zone/utc (message/read (string/to-bytes written))).attachments
+  in list/length-nat found == list/length-nat names && unique found == found
+
+-- | A check that holds for many made-up values, or else names the simplest that it doesn't
+-- hold for.
+always: forall a. (Show a) => String -> Gen a -> (a -> Bool) -> Check
+always name values holds = assert-eq name "" (case prop-check values holds of
+  Ok _ -> ""
+  Err failure -> string/concat "not for " (show (prop-failure-shrunk failure)))
+
+contents: Gen (List U8)
+contents = many gen-u8
+
+-- | Text with the marks that headers give a meaning to.
+texts: Gen String
+texts = gen-map string/pack (many (gen-element ['a', 'Z', ' ', '=', '?', '_', '"', '\\', '\'', ',', '@', '%', '*', '\u{A0}', 'é', '€', '\u{1F600}']))
+
+-- | Short text, so that some of it has a single character that can't be seen.
+lines: Gen String
+lines = gen-map string/pack (gen-list 12 (gen-element ['a', 'é', '€', '\u{1F600}', '\t', '\u{1B}', '\u{7F}', '\u{9B}', '\u{AD}', '\u{202E}', '\u{200B}', '\u{FEFF}', '\u{E0041}']))
+
+names: Gen (List String)
+names = many (gen-element ["a", "A", "a (2)", "a (2) (2)", "b.c", "b (3).c", "/", ""])
+
+-- | Up to a hundred things. The library's `gen-list` hardly ever makes more than five.
+many: forall a. Gen a -> Gen (List a)
+many one = gen-bind (gen-range 0 100) (\size ->
+  list/foldr (\_ rest -> gen-bind one (\first -> gen-map (first : _) rest)) (gen-pure []) (below size))

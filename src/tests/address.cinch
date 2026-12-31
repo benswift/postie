@@ -3,9 +3,6 @@ import algebra/semigroup
 import data/list as list
 import data/string as string
 import effect/test (Case, Check, assert-eq)
-import effect/test as test
-import effect/test/property as property
-import text/scan as scan
 
 import mail/address (Address)
 import mail/address as address
@@ -14,24 +11,20 @@ import tests/runner
 
 export cases
 
-cases: [IO] List Case
-cases = do
-  usual <- readings addresses
-  shown-again <- round-trips samples
-  long <- address/read (string/to-bytes (string/repeat 20000 "a@x.org, "))
-  commas <- address/read (string/to-bytes (string/repeat 20000 "word, " <> "<a@x.org>"))
-  words <- address/read (string/to-bytes (string/repeat 20000 "word " <> "a@x.org"))
-  broken <- address/read (string/to-bytes (string/repeat 100000 "<(\"=?"))
-  [ checks "reading addresses" usual
-  , checks "what is shown reads back" shown-again
+cases: List Case
+cases =
+  [ checks "reading addresses" (map (\(written, expected) -> assert-eq written expected (read written)) addresses)
   , checks "long input"
-      [ assert-eq "many addresses" 20000 (list/length-nat long)
-      , assert-eq "many commas" 1 (list/length-nat commas)
-      , assert-eq "many words" 1 (list/length-nat words)
-      , assert-eq "nothing whole" 0 (list/length-nat broken)
+      [ assert-eq "many addresses" 20000 (list/length-nat (read (string/repeat 20000 "a@x.org, ")))
+      , assert-eq "many commas" 1 (list/length-nat (read (string/repeat 20000 "word, " <> "<a@x.org>")))
+      , assert-eq "many words" 1 (list/length-nat (read (string/repeat 20000 "word " <> "a@x.org")))
+      , assert-eq "nothing whole" 0 (list/length-nat (read (string/repeat 100000 "<(\"=?")))
       ]
-  , test/Case "showing an address" (\_ -> shown <> [laws])
+  , checks "showing an address" shown
   ]
+
+read: String -> List Address
+read written = address/read (string/to-bytes written)
 
 -- | An address with a name, and one without.
 named: String -> String -> Address
@@ -117,39 +110,6 @@ addresses =
   , ("\"Undisclosed recipients\"", [])
   ]
 
-readings: List (String, List Address) -> [IO] List Check
-readings all = case all of
-  [] -> []
-  (written, expected) : rest -> do
-    found <- address/read (string/to-bytes written)
-    others <- readings rest
-    assert-eq written expected found : others
-
-samples: List Address
-samples =
-  [ bare "a@x.org"
-  , named "John Doe" "a@x.org"
-  , named "Doe, John" "a@x.org"
-  , named "J. Smith" "a@x.org"
-  , named "a@x.org" "a@x.org"
-  , named "say \"hi\" \\ (there) <x>: [y];" "a@x.org"
-  , named "José Ünicode" "a@x.org"
-  , named "Ünicode, with commas <and> more" "a@x.org"
-  , named (string/repeat 40 "long ☃ ") "a@x.org"
-  ]
-
--- | Addresses read back as they were, apart from a space at the end of a name.
-round-trips: List Address -> [IO] List Check
-round-trips all = case all of
-  [] -> []
-  sample : rest -> do
-    found <- address/read (string/to-bytes (address/show-address sample))
-    others <- round-trips rest
-    assert-eq (address/show-address sample) [trimmed sample] found : others
-
-trimmed: Address -> Address
-trimmed sample = { ..sample, name = map scan/string-strip sample.name }
-
 shown: List Check
 shown =
   [ assert-eq "no name" "a@x.org" (address/show-address (bare "a@x.org"))
@@ -158,17 +118,3 @@ shown =
   , assert-eq "a quote" "\"a\\\"b\" <a@x.org>" (address/show-address (named "a\"b" "a@x.org"))
   , assert-eq "other marks" "a: [b] <c> (d) <a@x.org>" (address/show-address (named "a: [b] <c> (d)" "a@x.org"))
   ]
-
--- | A shown name has its quotes and backslashes escaped whatever it holds.
-laws: Check
-laws =
-  let pieces = property/gen-list 20 (property/gen-element ["a", " ", ",", "\"", "\\", "<", ">", "é", "@"])
-  in case property/prop-check pieces quotes-balance of
-    Ok _ -> test/assert "any name is shown with balanced quotes" True
-    Err failure ->
-      assert-eq "a counterexample" "" (string/concat-all (property/prop-failure-shrunk failure))
-
-quotes-balance: List String -> Bool
-quotes-balance parts =
-  let line = address/show-address (named (string/concat-all parts) "a@x.org")
-  in scan/string-ends-with "a@x.org>" line || line == "a@x.org"
