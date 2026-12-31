@@ -203,19 +203,15 @@ attachment-lines: Opened -> List String
 attachment-lines inside =
   let files = inside.body.attachments
   in if list/is-empty files then [] else
-    [string/concat "Attachments: " (string/join (map (\file -> concat-all [file.name, " (", size (bytes/len-i64 (mime/contents file.part)), ")"]) files) ", ")]
+    [string/concat "Attachments: " (string/join (map (\file -> concat-all [file.name, " (", size (bytes/len (mime/contents file.part)), ")"]) files) ", ")]
 
-size: I64 -> String
+size: Nat -> String
 size number =
-  if number < 1000 then describe/plural number "byte"
-  else if number < 1000000 then string/concat (string/from-i64 (rounded number 1000)) " kB"
-  else let tenths = rounded number 100000 in concat-all [string/from-i64 (rounded-down tenths 10), ".", string/from-i64 (wrapping-sub-i64 tenths (wrapping-mul-i64 (rounded-down tenths 10) 10)), " MB"]
-
-rounded: I64 -> { unit: I64 | unit > 0 } -> I64
-rounded number unit = rounded-down (wrapping-add-i64 number (rounded-down unit 2)) unit
-
-rounded-down: I64 -> { unit: I64 | unit > 0 } -> I64
-rounded-down number unit = option/from 0 (checked-div-i64 number unit)
+  if number < 1000 then describe/plural (cursor/signed number) "byte"
+  else if number < 1000000 then string/concat (string/from-nat ((number + 500) / 1000)) " kB"
+  else
+    let tenths = (number + 50000) / 100000
+    in concat-all [string/from-nat (tenths / 10), ".", string/from-nat (tenths % 10), " MB"]
 
 -- | The text, or the headers. Its number of lines comes first, so that nothing in a message
 -- can pass for what this program says. An ending that was shown before is left out.
@@ -226,11 +222,8 @@ content wants inside shown =
       found = text/reading wants.quotes inside.body
       lines = option/maybe found.lines (\one -> text/without-end one.size found.lines) shown
     in (if list/is-empty lines then ["No text"] else counted "text" lines)
-      <> option/maybe [] (\one -> [concat-all ["(", describe/plural (from-nat one.size) "line", " at the end left out, as in ", one.id, ")"]]) shown
-      <> (if found.left-out == 0 then [] else [concat-all ["(", describe/plural (from-nat found.left-out) "quoted line", " left out: --quotes)"]])
-
-from-nat: Nat -> I64
-from-nat number = option/from 0 (nat/checked-to-i64 number)
+      <> option/maybe [] (\one -> [concat-all ["(", describe/plural (cursor/signed one.size) "line", " at the end left out, as in ", one.id, ")"]]) shown
+      <> (if found.left-out == 0 then [] else [concat-all ["(", describe/plural (cursor/signed found.left-out) "quoted line", " left out: --quotes)"]])
 
 counted: String -> List String -> List String
 counted kind lines = concat-all [describe/plural (count lines) "line", " of ", kind, ":"] : lines
@@ -254,7 +247,7 @@ as-json database here wants one inside replies last = do
   print (describe/json-line (known <>
     [ ("attachments", attachments)
     , ("meeting", option/maybe JNull (meeting/fields here replies) found)
-    , ("text", JStr (string/join read.lines "\n")), ("quoted_lines_left_out", describe/whole-number (from-nat read.left-out))
+    , ("text", JStr (string/join read.lines "\n")), ("quoted_lines_left_out", describe/whole-number (cursor/signed read.left-out))
     , ("later", describe/whole-number (option/maybe 0 fst last)) ]
     <> (if wants.headers then [("headers", JStr (string/join (raw-headers inside.source) "\n"))] else [])))
   Ok ()
@@ -284,7 +277,7 @@ thread database here wants conversation = do
     meetings = list/filter-map (\one -> one.meeting) shown
   _ <- (if wants.as-json then () else print (describe/lined (
     [concat-all [describe/plural (count spoken) "message", ", oldest first",
-      if left-out == 0 then "" else concat-all ["; ", describe/plural (from-nat left-out) "calendar reply" , " left out"],
+      if left-out == 0 then "" else concat-all ["; ", describe/plural (cursor/signed left-out) "calendar reply" , " left out"],
       if hidden == 0 then "" else concat-all ["; ", string/from-nat hidden, " more in trash and spam"]]]
       <> meeting/summed-up (meeting/unasked replies meetings))))
   _ <-? each-ok (\(at, one) -> in-thread database here wants replies one (if wants.quotes then None else repeated one (list/take at shown))) (list/indexed shown)
