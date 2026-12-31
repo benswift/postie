@@ -32,8 +32,6 @@ data Nature
   deriving (Eq)
 
 -- | What a message with this subject is, if it names one that it answers or not.
--- workaround: enum-from-nested-case
-#[inline(never)]
 nature: String -> (answers: Bool) -> Nature
 nature subject answers =
   let prefix = subject-prefix subject
@@ -285,7 +283,6 @@ data Label
   deriving (Eq)
 
 -- | Which header a line looks like, in the languages that mail programs write them in.
-#[inline(never)]
 label: Line -> Option Label
 label one = case strings/first-byte one.text of
   (first, start) ->
@@ -300,7 +297,6 @@ label one = case strings/first-byte one.text of
 trimmed: String -> String
 trimmed text = scan/string-strip (if scan/string-contains "*" text then strings/replace "*" "" text else text)
 
-#[inline(never)]
 header-of: String -> Option Label
 header-of name = case name of
   "From" -> Some From

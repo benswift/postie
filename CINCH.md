@@ -201,12 +201,12 @@ library, so nothing that parses mail can run in a task.
 work in spite of them. With `CINCH_RC_DEBUG=1`, a program that uses freed memory
 ends with status 71.
 
-- A type whose constructors all lack fields is a bare number at run time. When a
-  function gets such a value from an `if` or from a call, and is inlined into a
-  `case` on its result, the program can use that number as a pointer and crash
-  with SIGSEGV. Put `#[inline(never)]` on such a function. A function that names
-  the constructor in each branch is fine. So are `Bool` and a type where any
-  constructor has a field.
+- A type whose constructors all lack fields is a bare number at run time. The
+  program can use that number as a pointer and crash with SIGSEGV when one
+  `case` matches on a value that another `case` chose, and a branch of that
+  other `case` isn't simply a constructor but an `if`, a call or a third `case`.
+  Choose such a value in a function of its own with `#[inline(never)]`. `Bool`
+  is safe, and so is a type where any constructor has a field.
 - A function that a record holds can end up as something else. One of the
   optimiser's passes changes how such functions are stored, and misses a lambda
   that captures the record, only takes it apart and calls the function. The
