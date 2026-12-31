@@ -42,8 +42,10 @@ without-habits words = case words of
     Some (name, value) | string/has-prefix "--" name -> option/from [word] (replaced name value) <> without-habits rest
     _ -> case (list/lookup word alone, rest) of
       (Some better, _) -> better <> without-habits rest
-      (None, value : others) | option/is-some (replaced word value) -> option/from [] (replaced word value) <> without-habits others
-      _ -> word : without-habits rest
+      (None, value : others) -> case replaced word value of
+        Some better -> better <> without-habits others
+        None -> word : without-habits rest
+      _ -> [word]
 
 -- | What stands for an option with a value.
 replaced: String -> String -> Option (List String)
