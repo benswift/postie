@@ -105,7 +105,7 @@ contents = many gen-u8
 
 -- | Text with the marks that headers give a meaning to.
 texts: Gen String
-texts = gen-map string/pack (many (gen-element ['a', 'Z', ' ', '=', '?', '_', '"', '\\', '\'', ',', '@', '%', '*', '\u{A0}', 'é', '€', '\u{1F600}']))
+texts = gen-map string/pack (many (gen-element ['a', 'Z', ' ', '=', '?', '_', '"', '\\', '\'', ',', ';', ':', '@', '<', '>', '(', ')', '.', '%', '*', '\u{A0}', 'é', '€', '\u{1F600}']))
 
 -- | Short text, so that some of it has a single character that can't be seen.
 lines: Gen String

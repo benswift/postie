@@ -356,7 +356,7 @@ show-address address = case address.name of
 
 in-quotes: String -> String
 in-quotes name =
-  if any (\letter -> list/elem letter [',', '"', '@']) (string/unpack name)
+  if any (\letter -> list/elem letter [',', ';', ':', '@', '<', '>', '(', '"']) (string/unpack name)
     then string/concat-all ["\"", string/pack (escaped (string/unpack name)), "\""]
     else name
 

@@ -116,5 +116,5 @@ shown =
   , assert-eq "a plain name" "J. Smith <a@x.org>" (address/show-address (named "J. Smith" "a@x.org"))
   , assert-eq "a comma" "\"Doe, John\" <a@x.org>" (address/show-address (named "Doe, John" "a@x.org"))
   , assert-eq "a quote" "\"a\\\"b\" <a@x.org>" (address/show-address (named "a\"b" "a@x.org"))
-  , assert-eq "other marks" "a: [b] <c> (d) <a@x.org>" (address/show-address (named "a: [b] <c> (d)" "a@x.org"))
+  , assert-eq "other marks" "\"a: [b] <c> (d)\" <a@x.org>" (address/show-address (named "a: [b] <c> (d)" "a@x.org"))
   ]
