@@ -59,7 +59,7 @@ read source =
   let
     found = message/read source
     -- Copies of a message have the same digest wherever they are indexed.
-    inside = body/read zone/utc source found
+    inside = body/read zone/utc found
     hash = case found.message-id of
       Some name -> hash-text name
       None -> ident/hash source

@@ -45,8 +45,10 @@ data Part =
   -- ^ the file name, from Content-Disposition or else Content-Type
   , content-id: Option String
   , encoding: Encoding
+  , source: Bytes
+  -- ^ the message
   , start: Nat
-  -- ^ where the body starts in the message
+  -- ^ where the body starts in it
   , end: Nat
   }
 
@@ -96,7 +98,7 @@ entity source from stops levels otherwise room =
       { headers, media, charset = option/from "" (nonempty "charset" kind-parameters), attached = disposition == "attachment"
       , name = option/or-else (nonempty "filename" disposition-parameters) (nonempty "name" kind-parameters)
       , content-id = map bare (last-header "content-id" headers), encoding = encoding-of headers
-      , start = body, end = limit }
+      , source, start = body, end = limit }
     boundary = if levels > 0 && is-multipart media then nonempty "boundary" kind-parameters else None
     left = nat/saturating-sub room 1
   in case cut of
@@ -258,9 +260,9 @@ encoding-of headers = transfer/named (option/from "" (last-header "content-trans
 -- Contents
 
 -- | A part's body after its transfer encoding, in its own character set.
-contents: Bytes -> Part -> Bytes
-contents source part = transfer/decode part.encoding source part.start part.end
+contents: Part -> Bytes
+contents part = transfer/decode part.encoding part.source part.start part.end
 
 -- | A part's body as text, with lines that end in a newline alone.
-text: Bytes -> Part -> String
-text source part = transfer/unix-lines (charset/decode part.charset (contents source part))
+text: Part -> String
+text part = transfer/unix-lines (charset/decode part.charset (contents part))

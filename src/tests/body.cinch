@@ -31,9 +31,8 @@ cases = do
 
 read: String -> [IO] Body
 read written = do
-  let source = string/to-bytes written
-  found <- message/read source
-  body/read zone/utc source found
+  found <- message/read (string/to-bytes written)
+  body/read zone/utc found
 
 written-lines: List Line -> String
 written-lines lines = string/join (map (\one -> string/concat one.quotes one.text) lines) "|"

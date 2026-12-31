@@ -40,7 +40,7 @@ run given = case given.words of
     let place = files/claim target
     _ <-? session/about target (files/make-folders 0o755 place)
     paths <-? each-ok (\file -> do
-      let contents = mime/contents inside.source file.part
+      let contents = mime/contents file.part
       session/about (files/path-of (files/inside place file.name)) (write-new 1000 place file.name 1 contents)) wanted
     print (concat-all (map (\one -> string/concat one "\n") paths))
     Ok ())

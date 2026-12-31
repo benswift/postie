@@ -38,7 +38,7 @@ shape: String -> [IO] String
 shape message = do
   let source = string/to-bytes message
   root <- mime/read source
-  described <- describe source (leaves root)
+  described <- describe (leaves root)
   string/join described " | "
 
 -- | Every part that isn't a multipart.
@@ -51,16 +51,16 @@ leaves-onto tree found = case tree of
   _ -> tree : found
 
 #[diverges]
-describe: Bytes -> List Tree -> [IO] List String
-describe source trees = case trees of
+describe: List Tree -> [IO] List String
+describe trees = case trees of
   [] -> []
   tree : rest -> do
     body <- (case tree of
       Enclosed _ inner -> do
-        within <- describe source (leaves inner)
+        within <- describe (leaves inner)
         string/concat-all ["{", string/join within " | ", "}"]
-      _ -> mime/text source (mime/top tree))
-    others <- describe source rest
+      _ -> mime/text (mime/top tree))
+    others <- describe rest
     string/concat-all [(mime/top tree).media, ":", body] : others
 
 mixed: String -> String
@@ -116,7 +116,7 @@ decodings table = case table of
       source = string/to-bytes (string/concat-all
         ["Content-Type: text/plain; charset=iso-8859-1\nContent-Transfer-Encoding: ", encoding, "\n\n", body])
     root <- mime/read source
-    found <- mime/text source (mime/top root)
+    found <- mime/text (mime/top root)
     others <- decodings rest
     assert-eq (string/concat-all [encoding, " ", body]) expected found : others
 

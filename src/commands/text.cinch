@@ -43,7 +43,7 @@ first-opened zone paths = case paths of
       Err _ -> first-opened zone rest
       Ok source ->
         let message = message/read source
-        in Some (Opened { source, message, body = body/read zone source message })
+        in Some (Opened { source, message, body = body/read zone message })
 
 -- | Lines to show, and how many quoted ones aren't among them.
 data Reading = { lines: List String, left-out: Nat }
