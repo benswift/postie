@@ -143,7 +143,7 @@ fields here given one = describe/object
       Cancel -> "cancel"
       Reply -> "reply"
       Request -> "request"))
-  , ("title", JStr (visible/line one.title)), ("start", when here one.start), ("end", option/maybe JNull (when here) one.end)
+  , ("title", JStr (visible/line one.title)), ("start", iso here one.start), ("end", option/maybe JNull (iso here) one.end)
   , ("repeats", describe/thing one.repeats), ("place", JStr (visible/line one.place))
   , ("organiser", option/maybe JNull person one.organiser)
   , ("guests", describe/array (map person (answered given one)))
@@ -157,8 +157,8 @@ person one = describe/object [("name", JStr (visible/line one.name)), ("address"
   Tentative -> "tentative"))]
 
 -- | A time with its offset, one without for a clock that isn't known, or a day.
-when: Session -> When -> Json
-when here one = JStr (case one of
+iso: Session -> When -> Json
+iso here one = JStr (case one of
   Moment seconds -> local-time/formatted "%Y-%m-%dT%H:%M:%S%:z" here.zone seconds
   Local seconds -> local-time/formatted "%Y-%m-%dT%H:%M:%S" zone/utc seconds
   Elsewhere _ seconds -> local-time/formatted "%Y-%m-%dT%H:%M:%S" zone/utc seconds
