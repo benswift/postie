@@ -10,8 +10,7 @@ import text/scan as scan
 import index/ident as ident
 import index/number (Number, ConversationNumber, FolderNumber, MessageNumber, PersonNumber)
 import index/sql as sql
-import index/sql (Index)
-import index/store as store
+import index/sql (Index, Role, From, To, Cc, Bcc)
 import lists
 import mail/flag as flag
 import mail/flag (Flags, Replied, Draft, Hidden, Response)
@@ -79,21 +78,20 @@ summary database number = do
     None -> Ok None
     Some known -> do
       answered <-? is-answered database number
-      people <-? each-ok (persons database) (store/roles known.people)
+      people <-? sqlite/query database sql/people number
       copies <-? sqlite/query database sql/copies number
-      let role at = option/from [] (list/nth at people)
+      let those role = list/filter-map (in-role role) people
       Ok (Some (Summary
         { number, hash = known.hash, conversation = known.conversation, thread = known.thread, date = known.date
         , flags = known.flags, answered, message-id = known.message-id, subject = known.subject
-        , from = role 0, to = role 1, cc = role 2, bcc = role 3
+        , from = those From, to = those To, cc = those Cc, bcc = those Bcc
         , files = list/filter (\one -> one /= "") (scan/string-split-on "\n" known.files)
         , copies = map (\one -> Copy { folder = one.path, name = one.name, kind = one.kind }) copies
         }))
 
-persons: Ref Index -> List PersonNumber -> [IO] Result Error (List Person)
-persons database numbers = do
-  found <-? sqlite/query-each database sql/person numbers
-  Ok (map (\one -> Person { address = one.address, name = one.name, mine = one.mine }) (option/cat-options found))
+-- | The person of a row, if it's one in this role.
+in-role: Role -> sql/PeopleRow -> Option Person
+in-role role one = if one.role == role then Some (Person { address = one.address, name = one.name, mine = one.mine }) else None
 
 -- IDs
 

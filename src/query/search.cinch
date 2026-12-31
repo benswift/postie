@@ -427,10 +427,10 @@ expression column said more =
 
 roles: Header -> String
 roles header = case header of
-  From -> "1"
-  To -> "2, 4"
-  Cc -> "3"
-  With -> "1, 2, 3, 4"
+  From -> "'from'"
+  To -> "'to', 'bcc'"
+  Cc -> "'cc'"
+  With -> "'from', 'to', 'cc', 'bcc'"
 
 -- | A condition on `person q`. Each word of a name can be part of a longer one, but for
 -- those of one or two letters, which would be part of too many.
@@ -501,7 +501,7 @@ people database limit wanted = do
     repeats = "(q.name GLOB '*@*' AND q.name NOT GLOB '* *')"
     each-of-them = string/concat-all
       [ "SELECT address, iif(repeats, '', name), mine, written, last, count(*) OVER () FROM (SELECT q.address AS address, q.name AS name, q.mine AS mine, ", repeats, " AS repeats"
-      , ", max(max(iif(y.role > 1 AND m.flags & ", bits [Mine], ", m.date, NULL))) OVER (PARTITION BY q.address) AS written, max(max(m.date)) OVER (PARTITION BY q.address) AS last"
+      , ", max(max(iif(y.role <> 'from' AND m.flags & ", bits [Mine], ", m.date, NULL))) OVER (PARTITION BY q.address) AS written, max(max(m.date)) OVER (PARTITION BY q.address) AS last"
       , ", row_number() OVER (PARTITION BY q.address ORDER BY q.name = '' OR ", repeats, ", count(*) DESC, q.id) AS place"
       , " FROM person q CROSS JOIN party y ON y.person = q.id CROSS JOIN message m ON m.id = y.message WHERE m.flags & ", bits [Hidden], " = 0 AND " ]
   found <-? fragment/query database (plain each-of-them <> who-is (Named wanted)

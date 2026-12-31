@@ -47,7 +47,6 @@ CREATE TABLE detail (
   digest INTEGER NOT NULL,      -- the same for copies of one message alone
   message_id TEXT,
   subject TEXT NOT NULL,
-  people TEXT NOT NULL,         -- numbers of `person`: those in From, To, Cc and Bcc
   files TEXT NOT NULL,          -- a line for each attachment
   names BLOB NOT NULL,          -- its rows in `name`
   pieces BLOB NOT NULL,         -- hashes of the pieces of what its sender wrote
@@ -64,13 +63,16 @@ CREATE TABLE person (
   UNIQUE (address, name)
 ) STRICT;
 
+-- Who a message is from and to
 CREATE TABLE party (
-  person INTEGER NOT NULL,
-  role INTEGER NOT NULL,        -- 1 to 4 for From, To, Cc and Bcc
   message INTEGER NOT NULL,
-  PRIMARY KEY (person, role, message)
+  -- With IN, SQLite would make a temporary table for every row that's added
+  role TEXT NOT NULL CHECK (role = 'from' OR role = 'to' OR role = 'cc' OR role = 'bcc'),
+  place INTEGER NOT NULL,       -- among those in this role
+  person INTEGER NOT NULL,
+  PRIMARY KEY (message, role, place)
 ) STRICT, WITHOUT ROWID;
-CREATE INDEX party_message ON party (message);
+CREATE INDEX party_person ON party (person, role, message);
 
 -- What links the messages of a conversation: hashes of Message-IDs and Thread-Indexes
 CREATE TABLE name (hash INTEGER PRIMARY KEY, conversation INTEGER NOT NULL) STRICT;

@@ -13,6 +13,7 @@
 -- type: place.folder FolderNumber
 -- type: person.id PersonNumber
 -- type: party.person PersonNumber
+-- enum: party.role Role
 -- type: folder.kind Kind
 -- type: message.flags Flags
 -- type: person.mine Bool
@@ -79,15 +80,15 @@ INSERT OR IGNORE INTO place (id, folder, message, name) VALUES (:id, :folder, :m
 INSERT INTO message (id, hash, conversation, date, flags, position) VALUES (:id, :hash, :conversation, :date, :flags, :position);
 
 -- name: add-detail
-INSERT INTO detail (message, digest, message_id, subject, people, files, names, pieces, loose)
-VALUES (:message, :digest, :message_id, :subject, :people, :files, :names, :pieces, :loose);
+INSERT INTO detail (message, digest, message_id, subject, files, names, pieces, loose)
+VALUES (:message, :digest, :message_id, :subject, :files, :names, :pieces, :loose);
 
 -- name: add-words
 -- takes: message MessageNumber, subject UTF8, people UTF8, text UTF8, rest UTF8, file UTF8
 INSERT INTO word (rowid, subject, people, text, rest, file) VALUES (:message, :subject, :people, :text, :rest, :file);
 
 -- name: add-party
-INSERT OR IGNORE INTO party (person, role, message) VALUES (:person, :role, :message);
+INSERT INTO party (message, role, place, person) VALUES (:message, :role, :place, :person);
 
 -- name: add-answer
 INSERT OR IGNORE INTO answer (parent, message) VALUES (:parent, :message);
@@ -212,12 +213,12 @@ SELECT name FROM place WHERE id = :id;
 
 -- name: summary
 -- gives: thread INTEGER
-SELECT m.hash, m.conversation, m.date, m.flags, d.message_id, d.subject, d.people, d.files,
+SELECT m.hash, m.conversation, m.date, m.flags, d.message_id, d.subject, d.files,
   (SELECT hash FROM message WHERE conversation = m.conversation ORDER BY date, id LIMIT 1) AS thread
 FROM message m JOIN detail d ON d.message = m.id WHERE m.id = :id;
 
--- name: person
-SELECT address, name, mine FROM person WHERE id = :id;
+-- name: people
+SELECT y.role, q.address, q.name, q.mine FROM party y JOIN person q ON q.id = y.person WHERE y.message = :message ORDER BY y.role, y.place;
 
 -- The hashes on either side of a message's own
 -- name: neighbours
@@ -245,4 +246,4 @@ SELECT id, path, kind FROM folder ORDER BY path;
 SELECT count(*) FROM (SELECT 1 FROM word WHERE word MATCH :expression LIMIT 50000);
 
 -- name: count-messages-of
-SELECT count(*) FROM party WHERE person = :person;
+SELECT count(DISTINCT message) FROM party WHERE person = :person;

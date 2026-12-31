@@ -14,6 +14,7 @@ import sqlite as sqlite
 import sqlite (Conn, Error)
 import text/scan as scan
 
+import cursor
 import files (Own)
 import files as files
 import index/among as among
@@ -24,7 +25,7 @@ import index/entry as entry
 import index/entry (Entry)
 import index/number (Number, ConversationNumber, FolderNumber, MessageNumber, PersonNumber)
 import index/sql as sql
-import index/sql (Index)
+import index/sql (Index, Role, From, To, Cc, Bcc)
 import index/words as words
 import lists
 import mail/address (Address)
@@ -36,7 +37,7 @@ import mail/maildir as maildir
 import strings
 
 export Source (..), About (..), Problem (..), create, open-index, about, complete
-export Place (..), folder-number, put, pass-over, move, forget, mixed-with, roles
+export Place (..), folder-number, put, pass-over, move, forget, mixed-with
 export members, others-say, reword
 
 -- | What an index is made from: a maildir, and the owner's addresses in lower case.
@@ -241,15 +242,14 @@ add database mine date new = do
     is-elsewhere = among/among said (map (\one -> one.loose) before)
     is-mine = any (\one -> list/elem (scan/string-downcase-ascii one.email) mine) new.from
   _ <-? (if any is-elsewhere said then soil database False conversation else Ok ())
-  people <-? each-ok (each-ok (person-number database mine)) [new.from, new.to, new.cc, new.bcc]
   _ <-? sqlite/exec database sql/add-message (sql/AddMessageParams
     { id, hash = new.hash, conversation, date, flags = if is-mine then flag/add Mine new.flags else new.flags, position = new.position })
   _ <-? sqlite/exec database sql/add-detail (sql/AddDetailParams
     { message = id, digest = new.digest, message-id = new.message-id, subject = new.subject
-    , people = string/join (map (\role -> string/join (map (\(Number one) -> string/from-i64 one) role) ",") people) ";", files = string/join new.files "\n"
+    , files = string/join new.files "\n"
     , names = ident/packed new.names, pieces = here.pieces, loose = among/packed found.loose })
   _ <-? insert-words database id new found
-  _ <-? sqlite/exec-each database sql/add-party (parties id people 1)
+  _ <-? each-ok (add-parties database mine id) [(From, new.from), (To, new.to), (Cc, new.cc), (Bcc, new.bcc)]
   _ <-? note-answers database id is-mine new
   Ok id
 
@@ -265,10 +265,10 @@ insert-words database id new found =
   let texts = entry/texts new found.words
   in sqlite/exec database sql/add-words (sql/AddWordsParams { message = id, subject = texts.subject, people = texts.people, text = texts.text, rest = texts.rest, file = texts.files })
 
-parties: MessageNumber -> List (List PersonNumber) -> I64 -> List sql/AddPartyParams
-parties message people role = case people of
-  [] -> []
-  here : rest -> map (\person -> sql/AddPartyParams { person, role, message }) here <> parties message rest (wrapping-add-i64 role 1)
+add-parties: Ref Index -> (mine: List String) -> MessageNumber -> (Role, List Address) -> [IO] Result Error Unit
+add-parties database mine message (role, them) = do
+  people <-? each-ok (person-number database mine) them
+  sqlite/exec-each database sql/add-party (map (\(place, person) -> sql/AddPartyParams { message, role, place = cursor/signed place, person }) (list/indexed people))
 
 person-number: Ref Index -> (mine: List String) -> Address -> [IO] Result Error PersonNumber
 person-number database mine one = do
@@ -383,11 +383,6 @@ drop-or-refresh database id = do
           _ <-? each-ok (\statement -> sqlite/exec database statement id)
             [sql/remove-parties, sql/remove-answers, sql/remove-words, sql/remove-detail, sql/remove-message]
           Ok (Some known.conversation)
-
--- | The numbers of people in each role, as `detail` has them. Roles at the end that nobody
--- has can be missing.
-roles: String -> List (List PersonNumber)
-roles written = map (\role -> map Number (list/filter-map strings/number (scan/string-split-on "," role))) (scan/string-split-on ";" written)
 
 -- | Name and divide a conversation again after messages have left it.
 regroup: Ref Index -> ConversationNumber -> [IO] Result Error Unit

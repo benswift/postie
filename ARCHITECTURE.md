@@ -39,8 +39,8 @@ in `src/index/sql.cinch` when the tables change, or what is stored of a message.
 - An ID that people write is the start of a hash of the Message-ID, or of the
   whole file if there is none (`src/index/ident.cinch`).
 - `person` has every way in which a name and an address are written, and `party`
-  links those to messages. A name is looked for in `person`, which is small, so
-  any part of a name can match.
+  says who is in the From, To, Cc and Bcc of a message, in order. A name is
+  looked for in `person`, which is small, so any part of a name can match.
 - `word` is the full-text table. It keeps no text (`content = ''`), so `find`
   and `read` get what they show from the files.
 - `word` splits its text at spaces alone. `src/index/words.cinch` decides what a

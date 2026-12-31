@@ -19,9 +19,8 @@ class Message:
     names: tuple[int, ...]
     pieces: tuple[int, ...]
     loose: tuple[int, ...]
-    people: list[list[Person]]
     places: set[tuple[str, str]] = field(default_factory=set)
-    roles: set[tuple[Person, int]] = field(default_factory=set)
+    people: set[tuple[str, int, Person]] = field(default_factory=set)
     words: defaultdict[str, list[tuple[int, str]]] = field(
         default_factory=lambda: defaultdict(list)
     )
@@ -61,9 +60,9 @@ def contents(path: Path) -> Contents:
         }
         messages: dict[Key, Message] = {}
         together: defaultdict[int, set[Key]] = defaultdict(set)
-        for id, conversation, *plain, names, pieces, loose, those in rows(
+        for id, conversation, *plain, names, pieces, loose in rows(
             "SELECT id, conversation, date, flags, position, message_id, subject, files, names,"
-            " pieces, loose, people FROM message JOIN detail ON message = id"
+            " pieces, loose FROM message JOIN detail ON message = id"
         ):
             together[conversation].add(keys[id])
             messages[keys[id]] = Message(
@@ -71,15 +70,14 @@ def contents(path: Path) -> Contents:
                 numbers(names, "<q"),
                 numbers(pieces, "<I"),
                 numbers(loose, "<I"),
-                [[people[int(one)] for one in role.split(",") if one] for role in those.split(";")],
             )
         not_messages: set[tuple[str, str]] = set()
         for folder, name, message in rows(
             "SELECT path, name, message FROM place JOIN folder ON folder.id = place.folder"
         ):
             (messages[keys[message]].places if message else not_messages).add((folder, name))
-        for person, role, message in rows("SELECT person, role, message FROM party"):
-            messages[keys[message]].roles.add((people[person], role))
+        for message, role, place, person in rows("SELECT message, role, place, person FROM party"):
+            messages[keys[message]].people.add((role, place, people[person]))
         rows("CREATE VIRTUAL TABLE temp.spelled USING fts5vocab(main, word, instance)")
         for word, message, column, offset in rows(
             "SELECT term, doc, col, offset FROM temp.spelled ORDER BY doc, col, offset"
