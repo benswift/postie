@@ -441,7 +441,7 @@ flowing source at stop owed place out =
       in if c <= 32 then
           let past = cursor/run is-white source next
           in flowing source past stop (if owed == Nothing then Space else owed) place out
-        else if c == 194 && cursor/byte-at source next == 160 then
+        else if c == 0xC2 && cursor/byte-at source next == 0xA0 then
           let past = at + 2
           in flowing source past stop (if owed == Nothing then Space else if owed == Break then Spaced else owed) place out
         else
@@ -465,7 +465,7 @@ stretch-end source at spaced =
       let
         c = cursor/byte-at-i64 source at
         next = wrapping-add-i64 at 1
-      in if c > 32 && c /= code '<' && c /= code '&' && c /= 194 then stretch-end source next False
+      in if c > 32 && c /= code '<' && c /= code '&' && c /= 0xC2 then stretch-end source next False
         else if c == code ' ' && not spaced then stretch-end source next True
         else at
     else at

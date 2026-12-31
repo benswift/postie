@@ -30,7 +30,7 @@ shown: Char -> Option Char
 shown letter =
   let code = char/code letter
   in if code >= 32 && code < 127 then Some letter
-    else if (code >= 9 && code <= 13) || code == 133 || code == 8232 || code == 8233 then Some ' '
+    else if (code >= 9 && code <= 13) || code == 0x85 || code == 0x2028 || code == 0x2029 then Some ' '
     else if code < 32 || is-unseen code then None
     else Some letter
 
@@ -38,7 +38,7 @@ shown letter =
 -- out hidden text.
 is-unseen: Nat -> Bool
 is-unseen code =
-  if code < 8203 then
-    code <= 159 || code == 173 || code == 847 || code == 1564 || code == 4447 || code == 4448 || code == 6068 || code == 6069 || (code >= 6155 && code <= 6158)
-  else code <= 8207 || (code >= 8232 && code <= 8238) || (code >= 8288 && code <= 8303) || code == 10240 || code == 12644 || code == 65279 || code == 65440
-    || (code >= 65529 && code <= 65531) || (code >= 917504 && code <= 921599)
+  if code < 0x200B then
+    code <= 0x9F || code == 0xAD || code == 0x34F || code == 0x61C || code == 0x115F || code == 0x1160 || code == 0x17B4 || code == 0x17B5 || (code >= 0x180B && code <= 0x180E)
+  else code <= 0x200F || (code >= 0x2028 && code <= 0x202E) || (code >= 0x2060 && code <= 0x206F) || code == 0x2800 || code == 0x3164 || code == 0xFEFF || code == 0xFFA0
+    || (code >= 0xFFF9 && code <= 0xFFFB) || (code >= 0xE0000 && code <= 0xE0FFF)
