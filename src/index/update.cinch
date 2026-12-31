@@ -90,17 +90,20 @@ take-in database before most report known = do
   now <- clock/wall-ns
   latest <- folders/fetched source.maildir found.folders
   let gone = list/filter (\path -> not (list/elem path found.folders)) (map fst known)
-  looked <-? each-ok (\path -> look database source (list/lookup path known) path) (found.folders <> (if list/is-empty found.problems then gone else []))
+  looked <-? each-ok (look database source known) (found.folders <> (if list/is-empty found.problems then gone else []))
   let changed = list/filter-map (\one -> one.changed) looked
   renamed <-? rename database changed
-  waiting <- in-order source (list/filter (\place -> not (renamed.is-new place.id)) (list/concat-map (\one -> one.fresh) changed))
+  let
+    is-old = among/held (map fst renamed)
+    is-new = among/held (map (\(_, place) -> place.id) renamed)
+  waiting <- in-order source (list/filter (\place -> not (is-new place.id)) (list/concat-map (\one -> one.fresh) changed))
   let
     total = count waiting
     too-many = option/maybe False (\limit -> total > limit) most
-    lost = list/filter (\id -> not (renamed.is-old id)) (list/concat-map (\one -> one.lost) changed)
+    lost = list/filter (\id -> not (is-old id)) (list/concat-map (\one -> one.lost) changed)
     fetched = map seconds latest
     problems = found.problems <> list/concat-map (\one -> one.problems) looked
-    tally = Tally { read = if too-many then 0 else total, renamed = renamed.count, lost = if too-many then 0 else count lost, left = if too-many then total else 0, fetched, problems }
+    tally = Tally { read = if too-many then 0 else total, renamed = count renamed, lost = if too-many then 0 else count lost, left = if too-many then total else 0, fetched, problems }
   if too-many || (list/is-empty changed && before.complete) then Ok tally else do
     others <-? read-all database source report total 0 (in-groups 4000 waiting)
     again <-? store/mixed-with database lost
@@ -117,17 +120,13 @@ take-in database before most report known = do
 seconds: I64 -> I64
 seconds time = wrapping-u64-to-i64 (div-u64 (wrapping-i64-to-u64 time) 1000000000)
 
--- | Files that only got another name, and tests for their hashes before and after.
-data Renamed = { count: I64, is-old: I64 -> Bool, is-new: I64 -> Bool }
-
-rename: Ref Index -> List Changed -> [IO] Result Error Renamed
+-- | Note which files only got another name, and give their hashes before that and where they are.
+rename: Ref Index -> List Changed -> [IO] Result Error (List (I64, Place))
 rename database changed = do
   paired <-? each-ok (renames database) changed
   let pairs = list/concat paired
-  _ <-? (if list/is-empty pairs then Ok () else sqlite/transaction database (\_ -> do
-    _ <-? each-ok (\(id, place) -> store/move database id place) pairs
-    Ok ()))
-  Ok (Renamed { count = count pairs, is-old = among/held (map fst pairs), is-new = among/held (map (\(_, place) -> place.id) pairs) })
+  _ <-? (if list/is-empty pairs then Ok [] else sqlite/transaction database (\_ -> each-ok (\(id, place) -> store/move database id place) pairs))
+  Ok pairs
 
 readable: String -> Bool -> [IO] Result String Unit
 readable root full = do
@@ -143,15 +142,15 @@ readable root full = do
 data Looked = { changed: Option Changed, problems: List String }
 
 -- | List a folder if its stamp isn't the last one.
-look: Ref Index -> Source -> Option String -> String -> [IO] Result Error Looked
-look database source last path = do
+look: Ref Index -> Source -> (known: List (String, String)) -> String -> [IO] Result Error Looked
+look database source known path = do
   let
     directory = folders/below source.maildir path
     problem why = Ok (Looked { changed = None, problems = [concat-all [directory, ": ", why]] })
   stamped <- folders/stamp directory
   case stamped of
     Err why -> problem why
-    Ok stamp -> if last == Some stamp then Ok (Looked { changed = None, problems = [] }) else do
+    Ok stamp -> if list/lookup path known == Some stamp then Ok (Looked { changed = None, problems = [] }) else do
       listed <- folders/listing 3 directory
       case listed of
         Err why -> problem why
