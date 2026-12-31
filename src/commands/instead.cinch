@@ -2,10 +2,12 @@
 import algebra/semigroup
 import data/char as char
 import data/list as list
+import data/nat (to-i64)
 import data/option as option
 import data/string (concat-all)
 import data/string as string
 
+import mail/byte as byte
 import options (Given)
 import strings
 
@@ -29,8 +31,8 @@ for-shell text =
 
 is-plain: Char -> Bool
 is-plain letter =
-  let code = char/code letter
-  in (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code > 159 || list/elem letter ['-', '_', '.', '/', ':', '@', '%', '+', '=', ',']
+  let code = to-i64 (char/code letter)
+  in byte/is-letter code || byte/is-digit code || code > 159 || list/elem letter ['-', '_', '.', '/', ':', '@', '%', '+', '=', ',']
 
 -- | The arguments of a command without the options that agents know from `mu`: with
 -- postie's, where it has some that do the same, and none where it needs none. Its lines

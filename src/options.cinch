@@ -6,9 +6,9 @@ import data/list as list
 import data/option as option
 import data/string (concat-all)
 import data/string as string
-import text/scan as scan
 
 import cursor as cursor
+import mail/byte as byte
 import spelling as spelling
 import strings
 
@@ -60,9 +60,7 @@ without-dashes word = option/from word (option/or-else (strings/after "--" word)
 
 -- | Whether a dash has a letter after it. Nobody searches for one letter.
 is-letter: String -> Bool
-is-letter word =
-  let byte = cursor/byte-at (string/to-bytes (scan/string-downcase-ascii word)) 1
-  in byte >= 97 && byte <= 122
+is-letter word = byte/is-letter (cursor/byte-at (string/to-bytes word) 1)
 
 -- | The number in `-n50`.
 count-in: String -> Option String
