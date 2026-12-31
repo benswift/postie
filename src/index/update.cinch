@@ -30,7 +30,7 @@ import index/scan as folders
 import index/sql as sql
 import index/sql (Index)
 import index/store as store
-import index/store (Place, Member)
+import index/store (Source, About, Place, Member)
 import lists
 import mail/date as date
 import mail/flag as flag
@@ -39,17 +39,7 @@ import mail/header as header
 import mail/maildir as maildir
 import strings
 
-export Session (..), Tally (..), Progress (..), update
-
--- | What stays the same during an update.
-data Session =
-  { mine: List String
-  -- ^ the owner's addresses, in lower case
-  , root: String
-  -- ^ of the maildir
-  , most: I64
-  -- ^ how many new files to read
-  }
+export Tally (..), Progress (..), update
 
 data Tally =
   { read: I64
@@ -58,7 +48,7 @@ data Tally =
   -- ^ what was done, in files
   , left: I64
   -- ^ how many new files there are, if that was too many to read
-  , fetched: I64
+  , fetched: Option I64
   -- ^ when mail was last fetched, in seconds since 1970
   , problems: List String
   -- ^ what couldn't be read
@@ -78,47 +68,49 @@ largest = 1000000000
 -- | A folder that has changed.
 data Changed = { folder: I64, stamp: String, fresh: List Place, lost: List I64 }
 
--- | Take in what changed. It's an error if the maildir can't be read, or if there's nothing
--- in it although the index has messages. Then it's likely on a disk that isn't there, and
--- the messages aren't gone.
-update: Ref Index -> Session -> (Progress -> [IO] Unit) -> [IO] Result String Tally
-update database session report = do
+-- | Take in what changed, unless that's more new files than `most`. It's an error if the
+-- maildir can't be read, or if there's nothing in it although the index has messages. Then
+-- it's likely on a disk that isn't there, and the messages aren't gone.
+update: Ref Index -> Option I64 -> (Progress -> [IO] Unit) -> [IO] Result String Tally
+update database most report = do
+  described <- store/about database
+  before <-? map-err sqlite/message described
   asked <- sqlite/query database sql/stamps ()
   stamps <-? map-err sqlite/message asked
-  _ <-? readable session.root (not (list/is-empty stamps))
-  done <- take-in database session report (map (\one -> (one.path, one.stamp)) stamps)
+  _ <-? readable before.source.maildir (not (list/is-empty stamps))
+  done <- take-in database before most report (map (\one -> (one.path, one.stamp)) stamps)
   map-err sqlite/message done
 
 -- | The same for a maildir that can be read, with the folders that the index knows and their
 -- stamps.
-take-in: Ref Index -> Session -> (Progress -> [IO] Unit) -> List (String, String) -> [IO] Result Error Tally
-take-in database session report known = do
-  found <- folders/folders session.root
+take-in: Ref Index -> About -> Option I64 -> (Progress -> [IO] Unit) -> List (String, String) -> [IO] Result Error Tally
+take-in database before most report known = do
+  let source = before.source
+  found <- folders/folders source.maildir
   now <- clock/wall-ns
-  latest <- folders/fetched session.root found.folders
+  latest <- folders/fetched source.maildir found.folders
   let gone = list/filter (\path -> not (list/elem path found.folders)) (map fst known)
-  looked <-? each-ok (\path -> look database session (list/lookup path known) path) (found.folders <> (if list/is-empty found.problems then gone else []))
+  looked <-? each-ok (\path -> look database source (list/lookup path known) path) (found.folders <> (if list/is-empty found.problems then gone else []))
   let changed = list/filter-map (\one -> one.changed) looked
   renamed <-? rename database changed
-  waiting <- in-order session (list/filter (\place -> not (renamed.is-new place.id)) (list/concat-map (\one -> one.fresh) changed))
-  whole <-? store/setting database "complete"
+  waiting <- in-order source (list/filter (\place -> not (renamed.is-new place.id)) (list/concat-map (\one -> one.fresh) changed))
   let
     total = count waiting
-    too-many = total > session.most
+    too-many = option/maybe False (\limit -> total > limit) most
     lost = list/filter (\id -> not (renamed.is-old id)) (list/concat-map (\one -> one.lost) changed)
-    fetched = seconds latest
+    fetched = map seconds latest
     problems = found.problems <> list/concat-map (\one -> one.problems) looked
     tally = Tally { read = if too-many then 0 else total, renamed = renamed.count, lost = if too-many then 0 else count lost, left = if too-many then total else 0, fetched, problems }
-  if too-many || (list/is-empty changed && option/is-some whole) then Ok tally else do
-    others <-? read-all database session report total 0 (in-groups 4000 waiting)
+  if too-many || (list/is-empty changed && before.complete) then Ok tally else do
+    others <-? read-all database source report total 0 (in-groups 4000 waiting)
     again <-? store/mixed-with database lost
     _ <-? each-ok (\some -> sqlite/transaction database (\_ -> store/forget database some)) (in-groups 4000 lost)
-    _ <-? (if list/is-empty again then Ok () else read-again database session again)
-    _ <-? settle-all database session report
-    _ <-? (if option/is-some whole then Ok () else store/complete database)
+    _ <-? (if list/is-empty again then Ok () else read-again database source again)
+    _ <-? settle-all database source report
+    _ <-? (if before.complete then Ok () else store/complete database)
     _ <-? sqlite/transaction database (\_ -> do
       _ <-? sqlite/exec-each database sql/set-stamp (map (\one -> sql/SetStampParams { stamp = lasting (wrapping-u64-to-i64 now) one.stamp, id = one.folder }) changed)
-      _ <-? store/set database "fetched" (string/from-i64 fetched)
+      _ <-? sqlite/exec database sql/set-fetched fetched
       sqlite/exec database sql/remove-empty-folders ())
     Ok ({ ..tally, problems = problems <> others })
 
@@ -151,10 +143,10 @@ readable root full = do
 data Looked = { changed: Option Changed, problems: List String }
 
 -- | List a folder if its stamp isn't the last one.
-look: Ref Index -> Session -> Option String -> String -> [IO] Result Error Looked
-look database session last path = do
+look: Ref Index -> Source -> Option String -> String -> [IO] Result Error Looked
+look database source last path = do
   let
-    directory = folders/below session.root path
+    directory = folders/below source.maildir path
     problem why = Ok (Looked { changed = None, problems = [concat-all [directory, ": ", why]] })
   stamped <- folders/stamp directory
   case stamped of
@@ -197,16 +189,16 @@ renames database one =
 
 -- | New files by the date of their messages. A message then comes after those that it
 -- quotes, or nearly always, and needn't be read again on their account.
-in-order: Session -> List Place -> [IO] List Place
-in-order session found = do
+in-order: Source -> List Place -> [IO] List Place
+in-order source found = do
   dated <- each (\place -> do
-    start <- files/head 16384 (path-of session place)
+    start <- files/head 16384 (path-of source place)
     (date-in start, place)) found
   let sorted = list/sort-by (on order fst) dated
   map snd sorted
 
-path-of: Session -> Place -> String
-path-of session place = concat-all [folders/below session.root place.path, "/", place.name]
+path-of: Source -> Place -> String
+path-of source place = concat-all [folders/below source.maildir place.path, "/", place.name]
 
 -- | The date in the first bytes of a message. One without a date goes last.
 date-in: Bytes -> I64
@@ -221,21 +213,21 @@ date-in start =
 -- Reading
 
 -- | Read files, a group of them in each transaction. The result says what went wrong.
-read-all: Ref Index -> Session -> (Progress -> [IO] Unit) -> I64 -> I64 -> List (List Place) -> [IO] Result Error (List String)
-read-all database session report total done groups = case groups of
+read-all: Ref Index -> Source -> (Progress -> [IO] Unit) -> I64 -> I64 -> List (List Place) -> [IO] Result Error (List String)
+read-all database source report total done groups = case groups of
   [] -> Ok []
   group : rest -> do
     report (Reading done total)
-    here <-? sqlite/transaction database (\_ -> each-ok (read-one database session) group)
-    others <-? read-all database session report total (wrapping-add-i64 done (count group)) rest
+    here <-? sqlite/transaction database (\_ -> each-ok (read-one database source) group)
+    others <-? read-all database source report total (wrapping-add-i64 done (count group)) rest
     Ok (option/cat-options here <> others)
 
 -- | Read a file and put it in the index. One that isn't there any more has moved, and the
 -- next update finds it.
-read-one: Ref Index -> Session -> Place -> [IO] Result Error (Option String)
-read-one database session place = do
-  let path = path-of session place
-  found <- entry-of session path
+read-one: Ref Index -> Source -> Place -> [IO] Result Error (Option String)
+read-one database source place = do
+  let path = path-of source place
+  found <- entry-of source path
   case found of
     Err Missing -> Ok None
     Err (Unreadable why) -> Ok (Some (concat-all [path, ": ", why]))
@@ -243,14 +235,14 @@ read-one database session place = do
       _ <-? store/pass-over database place
       Ok (Some (concat-all [path, ": ", why]))
     Ok (entry, written) -> do
-      _ <-? store/put database session.mine place written entry
+      _ <-? store/put database source.mine place written entry
       Ok None
 
 -- | Take files out and read them afresh.
-read-again: Ref Index -> Session -> List Place -> [IO] Result Error Unit
-read-again database session places = sqlite/transaction database (\_ -> do
+read-again: Ref Index -> Source -> List Place -> [IO] Result Error Unit
+read-again database source places = sqlite/transaction database (\_ -> do
   _ <-? store/forget database (map (\one -> one.id) places)
-  _ <-? each-ok (read-one database session) places
+  _ <-? each-ok (read-one database source) places
   Ok ())
 
 -- | Why there's no message in a file. Only a useless one never will be.
@@ -261,8 +253,8 @@ data Obstacle
 
 -- | What the index needs of a file, and when that was written, in seconds. Anything can be
 -- read as a message, but a file that's too large or doesn't start with headers isn't one.
-entry-of: Session -> String -> [IO] Result Obstacle (Entry, I64)
-entry-of session path = do
+entry-of: Source -> String -> [IO] Result Obstacle (Entry, I64)
+entry-of source path = do
   details <- files/details path
   case details of
     Err why -> Err (Unreadable why)
@@ -278,33 +270,33 @@ entry-of session path = do
 
 -- | Compare the quotes of every conversation that needs it, some conversations in each
 -- transaction.
-settle-all: Ref Index -> Session -> (Progress -> [IO] Unit) -> [IO] Result Error Unit
-settle-all database session report = do
+settle-all: Ref Index -> Source -> (Progress -> [IO] Unit) -> [IO] Result Error Unit
+settle-all database source report = do
   dirty <-? sqlite/query database sql/dirty ()
-  settle-some database session report (count dirty) (in-groups 100 (map (\one -> (one.conversation, one.entirely)) dirty))
+  settle-some database source report (count dirty) (in-groups 100 (map (\one -> (one.conversation, one.entirely)) dirty))
 
-settle-some: Ref Index -> Session -> (Progress -> [IO] Unit) -> I64 -> List (List (ConversationNumber, Bool)) -> [IO] Result Error Unit
-settle-some database session report left groups = case groups of
+settle-some: Ref Index -> Source -> (Progress -> [IO] Unit) -> I64 -> List (List (ConversationNumber, Bool)) -> [IO] Result Error Unit
+settle-some database source report left groups = case groups of
   [] -> Ok ()
   group : rest -> do
     report (Comparing left)
     _ <-? sqlite/transaction database (\_ -> do
-      _ <-? each-ok (settle database session) group
+      _ <-? each-ok (settle database source) group
       Ok ())
-    settle-some database session report (wrapping-sub-i64 left (count group)) rest
+    settle-some database source report (wrapping-sub-i64 left (count group)) rest
 
-settle: Ref Index -> Session -> (ConversationNumber, Bool) -> [IO] Result Error Unit
-settle database session (conversation, entirely) = do
+settle: Ref Index -> Source -> (ConversationNumber, Bool) -> [IO] Result Error Unit
+settle database source (conversation, entirely) = do
   members <-? store/members database conversation
-  _ <-? settle-from database session entirely [] [] members
+  _ <-? settle-from database source entirely [] [] members
   sqlite/exec database sql/clean conversation
 
 -- | Go through the messages of a conversation in order. What each of them quotes counts for
 -- those after it, so if one of them gives up a quote (`gone`), a later one may have to take
 -- it on. That can only be the message that says the same itself, because for all others
 -- it's still elsewhere.
-settle-from: Ref Index -> Session -> Bool -> (gone: List I64) -> List Member -> List Member -> [IO] Result Error Unit
-settle-from database session entirely gone before after = case after of
+settle-from: Ref Index -> Source -> Bool -> (gone: List I64) -> List Member -> List Member -> [IO] Result Error Unit
+settle-from database source entirely gone before after = case after of
   [] -> Ok ()
   one : rest -> do
     let
@@ -313,15 +305,15 @@ settle-from database session entirely gone before after = case after of
       is-elsewhere = among/among loose others
       is-own = among/among gone [one.pieces]
       has-changed = flag/has Quoting one.flags && (entirely || any is-elsewhere loose || any is-own gone)
-    current <-? (if has-changed then compared database session one others else Ok one)
+    current <-? (if has-changed then compared database source one others else Ok one)
     let is-left = among/held (among/unpacked current.loose)
-    settle-from database session entirely (list/filter (\each -> not (is-left each)) loose <> gone) (current : before) rest
+    settle-from database source entirely (list/filter (\each -> not (is-left each)) loose <> gone) (current : before) rest
 
 -- | Read a message again, and index those of its quotes that no other message has.
-compared: Ref Index -> Session -> Member -> List Bytes -> [IO] Result Error Member
-compared database session one others = do
+compared: Ref Index -> Source -> Member -> List Bytes -> [IO] Result Error Member
+compared database source one others = do
   copies <-? sqlite/query database sql/copies one.id
-  found <- first-entry session (map (\copy -> concat-all [folders/below session.root copy.path, "/", copy.name]) copies)
+  found <- first-entry source (map (\copy -> concat-all [folders/below source.maildir copy.path, "/", copy.name]) copies)
   case found of
     None -> Ok one
     Some entry -> do
@@ -332,11 +324,11 @@ compared database session one others = do
         _ <-? store/reword database one.id entry rest
         Ok ({ ..one, loose })
 
-first-entry: Session -> List String -> [IO] Option Entry
-first-entry session paths = case paths of
+first-entry: Source -> List String -> [IO] Option Entry
+first-entry source paths = case paths of
   [] -> None
   path : rest -> do
-    found <- entry-of session path
+    found <- entry-of source path
     case found of
       Ok (entry, _) -> Some entry
-      Err _ -> first-entry session rest
+      Err _ -> first-entry source rest

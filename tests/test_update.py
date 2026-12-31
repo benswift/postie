@@ -36,6 +36,12 @@ def test_an_index_is_only_made_on_request(world: World) -> None:
     assert stat.S_IMODE(world.index.stat().st_mode) == 0o600
 
 
+def test_an_empty_maildir_has_no_known_time(world: World) -> None:
+    assert world.make().text == "Nothing new; as of no known time\n"
+    assert world.says("find", "tea").startswith("No messages; as of no known time\n")
+    assert world.objects("find", "tea")[-1]["as_of"] is None
+
+
 def test_the_usual_places(world: World) -> None:
     world.put(letter(ALICE, HOME, "Tea", "Tea?", name="tea"))
     world.run("update", "--me=me@example.com", POSTIE_INDEX="")
@@ -113,7 +119,7 @@ def test_another_versions_index_is_made_again(world: World) -> None:
     world.make()
     before = index.contents(world.index)
     with sqlite3.connect(world.index) as database:
-        database.execute("UPDATE property SET value = '0' WHERE name = 'version'")
+        database.execute("PRAGMA user_version = 4")
     database.close()
     assert world.fails("find", "tea") == (
         "postie: another version of postie made the index, so it has to be made again\nTry: postie update\n"

@@ -2,6 +2,7 @@
 import algebra/semigroup
 import data/list as list
 import data/option as option
+import data/result as result
 import data/string (concat-all)
 import data/string as string
 import sqlite as sqlite
@@ -15,7 +16,7 @@ import files (Own)
 import files as files
 import index/sql (Index)
 import index/store as store
-import index/store (Problem, Absent, Outdated, Broken)
+import index/store (Source, Problem, Absent, Outdated, Broken)
 import index/update as update
 import index/update (Progress, Reading, Comparing, Tally)
 import lists
@@ -36,19 +37,15 @@ run given =
     outcome <-? session/about "the index" (files/alone (files/beside path ".lock") (\_ -> locked path given))
     outcome
 
--- | What an index is made with: the maildir, and the owner's addresses.
-data Source = { root: String, mine: String }
-
 -- | Bring the index up to date, or make a new one if there's none that will do.
 locked: Own -> Given -> [IO] Result Failure Unit
 locked path given = do
   before <- source-in (files/path-of path)
   wanted <-? source given before
-  let as-before = option/maybe False (\one -> one.root == wanted.root && one.mine == wanted.mine) before
   opened <- store/open-index path
   case opened of
-    Ok database | as-before && not (options/has "rebuild" given) -> do
-      outcome <- filled database wanted
+    Ok database | before == Some wanted && not (options/has "rebuild" given) -> do
+      outcome <- filled database
       sqlite/close database
       outcome
     Ok database -> do
@@ -69,12 +66,9 @@ source-in path = do
       case opened of
         Err _ -> None
         Ok database -> do
-          root <- store/setting database "maildir"
-          mine <- store/setting database "me"
+          found <- store/about database
           sqlite/close database
-          case (root, mine) of
-            (Ok (Some one), Ok (Some other)) -> Some (Source { root = one, mine = other })
-            _ -> None
+          result/to-option (map (\one -> one.source) found)
     _ -> None
 
 -- | What to make an index with: what the options say, or else what it was made with before.
@@ -89,28 +83,21 @@ source given before = do
       in case wrong of
         one : _ -> Err (session/failure (concat-all ["\"", one, "\" isn't an address"]))
         [] | list/is-empty addresses -> Err (session/failure "--me needs an address")
-        [] -> Ok (string/join (list/sort (unique addresses)) ","))
-  root <-? session/about "the maildir" (case options/value "maildir" given of
+        [] -> Ok (list/sort (unique addresses)))
+  maildir <-? session/about "the maildir" (case options/value "maildir" given of
     Some written -> files/whole written
-    None -> option/maybe (files/whole "~/Maildir") (\one -> (Ok one.root)) before)
-  Ok (Source { root, mine })
+    None -> option/maybe (files/whole "~/Maildir") (\one -> (Ok one.maildir)) before)
+  Ok (Source { maildir, mine })
 
 -- | Make an index where there's none.
 made: Own -> Source -> [IO] Result Failure Unit
 made path wanted = do
   -- SQLite makes files that anybody can read, but keeps the permissions of one that's there
   _ <-? session/about "the index" (files/create path (string/to-bytes ""))
-  database <-? session/checked (store/create path)
-  outcome <- begun database wanted
+  database <-? session/checked (store/create path wanted)
+  outcome <- filled database
   sqlite/close database
   outcome
-
--- | Note what a new index is made with, and fill it.
-begun: Ref Index -> Source -> [IO] Result Failure Unit
-begun database wanted = do
-  _ <-? session/checked (store/set database "maildir" wanted.root)
-  _ <-? session/checked (store/set database "me" wanted.mine)
-  filled database wanted
 
 -- | Make an index beside the one that's there, and put it in its place when it's done.
 -- Until then, searches use the old one.
@@ -127,13 +114,12 @@ replaced path wanted = do
     ignore removed) ["-wal", "-shm"]
   Ok ()
 
-filled: Ref Index -> Source -> [IO] Result Failure Unit
-filled database wanted = do
-  let mine = scan/string-split-on "," wanted.mine
-  tally <-? session/about "the index" (update/update database (update/Session { mine, root = wanted.root, most = 9223372036854775807 }) report)
+filled: Ref Index -> [IO] Result Failure Unit
+filled database = do
+  tally <-? session/about "the index" (update/update database None report)
   zone <- local-time/here
   _ <- each (\one -> complain (string/concat "Left out: " (visible/line one))) tally.problems
-  print (concat-all [string/join (said tally) ", ", "; as of ", local-time/formatted "%Y-%m-%d %H:%M" zone tally.fetched, "\n"])
+  print (concat-all [string/join (said tally) ", ", "; as of ", option/maybe "no known time" (local-time/formatted "%Y-%m-%d %H:%M" zone) tally.fetched, "\n"])
   Ok ()
 
 said: Tally -> List String

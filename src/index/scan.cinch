@@ -45,17 +45,17 @@ search root depth path = do
             , problems = list/concat-map (\inner -> inner.problems) found
             }
 
--- | When mail was last fetched, in nanoseconds since 1970, or 0. mbsync keeps a file of its
--- own beside `cur` and `new`, and replaces it each time that it has looked for mail, which
+-- | When mail was last fetched, in nanoseconds since 1970. mbsync keeps a file of its own
+-- beside `cur` and `new`, and replaces it each time that it has looked for mail, which
 -- changes the time of the folder.
-fetched: String -> List String -> [IO] I64
+fetched: String -> List String -> [IO] Option I64
 fetched root paths = do
   times <- each (\path -> do
     found <- files/details (below root path)
     case found of
-      Ok (Some known) -> known.written
-      _ -> 0) paths
-  list/foldl (\latest one -> if one > latest then one else latest) 0 times
+      Ok (Some known) -> Some known.written
+      _ -> None) paths
+  list/foldl (\latest one -> if one > latest then one else latest) None times
 
 -- | The path of something in a folder. An empty path is where paths start.
 below: String -> String -> String

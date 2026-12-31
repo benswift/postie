@@ -7,7 +7,6 @@ import data/time/zone (Zone)
 import effect/env as env
 import sqlite as sqlite
 import sqlite (Error)
-import text/scan as scan
 
 import files (Own)
 import files as files
@@ -17,7 +16,6 @@ import index/store (Absent, Outdated, Broken)
 import index/update as update
 import lists
 import local-time
-import strings
 
 export Failure (..), failure, moved, about, checked, Session (..), with-index, index-path, as-of, begin
 
@@ -51,7 +49,7 @@ data Session =
   , now: I64
   , root: String
   -- ^ of the maildir
-  , fetched: I64
+  , fetched: Option I64
   -- ^ when mail was last fetched, as far as the index knows
   , notes: List String
   -- ^ what may be missing from it
@@ -96,14 +94,14 @@ with-index act = do
 
 opened-index: Own -> Ref Index -> (Ref Index -> Session -> [IO] Result Failure Unit) -> [IO] Result Failure Unit
 opened-index path database act = do
-  (root, mine, whole, stored) <-? checked (settings database)
+  before <-? checked (store/about database)
   zone <- local-time/here
   now <- local-time/now
   let
-    start = Session { zone, now, root, fetched = stored, notes = [] }
+    start = Session { zone, now, root = before.source.maildir, fetched = before.fetched, notes = [] }
     noted note = { ..start, notes = [note] }
-  session <- (if not whole then noted "the index isn't complete yet, so this may lack mail: run postie update" else do
-    updated <- files/unless-busy (files/beside path ".lock") (\_ -> update/update database (update/Session { mine, root, most = few }) (\_ -> ()))
+  session <- (if not before.complete then noted "the index isn't complete yet, so this may lack mail: run postie update" else do
+    updated <- files/unless-busy (files/beside path ".lock") (\_ -> update/update database (Some few) (\_ -> ()))
     case updated of
       Err why -> noted (string/concat "the index wasn't brought up to date: " why)
       Ok None -> start
@@ -112,18 +110,10 @@ opened-index path database act = do
         [concat-all [string/from-i64 tally.left, " new messages aren't in the index yet: run postie update"]] })
   act database session
 
-settings: Ref Index -> [IO] Result Error (String, List String, Bool, I64)
-settings database = do
-  root <-? store/setting database "maildir"
-  mine <-? store/setting database "me"
-  whole <-? store/setting database "complete"
-  fetched <-? store/setting database "fetched"
-  Ok (option/from "" root, scan/string-split-on "," (option/from "" mine), option/is-some whole, option/from 0 (strings/number (option/from "" fetched)))
-
 -- | When mail was last fetched, as the end of a list says it.
 as-of: Session -> String
 as-of session =
   let
     today = local-time/date-at session.zone session.now
-    layout = if local-time/date-at session.zone session.fetched == today then "%H:%M" else "%Y-%m-%d %H:%M"
-  in string/concat "as of " (if session.fetched == 0 then "no known time" else local-time/formatted layout session.zone session.fetched)
+    layout time = if local-time/date-at session.zone time == today then "%H:%M" else "%Y-%m-%d %H:%M"
+  in string/concat "as of " (option/maybe "no known time" (\time -> local-time/formatted (layout time) session.zone time) session.fetched)

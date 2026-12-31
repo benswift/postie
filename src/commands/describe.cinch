@@ -131,7 +131,7 @@ person-fields one = [("name", JStr (visible/line one.name)), ("address", JStr on
 -- | What to know of the index: when mail was last fetched, and what may be missing.
 state: Session -> List (String, Json)
 state session =
-  [("as_of", JStr (local-time/formatted "%Y-%m-%dT%H:%M:%S%:z" session.zone session.fetched))]
+  [("as_of", option/maybe JNull (\time -> JStr (local-time/formatted "%Y-%m-%dT%H:%M:%S%:z" session.zone time)) session.fetched)]
     <> (if list/is-empty session.notes then [] else [("notes", texts session.notes)])
 
 path-of: Session -> Copy -> String

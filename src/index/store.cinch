@@ -35,9 +35,22 @@ import mail/mailbox (Drafts)
 import mail/maildir as maildir
 import strings
 
-export Problem (..), create, open-index, setting, set, complete
+export Source (..), About (..), Problem (..), create, open-index, about, complete
 export Place (..), folder-number, put, pass-over, move, forget, mixed-with, roles
 export Member (..), members, others-say, reword
+
+-- | What an index is made from: a maildir, and the owner's addresses in lower case.
+data Source = { maildir: String, mine: List String }
+  deriving (Eq)
+
+-- | What an index says of itself.
+data About =
+  { source: Source
+  , complete: Bool
+  -- ^ whether every file has been read once
+  , fetched: Option I64
+  -- ^ when mail was last fetched, in seconds since 1970
+  }
 
 -- | Why an index can't be used.
 data Problem
@@ -47,10 +60,10 @@ data Problem
   | Broken Error
 
 -- | Make an empty index in a new file.
-create: Own -> [IO] Result Error Index
-create path = do
+create: Own -> Source -> [IO] Result Error Index
+create path source = do
   database <-? sqlite/open (files/path-of path)
-  made <- lay-out database
+  made <- lay-out database source
   case made of
     Ok _ -> Ok database
     Err failure -> do
@@ -58,14 +71,15 @@ create path = do
       Err failure
 
 -- | Give a new file all of the tables, or none of them if this is stopped.
-lay-out: Ref Index -> [IO] Result Error Unit
-lay-out database = do
+lay-out: Ref Index -> Source -> [IO] Result Error Unit
+lay-out database source = do
   _ <-? sqlite/pragma database "page_size = 8192"
   _ <-? sqlite/pragma database "journal_mode = WAL"
   _ <-? prepare database
   sqlite/transaction database (\_ -> do
     _ <-? sqlite/exec-script database sql/schema
-    set database "version" (string/from-i64 sql/version))
+    _ <-? sqlite/pragma database (string/concat "user_version = " (string/from-i64 sql/version))
+    sqlite/exec database sql/start (sql/StartParams { maildir = source.maildir, mine = string/join source.mine "," }))
 
 -- | Settings of a connection. An index can be made again, so a commit doesn't have to
 -- wait for the disk. SQLite's own small cache is the quickest for a search, because getting
@@ -102,21 +116,22 @@ check database = do
   tables <-? map-err Broken counted
   -- An update that was stopped as it began leaves a file without tables
   if tables == 0 then Err Absent else do
-    found <- setting database "version"
+    found <- sqlite/query-unique database sql/made-by ()
     version <-? map-err Broken found
-    if version == Some (string/from-i64 sql/version) then Ok () else Err Outdated
+    if version == sql/version then Ok () else Err Outdated
 
-setting: forall access. Ref (Conn access) -> String -> [IO] Result Error (Option String)
-setting database name = sqlite/query-opt database sql/setting name
-
-set: Ref Index -> String -> String -> [IO] Result Error Unit
-set database name value = sqlite/exec database sql/set (sql/SetParams { name, value })
+about: forall access. Ref (Conn access) -> [IO] Result Error About
+about database = do
+  found <-? sqlite/query-unique database sql/about ()
+  Ok (About
+    { source = Source { maildir = found.maildir, mine = scan/string-split-on "," found.mine }
+    , complete = found.complete, fetched = found.fetched })
 
 -- | Note that every file has been read once.
 complete: Ref Index -> [IO] Result Error Unit
 complete database = do
   _ <-? sqlite/exec database sql/optimise-words ()
-  set database "complete" "yes"
+  sqlite/exec database sql/set-complete ()
 
 -- | The number of a folder. One that the index doesn't know is added without a stamp, so
 -- the next update lists it.

@@ -13,18 +13,30 @@
 -- type: message.flags Flags
 -- type: person.mine Bool
 -- type: dirty.entirely Bool
+-- type: about.complete Bool
 
--- Settings
+-- The index itself
 
 -- An update that was stopped as it began leaves a file without tables.
 -- name: count-tables
 SELECT count(*) FROM sqlite_master;
 
--- name: setting
-SELECT value FROM property WHERE name = :name;
+-- The version of the tables, or 0 if nothing has set it
+-- name: made-by
+-- gives: version INTEGER
+SELECT user_version AS version FROM pragma_user_version;
 
--- name: set
-INSERT OR REPLACE INTO property (name, value) VALUES (:name, :value);
+-- name: start
+INSERT INTO about (maildir, mine, complete) VALUES (:maildir, :mine, 0);
+
+-- name: about
+SELECT maildir, mine, complete, fetched FROM about;
+
+-- name: set-complete
+UPDATE about SET complete = 1;
+
+-- name: set-fetched
+UPDATE about SET fetched = :fetched;
 
 -- Put the words together, which makes searches quicker and the index smaller.
 -- name: optimise-words

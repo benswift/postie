@@ -1,7 +1,14 @@
 -- The tables of the index. ARCHITECTURE.md says how they work together. Raise `version` in
 -- sql.cinch when they change.
 
-CREATE TABLE property (name TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT, WITHOUT ROWID;
+-- What the index was made with, and how far it is: always one row. Every version of the program
+-- has to be able to read it.
+CREATE TABLE about (
+  maildir TEXT NOT NULL,
+  mine TEXT NOT NULL,           -- the owner's addresses, with commas between them
+  complete INTEGER NOT NULL,    -- whether every file has been read once
+  fetched INTEGER               -- when mail was last fetched, in seconds since 1970, if that's known
+) STRICT;
 
 -- The folders with messages in them
 CREATE TABLE folder (
