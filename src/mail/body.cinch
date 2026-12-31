@@ -6,10 +6,10 @@ import data/list as list
 import data/nat as nat
 import data/option as option
 import data/string as string
+import data/time/zone (Zone)
 import text/scan as scan
 
 import cursor
-import lists
 import local-time
 import mail/address as address
 import mail/address (Address)
@@ -47,56 +47,45 @@ data Section =
 -- | A section with the identifiers of the pictures that its page shows.
 data Found = { section: Section, pictures: List String }
 
-read: Bytes -> Message -> [IO] Body
-read source found = do
-  every <- sections source found.nature found.root
-  calendars <- texts source (list/filter (\part -> part.media == "text/calendar" && not part.attached) (leaves found.root))
+-- | Read a message for somebody in a time zone, which is that of the dates in the headers
+-- of enclosed messages.
+read: Zone -> Bytes -> Message -> Body
+read zone source found =
   let
+    every = sections zone source found.nature found.root
+    calendars = texts source (list/filter (\part -> part.media == "text/calendar" && not part.attached) (leaves found.root))
     pictures = list/concat-map (\one -> one.pictures) every
     is-shown part = case part.content-id of
       Some name -> list/elem name pictures
       None -> False
-  attachments <- each titled (list/filter (\part -> is-attachment part && not (is-shown part)) (leaves found.root))
-  Body { sections = map (\one -> one.section) every, attachments, calendars }
+    attachments = map titled (list/filter (\part -> is-attachment part && not (is-shown part)) (leaves found.root))
+  in Body { sections = map (\one -> one.section) every, attachments, calendars }
 
-sections: Bytes -> Nature -> Part -> [IO] List Found
-sections source nature part =
-  if part.media == "multipart/alternative" then do
-      let versions = list/filter is-text (leaves part)
-      plain <- texts source (list/filter (\one -> one.media /= "text/html") versions)
-      pages <- texts source (list/filter (\one -> one.media == "text/html") versions)
-      [found nature plain pages]
-    else if is-enclosed part then enclosed source part.children
-    else if mime/is-multipart part.media then sections-all source nature part.children
+sections: Zone -> Bytes -> Nature -> Part -> List Found
+sections zone source nature part =
+  if part.media == "multipart/alternative" then
+      let (pages, plain) = list/partition (\one -> one.media == "text/html") (list/filter is-text (leaves part))
+      in [found nature (texts source plain) (texts source pages)]
+    else if is-enclosed part then list/concat-map (\inner ->
+      let message = message/of-part inner
+      in found Forward [introduction zone message] [] : sections zone source message.nature inner) part.children
+    else if mime/is-multipart part.media then list/concat-map (sections zone source nature) part.children
     else if not (is-text part) then []
-    else do
-      written <- texts source [part]
-      [if part.media == "text/html" then found nature [] written else found nature written []]
+    else
+      let written = texts source [part]
+      in [if part.media == "text/html" then found nature [] written else found nature written []]
 
-sections-all: Bytes -> Nature -> List Part -> [IO] List Found
-sections-all source nature parts = case parts of
-  [] -> []
-  part : rest -> do
-    here <- sections source nature part
-    others <- sections-all source nature rest
-    here <> others
-
--- | An enclosed message: its headers as a mail program shows them, and its texts.
-enclosed: Bytes -> List Part -> [IO] List Found
-enclosed source parts = case parts of
-  [] -> []
-  part : _ -> do
-    inner <- message/of-part part
-    here <- local-time/here
-    inside <- sections source inner.nature part
-    let
-      header name value = if value == "" then [] else [string/concat-all [name, ": ", value]]
-      lines = ["---------- Enclosed message ----------"]
-        <> header "From" (everybody inner.from)
-        <> header "Date" (option/maybe "" (local-time/formatted "%a %Y-%m-%d %H:%M" here) inner.date)
-        <> header "To" (everybody inner.to)
-        <> header "Subject" inner.subject
-    found Forward [string/join (lines <> [""]) "\n"] [] : inside
+-- | The headers of an enclosed message as a mail program shows them.
+introduction: Zone -> Message -> String
+introduction zone message =
+  let
+    header name value = if value == "" then [] else [string/concat-all [name, ": ", value]]
+    lines = ["---------- Enclosed message ----------"]
+      <> header "From" (everybody message.from)
+      <> header "Date" (option/maybe "" (local-time/formatted "%a %Y-%m-%d %H:%M" zone) message.date)
+      <> header "To" (everybody message.to)
+      <> header "Subject" message.subject
+  in string/join (lines <> [""]) "\n"
 
 everybody: List Address -> String
 everybody people = string/join (map address/show-address people) ", "
@@ -130,10 +119,8 @@ is-identifier: I64 -> Bool
 is-identifier byte = byte > 32 && byte /= 34 && byte /= 39 && byte /= 41 && byte /= 60 && byte /= 62
 
 -- | The texts of some parts, but for those that turn out to be something else.
-texts: Bytes -> List Part -> [IO] List String
-texts source parts = do
-  found <- each (mime/text source) parts
-  list/filter (\one -> not (is-binary one)) found
+texts: Bytes -> List Part -> List String
+texts source parts = list/filter (\one -> not (is-binary one)) (map (mime/text source) parts)
 
 -- | Whether what should be text is another kind of file, such as a PDF called
 -- `text/plain`. Those are full of control characters, and text has hardly any.
@@ -225,14 +212,14 @@ is-machinery media =
 
 -- | An attachment with a name that says what it is, if it's a message: its subject, unless
 -- the sender gave one.
-titled: Part -> [IO] Part
+titled: Part -> Part
 titled part = case part.children of
-  inner : _ | is-enclosed part -> do
-    found <- message/of-part inner
+  inner : _ | is-enclosed part ->
     let
+      found = message/of-part inner
       subject = if found.subject == "" then "message" else strings/replace "\\" "-" (strings/replace "/" "-" found.subject)
       name = option/from subject part.name
-    { ..part, name = Some (if string/has-suffix ".eml" (strings/lowered name) then name else string/concat name ".eml") }
+    in { ..part, name = Some (if string/has-suffix ".eml" (strings/lowered name) then name else string/concat name ".eml") }
   _ -> part
 
 -- | A name for each attachment, different from those before it.

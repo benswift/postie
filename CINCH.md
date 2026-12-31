@@ -303,7 +303,10 @@ shared machine.
   `foreign/managed` until the call returns.
 - A pure function can call C only from a `prim` with an `unsafe llvm` body. List
   each C function it calls as `uses (name: type), (name: type)`. Make the result
-  depend on every call, so that none is dropped as unused.
+  depend on every call, so that none is dropped as unused. If the calls change
+  something that nobody else has, give the `prim` the effect `[Mut r]`, call it
+  in `run-mut`, and pass that thing on in a linear type, as `Converter` in
+  src/mail/charset.cinch does.
 - Importing `memcpy` clashes with the compiler's own declaration and fails at
   link time. `memmove` works.
 - C can call Cinch only by the name in a `foreign export ccall`, which comes

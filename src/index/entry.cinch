@@ -5,6 +5,7 @@ import data/list as list
 import data/nat as nat
 import data/option as option
 import data/string as string
+import data/time/zone as zone
 import text/scan as scan
 
 import cursor
@@ -53,19 +54,19 @@ data Entry =
   , content: Content
   }
 
-read: Bytes -> [IO] Entry
-read source = do
-  found <- message/read source
-  inside <- body/read source found
-  meetings <- each calendar/read inside.calendars
+read: Bytes -> Entry
+read source =
   let
+    found = message/read source
+    -- Copies of a message have the same digest wherever they are indexed.
+    inside = body/read zone/utc source found
     hash = case found.message-id of
       Some name -> hash-text name
       None -> ident/hash source
     has-topic = bytes/len found.topic > 0
     answers = bytes/len found.topic >= 27
     spoken = list/foldl (\so-far one -> content/add one.nature one.page (content/add one.nature one.plain so-far)) content/nothing inside.sections
-    words-in = content/add found.nature (list/concat-map (option/maybe [] about) meetings) spoken
+    words-in = content/add found.nature (list/concat-map (\one -> option/maybe [] about (calendar/read one)) inside.calendars) spoken
     entry = Entry
       { hash, message-id = found.message-id, digest = 0, date = found.date, subject = found.subject
       , from = found.from, to = found.to, cc = found.cc, bcc = found.bcc
@@ -81,7 +82,7 @@ read source = do
           <> (if answers then [hash-topic (cursor/slice found.topic 0 (nat/saturating-sub (bytes/len found.topic) 5))] else [])))
       , content = words-in
       }
-  { ..entry, digest = digest entry }
+  in { ..entry, digest = digest entry }
 
 -- | What a meeting is and where, which the text of an invitation often leaves out.
 about: Meeting -> List Line

@@ -272,8 +272,7 @@ entry-of session path = do
       case contents of
         Err why -> Err (Unreadable why)
         Ok source -> if not (header/begins source) then Err (Useless "it isn't a message") else do
-          found <- entry/read source
-          Ok (found, seconds known.written)
+          Ok (entry/read source, seconds known.written)
 
 -- Quotes
 

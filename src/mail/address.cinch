@@ -9,6 +9,7 @@ import data/bytes-builder as builder
 import data/list as list
 import data/machine
 import data/nat as nat
+import data/option as option
 import data/string as string
 import function/combinators (fst)
 import text/scan as scan
@@ -39,7 +40,7 @@ data Token = { kind: Kind, from: Nat, to: Nat, gap: I64 }
 
 -- | Every address in a value, in order. Quotes around the whole of it are a mistake that
 -- some mailers make.
-read: Bytes -> [IO] List Address
+read: Bytes -> List Address
 read value = case tokens value 0 0 [] of
   [only] | is-string only ->
     let inside = cursor/slice value (only.from + 1) (nat/saturating-sub only.to 1)
@@ -207,15 +208,10 @@ closed-bracket bracket groups = case bracket of
 flushed: List Token -> List (List Token, Token) -> List Group -> List Group
 flushed segment earlier groups = Bare (list/reverse (segments segment earlier)) : groups
 
-decoded: Bytes -> List Group -> [IO] List Address
-decoded source all = case all of
-  [] -> []
-  group : rest -> do
-    here <- (case group of
-      Bare parts -> bare-all source parts
-      Angled phrase inside -> angled source phrase inside)
-    others <- decoded source rest
-    here <> others
+decoded: Bytes -> List Group -> List Address
+decoded source groups = list/concat-map (\group -> case group of
+  Bare parts -> list/concat-map (\segment -> bare source (list/reverse segment)) parts
+  Angled phrase inside -> angled source phrase inside) groups
 
 -- | Every segment in order of position, latest first.
 segments: List Token -> List (List Token, Token) -> List (List Token)
@@ -230,12 +226,12 @@ is-mark-token wanted token = case token.kind of
   Mark byte -> byte == wanted
   _ -> False
 
-angled: Bytes -> List Token -> List Token -> [IO] List Address
-angled source phrase inside = do
-  email <- joined source (without-route inside inside)
-  if not (usable email) then [] else do
-    name <- phrase-text source (without-comments (list/reverse (without-comments (list/reverse phrase))))
-    [Address { name, email }]
+angled: Bytes -> List Token -> List Token -> List Address
+angled source phrase inside =
+  let
+    email = joined source (without-route inside inside)
+    name = phrase-text source (without-comments (list/reverse (without-comments (list/reverse phrase))))
+  in if usable email then [Address { name, email }] else []
 
 -- | A phrase without the comments that it starts with.
 without-comments: List Token -> List Token
@@ -254,7 +250,7 @@ usable email =
   email /= "" && not (scan/string-starts-with "@" email) && not (scan/string-ends-with "@" email)
 
 -- | The tokens of an address, joined without spaces.
-joined: Bytes -> List Token -> [IO] String
+joined: Bytes -> List Token -> String
 joined source all = case all of
   first : rest | adjacent first.to rest ->
     -- Most addresses are written without spaces or comments, so one copy does.
@@ -278,13 +274,13 @@ concatenated source all out = case all of
   token : rest -> concatenated source rest (cursor/push source token.from token.to out)
 
 -- | A display name: the tokens as they were spaced, without quotes.
-phrase-text: Bytes -> List Token -> [IO] Option String
-phrase-text source all = do
-  found <- encoded/text (builder/finish (spaced source all True (builder/new ())))
-  present (scan/string-strip found)
+phrase-text: Bytes -> List Token -> Option String
+phrase-text source all = name-in (builder/finish (spaced source all True (builder/new ())))
 
-present: String -> Option String
-present name = if name == "" then None else Some name
+name-in: Bytes -> Option String
+name-in raw =
+  let name = scan/string-strip (encoded/text raw)
+  in if name == "" then None else Some name
 
 spaced: Bytes -> List Token -> Bool -> BytesBuilder %1 -> BytesBuilder
 spaced source all first out = case all of
@@ -314,28 +310,19 @@ inside-of: Bytes -> Token -> BytesBuilder %1 -> BytesBuilder
 inside-of source token out =
   unquoted source (wrapping-add-i64 (cursor/signed token.from) 1) (cursor/signed token.to) False out
 
-bare-all: Bytes -> List (List Token) -> [IO] List Address
-bare-all source all = case all of
-  [] -> []
-  segment : rest -> do
-    here <- bare source (list/reverse segment)
-    others <- bare-all source rest
-    here <> others
-
 -- | The addresses of a segment without angle brackets. A single word is a local
 -- address, but several words without an `@` are nothing.
-bare: Bytes -> List Token -> [IO] List Address
+bare: Bytes -> List Token -> List Address
 bare source segment =
   let words = grouped (list/filter (\token -> not (is-comment token)) segment) [] [] False
   in if any has-at words then addressed source (list/filter is-comment segment) words []
     else case words of
       [only] -> case only of
         token : _ -> case token.kind of
-          Atom -> do
-            email <- joined source only
-            if scan/string-starts-with "=?" email then [] else do
-              name <- comment-name source (after token.from (list/filter is-comment segment))
-              [Address { name, email }]
+          Atom ->
+            let email = joined source only
+            in if scan/string-starts-with "=?" email then []
+              else [Address { name = comment-name source (after token.from (list/filter is-comment segment)), email }]
           _ -> []
         [] -> []
       _ -> []
@@ -368,26 +355,19 @@ closed word done = if list/is-empty word then done else list/reverse word : done
 
 -- | An address for each word with an `@`. The words before it name it, or else the
 -- first comment between it and the next word.
-addressed: Bytes -> List Token -> List (List Token) -> List (List Token) -> [IO] List Address
+addressed: Bytes -> List Token -> List (List Token) -> List (List Token) -> List Address
 addressed source comments words before = case words of
   [] -> []
   word : rest ->
     if not (has-at word) then addressed source comments rest (word : before)
-    else do
+    else
       let
         later = after (last-start word) comments
-        next = case rest of
-          following : _ -> Some (start-of following)
-          [] -> None
-      email <- joined source word
-      here <- (if not (usable email) then [] else do
-        phrase <- phrase-text source (list/concat (list/reverse before))
-        name <- (case phrase of
-          Some _ -> phrase
-          None -> comment-name source (within next later))
-        [Address { name, email }])
-      others <- addressed source later rest []
-      here <> others
+        next = map start-of (list/head rest)
+        email = joined source word
+        name = option/or-else (phrase-text source (list/concat (list/reverse before))) (comment-name source (within next later))
+        others = addressed source later rest []
+      in if usable email then Address { name, email } : others else others
 
 start-of: List Token -> Nat
 start-of word = case word of
@@ -409,13 +389,10 @@ within end comments = case (end, comments) of
   (Some limit, token : _) | token.from > limit -> []
   _ -> comments
 
-comment-name: Bytes -> List Token -> [IO] Option String
+comment-name: Bytes -> List Token -> Option String
 comment-name source comments = case comments of
   [] -> None
-  token : _ -> do
-    let inside = inside-of source token (builder/new ())
-    found <- encoded/text (builder/finish inside)
-    present (scan/string-strip found)
+  token : _ -> name-in (builder/finish (inside-of source token (builder/new ())))
 
 -- | `Name <a@b>`, with quotes around a name that could pass for more than one address.
 show-address: Address -> String

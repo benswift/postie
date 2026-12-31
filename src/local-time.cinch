@@ -3,6 +3,7 @@ import data/option as option
 import data/result as result
 import data/time/date (Date)
 import data/time/date-time as date-time
+import data/time/offset as offset
 import data/time/timestamp (Timestamp)
 import data/time/timestamp as timestamp
 import data/time/zone as zone
@@ -12,7 +13,7 @@ import effect/env as env
 import effect/time/zone (tzdb-lookup, tzdb-system, system-time)
 import text/time/zoned (timestamp-strftime-at)
 
-export here, now, formatted, date-at, midnight
+export here, now, formatted, date-at, midnight, on-clocks
 
 -- | The zone that the environment variable `TZ` names, or else the system's.
 here: [IO] Zone
@@ -44,6 +45,19 @@ date-at place seconds = date-time/date-part (zone/to-datetime place (instant-at 
 
 instant-at: I64 -> Timestamp
 instant-at seconds = option/from timestamp/epoch (timestamp/from-unix-seconds seconds)
+
+-- | When the clocks of a zone with some name show a time, which is given in seconds as if
+-- they were at UTC. There's no telling for a zone that the system doesn't know.
+on-clocks: String -> I64 -> [IO] Option I64
+on-clocks name shown = do
+  found <- tzdb-lookup tzdb-system name
+  case found of
+    Err _ -> None
+    Ok place ->
+      let
+        ahead seconds = offset/to-seconds (zone/offset-info-offset (zone/info-at-unix-seconds place seconds))
+        guess = wrapping-sub-i64 shown (ahead shown)
+      in Some (wrapping-sub-i64 shown (ahead guess))
 
 -- | When a day starts.
 midnight: Zone -> Date -> I64

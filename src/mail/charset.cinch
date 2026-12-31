@@ -10,6 +10,7 @@ import data/bytes-builder as builder
 import data/bytes/utf8 as utf8
 import data/list as list
 import data/machine
+import data/mutable (run-mut)
 import data/option as option
 import data/string as string
 import foreign/managed (with-alive)
@@ -20,30 +21,22 @@ import cursor as cursor
 
 export decode, guess
 
-foreign import ccall "iconv_open" iconv-open: I64 -> I64 -> [IO] I64
-foreign import ccall "iconv" iconv-convert: I64 -> I64 -> I64 -> I64 -> I64 -> [IO] I64
-foreign import ccall "iconv_close" iconv-close: I64 -> [IO] I32
-
 -- | Text from bytes in a named character set. Never fails.
-decode: String -> Bytes -> [IO] String
+decode: String -> Bytes -> String
 decode name source = case family (canonical name) of
   Ascii -> guess source
   Utf8 -> text-of (if utf8/valid source then source else utf8/replace-invalid source)
   Latin -> text-of (from-latin source)
-  Other known -> do
-    converted <- convert known source
-    case converted of
-      None -> guess source
-      Some result -> text-of result
+  Other known -> case convert known source of
+    Some converted -> text-of converted
+    None -> guess source
 
 -- | Text from bytes that name no character set: UTF-8 where it is well formed, and
 -- windows-1252 for every other byte. Seven-bit ISO 2022 is recognised by its escapes.
-guess: Bytes -> [IO] String
+guess: Bytes -> String
 guess source =
-  if escapes-to-japanese source 0 && all-ascii source then do
-      converted <- convert "iso-2022-jp" source
-      text-of (option/from source converted)
-    else text-of (if utf8/valid source then source else mixed source)
+  if escapes-to-japanese source 0 && all-ascii source then text-of (option/from source (convert "iso-2022-jp" source))
+  else text-of (if utf8/valid source then source else mixed source)
 
 -- | Whether there's an ESC followed by `$`.
 escapes-to-japanese: Bytes -> Nat -> Bool
@@ -272,86 +265,87 @@ scalar-width source at lead =
 follows: I64 -> Bool
 follows byte = byte >= 0x80 && byte <= 0xBF
 
--- | A converter from one character set to UTF-8.
+-- | A converter from one character set to UTF-8. What it makes of some bytes can depend on
+-- the ones before them, so each step takes it and gives it back.
 data %1 Converter
   | Converter I64
 
-open-converter: String -> [IO] Option Converter
-open-converter name = do
+-- | UTF-8 from bytes in a set that iconv knows, or `None` if it doesn't.
+convert: String -> Bytes -> Option Bytes
+convert name source = case converter name of
+  None -> None
+  Some opened -> Some (converted opened source 0 (builder/with-capacity (bytes/len-i64 source)))
+
+converter: String -> Option Converter
+converter name =
   let
     to = c-string "UTF-8"
     from = c-string name
-  handle-address <- with-alive to (with-alive from (iconv-open (bytes-data to) (bytes-data from)))
-  if handle-address == -1 then None else Some (Converter handle-address)
+  in run-mut (do
+    address <- with-alive to (with-alive from (iconv-open (bytes-data to) (bytes-data from)))
+    if address == -1 then None else Some (Converter address))
 
-close-converter: Converter %1 -> [IO] Unit
-close-converter (Converter address) = do
+-- | Convert from an offset to the end. Where a step gets no further, the next byte means nothing.
+converted: Converter %1 -> Bytes -> Nat -> BytesBuilder %1 -> Bytes
+converted opened source at out = case step opened source at out of
+  (same, reached, more) ->
+    if at < bytes/len source then
+        let
+          next = cursor/onwards source at reached
+          after = at + 1
+        in if at < next then converted same source next more
+          else converted same source after (builder/push-utf8-char more '\u{FFFD}')
+      else closed same (builder/finish more)
+
+-- | Convert as much as fits in a chunk, and say how far that got. At the end, this writes what
+-- the converter held back until it knew that nothing follows.
+step: Converter %1 -> Bytes -> Nat -> BytesBuilder %1 -> (Converter, I64, BytesBuilder)
+step (Converter address) source at out =
+  let
+    size = bytes/len-i64 source
+    start = cursor/signed at
+    chunk = bytes/new 4096
+    -- iconv moves the two addresses on, and counts the two sizes down.
+    slots = bytes/new 32
+    _ = store slots 0 (if start < size then wrapping-add-i64 (bytes-data source) start else 0)
+    _ = store slots 8 (wrapping-sub-i64 size start)
+    _ = store slots 16 (bytes-data chunk)
+    _ = store slots 24 (bytes/len-i64 chunk)
+    slot number = wrapping-add-i64 (bytes-data slots) number
+  in case run-mut (do
+      _ <- with-alive source (with-alive slots (with-alive chunk (iconv address (slot 0) (slot 8) (slot 16) (slot 24))))
+      (load slots 8, load slots 24)) of
+    (left, room) ->
+      (Converter address, wrapping-sub-i64 size left, builder/push-bytes-slice out chunk 0 (wrapping-sub-i64 (bytes/len-i64 chunk) room))
+
+-- | Close a converter, and pass on what it made.
+closed: Converter %1 -> Bytes -> Bytes
+closed (Converter address) made = run-mut (do
   _ <- iconv-close address
-  ()
+  made)
 
--- | UTF-8 from bytes in a set that iconv knows, or `None` if it doesn't.
-convert: String -> Bytes -> [IO] Option Bytes
-convert name source = do
-  opened <- open-converter name
-  case opened of
-    None -> None
-    Some (Converter address) -> do
-      let
-        -- iconv moves these two pointers and counts these two sizes down.
-        state = bytes/new 32
-        chunk = bytes/new 4096
-        _ = store state 0 (bytes-data source)
-        _ = store state 8 (bytes/len-i64 source)
-      -- Every step uses up input or fills most of a chunk, so this is more than enough.
-      let steps = bytes/len source + bytes/len source + 16
-      out <- pump address source state chunk steps (builder/with-capacity (bytes/len-i64 source))
-      close-converter (Converter address)
-      let result = builder/finish out
-      Some result
+store: (at + 8 <= bytes/len slots) => (slots: Bytes) -> (at: Nat) -> I64 -> Unit
+store slots at value = bytes/store-le64 slots at (wrapping-i64-to-u64 value)
 
-store: Bytes -> Nat -> I64 -> Unit
-store state at value =
-  if at + 8 <= bytes/len state then bytes/store-le64 state at (wrapping-i64-to-u64 value)
-  else ()
+load: (at + 8 <= bytes/len slots) => (slots: Bytes) -> (at: Nat) -> I64
+load slots at = wrapping-u64-to-i64 (bytes/load-le64 slots at)
 
-load: Bytes -> Nat -> I64
-load state at = if at + 8 <= bytes/len state then wrapping-u64-to-i64 (bytes/load-le64 state at) else 0
+-- What these change is a converter that nobody else has and the buffers of one step, so
+-- `run-mut` can hide it.
+prim iconv-open: forall (r: Region). I64 -> I64 -> [Mut r] I64
+  unsafe llvm {
+    %converter = call i64 @iconv_open(i64 %0, i64 %1)
+    ret i64 %converter
+  } uses (iconv_open: I64 -> I64 -> I64)
 
--- | Convert until the input is used up, a chunk of output at a time, in at most so
--- many steps.
-pump: I64 -> Bytes -> Bytes -> Bytes -> Nat -> BytesBuilder %1 -> [IO] BytesBuilder
-pump address source state chunk steps out =
-  if steps > 0 then do
-      let
-        _ = store state 16 (bytes-data chunk)
-        _ = store state 24 (bytes/len-i64 chunk)
-        slot = bytes-data state
-        before = load state 8
-      status <- with-alive source (with-alive state (with-alive chunk
-        (iconv-convert address slot (wrapping-add-i64 slot 8) (wrapping-add-i64 slot 16) (wrapping-add-i64 slot 24))))
-      let
-        room = load state 24
-        produced = builder/push-bytes-slice out chunk 0 (wrapping-sub-i64 (bytes/len-i64 chunk) room)
-        left = load state 8
-        fewer = steps - 1
-        full = room < 64
-        idle = left == before && room == bytes/len-i64 chunk
-      if status /= -1 || left <= 0 then do
-          -- Some decoders hold a character back until they are told that the input has ended.
-          let
-            _ = store state 16 (bytes-data chunk)
-            _ = store state 24 (bytes/len-i64 chunk)
-          _ <- with-alive state (with-alive chunk (iconv-convert address 0 0 (wrapping-add-i64 slot 16) (wrapping-add-i64 slot 24)))
-          builder/push-bytes-slice produced chunk 0 (wrapping-sub-i64 (bytes/len-i64 chunk) (load state 24))
-        -- A nearly full chunk may be why it stopped. Otherwise the next byte can't be converted.
-        else if full then
-          if idle then produced else pump address source state chunk fewer produced
-        else do
-          let
-            _ = store state 0 (wrapping-add-i64 (load state 0) 1)
-            _ = store state 8 (wrapping-sub-i64 left 1)
-          pump address source state chunk fewer (builder/push-bytes produced replacement)
-    else out
+prim iconv: forall (r: Region). I64 -> I64 -> I64 -> I64 -> I64 -> [Mut r] I64
+  unsafe llvm {
+    %status = call i64 @iconv(i64 %0, i64 %1, i64 %2, i64 %3, i64 %4)
+    ret i64 %status
+  } uses (iconv: I64 -> I64 -> I64 -> I64 -> I64 -> I64)
 
-replacement: Bytes
-replacement = string/to-bytes "\u{FFFD}"
+prim iconv-close: forall (r: Region). I64 -> [Mut r] I32
+  unsafe llvm {
+    %status = call i32 @iconv_close(i64 %0)
+    ret i32 %status
+  } uses (iconv_close: I64 -> I32)

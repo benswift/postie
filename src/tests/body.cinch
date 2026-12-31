@@ -2,6 +2,7 @@
 import algebra/semigroup
 import data/list as list
 import data/string as string
+import data/time/zone as zone
 import effect/test (Case, Check, assert-eq)
 
 import lists
@@ -32,7 +33,7 @@ read: String -> [IO] Body
 read written = do
   let source = string/to-bytes written
   found <- message/read source
-  body/read source found
+  body/read zone/utc source found
 
 written-lines: List Line -> String
 written-lines lines = string/join (map (\one -> string/concat one.quotes one.text) lines) "|"

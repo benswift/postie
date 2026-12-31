@@ -13,7 +13,7 @@ import data/nat (from-i64, to-i64, checked-to-i64)
 import data/option as option
 import data/string as string
 
-export byte-at, byte-at-i64, signed, run, find, find-bytes, beyond-ascii, later, joined, slice, text, push
+export byte-at, byte-at-i64, signed, run, find, find-bytes, beyond-ascii, later, onwards, joined, slice, text, push
 
 -- | The byte at an offset, or -1 past the end.
 #[inline]

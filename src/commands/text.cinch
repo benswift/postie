@@ -5,6 +5,7 @@ import data/bytes as bytes
 import data/list as list
 import data/nat as nat
 import data/string as string
+import data/time/zone (Zone)
 import function/combinators (snd)
 import text/scan as scan
 
@@ -31,19 +32,18 @@ data Opened = { source: Bytes, message: Message, body: Body }
 
 -- | Read a message from the first of its files that's still there.
 opened: Session -> Summary -> [IO] Option Opened
-opened session one = first-opened (map (\copy -> describe/path-of session copy) one.copies)
+opened session one = first-opened session.zone (map (\copy -> describe/path-of session copy) one.copies)
 
-first-opened: List String -> [IO] Option Opened
-first-opened paths = case paths of
+first-opened: Zone -> List String -> [IO] Option Opened
+first-opened zone paths = case paths of
   [] -> None
   path : rest -> do
     contents <- files/read path
     case contents of
-      Err _ -> first-opened rest
-      Ok source -> do
-        found <- message/read source
-        inside <- body/read source found
-        Some (Opened { source, message = found, body = inside })
+      Err _ -> first-opened zone rest
+      Ok source ->
+        let message = message/read source
+        in Some (Opened { source, message, body = body/read zone source message })
 
 -- | Lines to show, and how many quoted ones aren't among them.
 data Reading = { lines: List String, left-out: Nat }

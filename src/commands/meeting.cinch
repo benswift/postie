@@ -18,7 +18,7 @@ import index/sql (Index)
 import lists
 import local-time as local-time
 import mail/calendar as calendar
-import mail/calendar (Meeting, Guest, When, Answer, Method, Request, Cancel, Reply, Moment, Local, Day, Unanswered, Accepted, Declined, Tentative)
+import mail/calendar (Meeting, Guest, When, Answer, Method, Request, Cancel, Reply, Moment, Local, Elsewhere, Day, Unanswered, Accepted, Declined, Tentative)
 import mail/flag as flag
 import mail/flag (Flags)
 import strings
@@ -27,11 +27,20 @@ import visible as visible
 export first-meeting, Response, responses, unasked, lines, summed-up, fields
 
 first-meeting: List String -> [IO] Option Meeting
-first-meeting calendars = case calendars of
-  [] -> None
-  one : rest -> do
-    found <- calendar/read one
-    if option/is-some found then found else first-meeting rest
+first-meeting calendars = case list/find-map calendar/read calendars of
+  None -> None
+  Some one -> do
+    start <- settled one.start
+    ends <- each settled (option/to-list one.end)
+    Some ({ ..one, start, end = list/head ends })
+
+-- | A time in a zone that the invitation only names, with the help of the system's own table.
+settled: When -> [IO] When
+settled one = case one of
+  Elsewhere name seconds -> do
+    found <- local-time/on-clocks name seconds
+    option/maybe one Moment found
+  _ -> one
 
 -- | An answer that a calendar program sent, and the time that it's about.
 data Response = { about: When, guest: Guest }
@@ -123,6 +132,7 @@ moment: Session -> When -> String
 moment here one = case one of
   Moment seconds -> local-time/formatted "%a %Y-%m-%d %H:%M" here.zone seconds
   Local seconds -> concat-all [local-time/formatted "%a %Y-%m-%d %H:%M" zone/utc seconds, " by the organiser's clock"]
+  Elsewhere name seconds -> concat-all [local-time/formatted "%a %Y-%m-%d %H:%M" zone/utc seconds, " by the clocks of ", visible/line name]
   Day day -> local-time/formatted "%a %Y-%m-%d" zone/utc (wrapping-mul-i64 day 86400)
 
 -- JSON
@@ -151,4 +161,5 @@ when: Session -> When -> Json
 when here one = JStr (case one of
   Moment seconds -> local-time/formatted "%Y-%m-%dT%H:%M:%S%:z" here.zone seconds
   Local seconds -> local-time/formatted "%Y-%m-%dT%H:%M:%S" zone/utc seconds
+  Elsewhere _ seconds -> local-time/formatted "%Y-%m-%dT%H:%M:%S" zone/utc seconds
   Day day -> local-time/formatted "%Y-%m-%d" zone/utc (wrapping-mul-i64 day 86400))

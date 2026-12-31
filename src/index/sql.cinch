@@ -18,4 +18,4 @@ type Index = Conn ReadWrite
 -- | Raise this when the tables, or what `index/entry` makes of a message, change. An index
 -- with another version has to be built again.
 version: I64
-version = 4
+version = 5

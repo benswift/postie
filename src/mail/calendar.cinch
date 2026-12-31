@@ -1,7 +1,7 @@
 -- Invitations: what a calendar file says of a meeting.
 --
 -- A meeting's time is local to a zone that the file describes, so nothing here depends on
--- the system's own table of zones unless the file names a zone without describing it.
+-- the system's own table of zones.
 import algebra/semigroup
 import data/list as list
 import data/nat as nat
@@ -9,9 +9,6 @@ import data/option as option
 import data/string as string
 import data/time/date as date
 import data/time/weekday (Weekday, Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday)
-import data/time/offset as offset
-import data/time/zone as zone
-import effect/time/zone (tzdb-lookup, tzdb-system)
 import function/combinators (fst, snd, on)
 import text/scan as scan
 
@@ -43,6 +40,8 @@ data When
   -- ^ seconds since 1970
   | Local I64
   -- ^ the same by a clock wherever the reader is
+  | Elsewhere String I64
+  -- ^ the same by the clocks of a zone that the file names and doesn't describe
   | Day I64
   -- ^ days since 1970
   deriving (Eq, Show)
@@ -61,30 +60,25 @@ data Answer
 data Property = { name: String, parameters: List (String, String), value: String }
 
 -- | The first meeting in a file.
-read: String -> [IO] Option Meeting
-read written = do
+read: String -> Option Meeting
+read written =
   let
     properties = list/filter-map property (unfolded (scan/string-split-on "\n" (strings/replace "\r" "" written)))
     event = between "VEVENT" properties
     zones = list/concat-map described (every-between "VTIMEZONE" properties)
-  if list/is-empty event then None else do
-    starts <- when zones "DTSTART" event
-    ends <- when zones "DTEND" event
-    case starts of
-      None -> None
-      Some start -> Some (Meeting
-        { method = case option/maybe "" scan/string-upcase-ascii (value "METHOD" properties) of
-            "CANCEL" -> Cancel
-            "REPLY" -> Reply
-            _ -> Request
-        , title = plain (option/from "" (value "SUMMARY" event))
-        , start
-        , end = option/or-else ends (after start (value "DURATION" event))
-        , repeats = option/maybe None repetition (value "RRULE" event)
-        , place = plain (option/from "" (value "LOCATION" event))
-        , organiser = map guest (list/find (\one -> one.name == "ORGANIZER") event)
-        , guests = map guest (list/filter (\one -> one.name == "ATTENDEE" && not (is-room one)) event)
-        })
+  in map (\start -> Meeting
+      { method = case option/maybe "" scan/string-upcase-ascii (value "METHOD" properties) of
+          "CANCEL" -> Cancel
+          "REPLY" -> Reply
+          _ -> Request
+      , title = plain (option/from "" (value "SUMMARY" event))
+      , start
+      , end = option/or-else (time zones "DTEND" event) (after start (value "DURATION" event))
+      , repeats = option/maybe None repetition (value "RRULE" event)
+      , place = plain (option/from "" (value "LOCATION" event))
+      , organiser = map guest (list/find (\one -> one.name == "ORGANIZER") event)
+      , guests = map guest (list/filter (\one -> one.name == "ATTENDEE" && not (is-room one)) event)
+      }) (time zones "DTSTART" event)
 
 -- Lines
 
@@ -179,36 +173,24 @@ clock written = do
     second <-? strings/number (string/slice written 13 15)
     Some (Clock { day = days, second = wrapping-add-i64 (wrapping-mul-i64 (wrapping-add-i64 (wrapping-mul-i64 hour 60) minute) 60) second }, True)
 
-when: List ZoneRule -> String -> List Property -> [IO] Option When
-when zones name properties = case list/find (\one -> one.name == name) properties of
-  None -> None
-  Some found -> case clock (scan/string-strip found.value) of
-    None -> None
-    Some (at, False) -> Some (Day at.day)
-    Some (at, True) ->
-      if scan/string-ends-with "Z" (scan/string-strip found.value) then Some (Moment (total at))
-      else case list/lookup "TZID" found.parameters of
-        None -> Some (Local (total at))
-        Some zone-name -> case list/filter (\rule -> rule.zone == zone-name) zones of
-          [] -> elsewhere zone-name at
-          rules -> Some (Moment (wrapping-sub-i64 (total at) (offset-in rules at)))
-
--- | A time in a zone that the file doesn't describe.
-elsewhere: String -> Clock -> [IO] Option When
-elsewhere name at = do
-  found <- tzdb-lookup tzdb-system name
-  case found of
-    Err _ -> Some (Local (total at))
-    Ok known ->
-      let
-        ahead seconds = offset/to-seconds (zone/offset-info-offset (zone/info-at-unix-seconds known seconds))
-        guess = wrapping-sub-i64 (total at) (ahead (total at))
-      in Some (Moment (wrapping-sub-i64 (total at) (ahead guess)))
+time: List ZoneRule -> String -> List Property -> Option When
+time zones name properties = do
+  found <-? list/find (\one -> one.name == name) properties
+  (at, timed) <-? clock (scan/string-strip found.value)
+  Some (
+    if not timed then Day at.day
+    else if scan/string-ends-with "Z" (scan/string-strip found.value) then Moment (total at)
+    else case list/lookup "TZID" found.parameters of
+      None -> Local (total at)
+      Some zone-name -> case list/filter (\rule -> rule.zone == zone-name) zones of
+        [] -> Elsewhere zone-name (total at)
+        rules -> Moment (wrapping-sub-i64 (total at) (offset-in rules at)))
 
 after: When -> Option String -> Option When
 after start written = case (start, written) of
   (Moment at, Some text) -> map (\size -> Moment (wrapping-add-i64 at size)) (duration text)
   (Local at, Some text) -> map (\size -> Local (wrapping-add-i64 at size)) (duration text)
+  (Elsewhere zone at, Some text) -> map (\size -> Elsewhere zone (wrapping-add-i64 at size)) (duration text)
   _ -> None
 
 -- | The seconds in `PT1H30M` or `P1D`.

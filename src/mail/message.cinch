@@ -47,37 +47,30 @@ data Message =
   }
 
 -- | Read a raw message.
-read: Bytes -> [IO] Message
-read source = do
-  root <- mime/read source
-  of-part root
+read: Bytes -> Message
+read source = of-part (mime/read source)
 
 -- | The message whose headers a part has.
-of-part: Part -> [IO] Message
-of-part root = do
-  let headers = root.headers
-  from <- addresses "from" headers
-  sender <- addresses "sender" headers
-  to <- addresses "to" headers
-  cc <- addresses "cc" headers
-  bcc <- addresses "bcc" headers
-  subject <- text-of (header/find-last "subject" headers)
-  identifier <- text-of (header/find-last "message-id" headers)
-  references <- text-of (header/find "references" headers)
-  replied <- text-of (header/find "in-reply-to" headers)
+of-part: Part -> Message
+of-part root =
   let
-    tidy = string/join (scan/string-words subject) " "
-    before = ids references
-    answered = ids replied
-  Message
-    { from = if list/is-empty from then sender else from, to, cc, bcc
-    , subject = tidy
+    headers = root.headers
+    from = addresses "from" headers
+    subject = string/join (scan/string-words (text-of (header/find-last "subject" headers))) " "
+    before = ids (text-of (header/find "references" headers))
+    answered = ids (text-of (header/find "in-reply-to" headers))
+  in Message
+    { from = if list/is-empty from then addresses "sender" headers else from
+    , to = addresses "to" headers
+    , cc = addresses "cc" headers
+    , bcc = addresses "bcc" headers
+    , subject
     , date = sent headers
-    , message-id = identified identifier
+    , message-id = identified (text-of (header/find-last "message-id" headers))
     , references = unique (before <> answered)
     , parent = option/or-else (list/head answered) (list/last before)
     , topic = topic-of headers
-    , nature = quote/nature tidy (not (list/is-empty before && list/is-empty answered))
+    , nature = quote/nature subject (not (list/is-empty before && list/is-empty answered))
     , root
     }
 
@@ -102,16 +95,12 @@ identified written = case ids written of
     let trimmed = scan/string-strip written
     in if trimmed == "" || trimmed == "<>" then None else Some trimmed
 
-addresses: String -> List Header -> [IO] List Address
-addresses name headers = do
-  found <- each address/read (header/find-all name headers)
-  list/concat found
+addresses: String -> List Header -> List Address
+addresses name headers = list/concat-map address/read (header/find-all name headers)
 
 -- | The decoded text of a header, or nothing if it isn't there.
-text-of: Option Bytes -> [IO] String
-text-of found = case found of
-  None -> ""
-  Some value -> encoded/text value
+text-of: Option Bytes -> String
+text-of = option/maybe "" encoded/text
 
 -- | The date after the last semicolon of the first Received header.
 received-by: List Header -> Option I64

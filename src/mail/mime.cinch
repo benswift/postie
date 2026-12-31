@@ -53,10 +53,8 @@ most-parts: Nat
 most-parts = 10000
 
 -- | The parts of a raw message.
-read: Bytes -> [IO] Part
-read source = do
-  (part, _, _) <- entity source 0 [] deepest "text/plain" most-parts
-  part
+read: Bytes -> Part
+read source = let (part, _, _) = entity source 0 [] deepest "text/plain" most-parts in part
 
 -- | A line that ends a part: which of the enclosing boundaries it belongs to,
 -- counting from the innermost, and where the next line starts.
@@ -66,8 +64,8 @@ data Delimiter = { at: Nat, level: Nat, closing: Bool, next: Nat }
 -- boundaries, innermost first, looking at most `levels` deeper. Also give the line
 -- that ended it, if one did, and how many more parts there's room for.
 #[decreases(levels, 2, 0)]
-entity: Bytes -> Nat -> List Bytes -> Nat -> String -> Nat -> [IO] (Part, Option Delimiter, Nat)
-entity source from stops levels otherwise room = do
+entity: Bytes -> Nat -> List Bytes -> Nat -> String -> Nat -> (Part, Option Delimiter, Nat)
+entity source from stops levels otherwise room =
   let
     cut = header-end source from stops
     limit = case cut of
@@ -78,9 +76,8 @@ entity source from stops levels otherwise room = do
     -- are nothing but text.
     is-text = list/is-empty headers && cursor/byte-at source from /= 10 && cursor/byte-at source from /= 13
     body = if is-text && (not (list/is-empty stops) || (after >= limit && unbroken source from limit)) then from else after
-  (kind, kind-parameters) <- structured "content-type" headers
-  (disposition, disposition-parameters) <- structured "content-disposition" headers
-  let
+    (kind, kind-parameters) = structured "content-type" headers
+    (disposition, disposition-parameters) = structured "content-disposition" headers
     media = media-type otherwise kind
     shell = Part
       { headers, media, charset = option/from "" (nonempty "charset" kind-parameters), attached = disposition == "attachment"
@@ -90,15 +87,15 @@ entity source from stops levels otherwise room = do
     boundary = if levels > 0 && scan/string-starts-with "multipart/" media
       then nonempty "boundary" kind-parameters else None
     left = nat/saturating-sub room 1
-  case cut of
+  in case cut of
     -- The header block ran into a boundary, so there's no body.
     Some line -> (childless shell, Some line, left)
     None -> case boundary of
       Some mark -> multipart source shell (string/to-bytes mark) stops levels left
       None ->
-        if media == "message/rfc822" && levels > 0 && left > 0 && transfer/is-identity shell.encoding then do
-            (inner, ended, remaining) <- entity source body stops (levels - 1) "text/plain" left
-            ({ ..shell, end = inner.end, children = [inner] }, ended, remaining)
+        if media == "message/rfc822" && levels > 0 && left > 0 && transfer/is-identity shell.encoding then
+            let (inner, ended, remaining) = entity source body stops (levels - 1) "text/plain" left
+            in ({ ..shell, end = inner.end, children = [inner] }, ended, remaining)
           else
             let ended = seek source body stops
             in ({ ..childless shell, end = end-before source body ended }, ended, left)
@@ -125,15 +122,15 @@ is-multipart: String -> Bool
 is-multipart = scan/string-starts-with "multipart/"
 
 #[decreases(levels, 1, 0)]
-multipart: Bytes -> Part -> Bytes -> List Bytes -> Nat -> Nat -> [IO] (Part, Option Delimiter, Nat)
-multipart source shell mark stops levels room = do
+multipart: Bytes -> Part -> Bytes -> List Bytes -> Nat -> Nat -> (Part, Option Delimiter, Nat)
+multipart source shell mark stops levels room =
   let
     all = mark : stops
     first = seek source shell.start all
     otherwise = if shell.media == "multipart/digest" then "message/rfc822" else "text/plain"
-  (children, ended, left) <- siblings source first all levels otherwise room most-parts []
-  let end = end-before source shell.start ended
-  if list/is-empty children then
+    (children, ended, left) = siblings source first all levels otherwise room most-parts []
+    end = end-before source shell.start ended
+  in if list/is-empty children then
       (childless { ..shell, end }, ended, left)
     else ({ ..shell, end, children }, ended, left)
 
@@ -141,7 +138,7 @@ multipart source shell mark stops levels room = do
 -- `quota` of them.
 #[decreases(levels, 0, quota)]
 siblings: Bytes -> Option Delimiter -> List Bytes -> Nat -> String -> Nat -> Nat -> List Part
-  -> [IO] (List Part, Option Delimiter, Nat)
+  -> (List Part, Option Delimiter, Nat)
 siblings source found all levels otherwise room quota children = case found of
   None -> (list/reverse children, None, room)
   Some line ->
@@ -149,9 +146,9 @@ siblings source found all levels otherwise room quota children = case found of
       (list/reverse children, Some ({ ..line, level = nat/saturating-sub line.level 1 }), room)
     else if line.closing || room == 0 || quota == 0 || levels == 0 then
       (list/reverse children, seek source line.next (list/drop 1 all), room)
-    else do
-      (child, ended, left) <- entity source line.next all (levels - 1) otherwise room
-      siblings source ended all levels otherwise left (quota - 1) (child : children)
+    else
+      let (child, ended, left) = entity source line.next all (levels - 1) otherwise room
+      in siblings source ended all levels otherwise left (quota - 1) (child : children)
 
 -- | The delimiter line among a part's headers, if one comes before the empty line.
 #[decreases(bytes/len source - at)]
@@ -247,10 +244,8 @@ last-header wanted headers = do
   value <-? header/find-last wanted headers
   string/from-bytes value
 
-structured: String -> List Header -> [IO] (String, List (String, String))
-structured wanted headers = case header/find-last wanted headers of
-  None -> ("", [])
-  Some value -> encoded/parameters value
+structured: String -> List Header -> (String, List (String, String))
+structured wanted headers = option/maybe ("", []) encoded/parameters (header/find-last wanted headers)
 
 media-type: String -> String -> String
 media-type otherwise kind =
@@ -283,7 +278,5 @@ contents: Bytes -> Part -> Bytes
 contents source part = transfer/decode part.encoding source part.start part.end
 
 -- | A part's body as text, with lines that end in a newline alone.
-text: Bytes -> Part -> [IO] String
-text source part = do
-  found <- charset/decode part.charset (contents source part)
-  transfer/unix-lines found
+text: Bytes -> Part -> String
+text source part = transfer/unix-lines (charset/decode part.charset (contents source part))
