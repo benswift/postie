@@ -156,6 +156,22 @@ def test_another_versions_index_is_made_again(world: World) -> None:
     assert world.names("from:me") == ["tea"]
 
 
+def test_a_version_that_kept_the_addresses_in_another_way(world: World) -> None:
+    world.put(letter(HOME, ALICE, "Tea", "Tea?", name="tea"))
+    world.make()
+    with sqlite3.connect(world.index) as database:
+        database.execute("PRAGMA user_version = 4")
+        database.execute("DROP TABLE about")
+    database.close()
+    assert world.fails("find", "tea") == (
+        "postie: another version of postie made the index, so it has to be made again\n"
+        "Try: postie update --me=ADDRESS,ADDRESS… --maildir=DIR\n"
+    )
+    assert "Try: postie update --me=ADDRESS,ADDRESS…" in world.fails("update")
+    world.run("update", "--me=me@example.com", f"--maildir={world.maildir}")
+    assert world.names("from:me") == ["tea"]
+
+
 def test_a_broken_index_can_be_made_again(world: World) -> None:
     world.put(letter(HOME, ALICE, "Tea", "Tea?", name="tea"))
     world.make()

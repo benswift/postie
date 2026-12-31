@@ -8,6 +8,7 @@ import data/list as list
 import data/machine
 import data/option as option
 import data/result (map-err)
+import data/result as result
 import data/set as set
 import data/set (Set)
 import data/string as string
@@ -37,7 +38,7 @@ import mail/mailbox (Drafts)
 import mail/maildir as maildir
 import strings
 
-export Source (..), About (..), Problem (..), create, open-index, about, complete
+export Source (..), About (..), Problem (..), create, open-index, about, source-in, complete
 export Place (..), folder-number, put, pass-over, move, forget, mixed-with
 export members, others-say, reword
 
@@ -128,6 +129,22 @@ about database = do
   Ok (About
     { source = Source { maildir = found.maildir, mine = scan/string-split-on "," found.mine }
     , complete = found.complete, fetched = found.fetched })
+
+-- | What an index was made from, whatever version of the program made it, if this one can
+-- read that.
+source-in: String -> [IO] Option Source
+source-in path = do
+  there <- files/details path
+  case there of
+    Ok (Some _) -> do
+      opened <- sqlite/open-read-only path
+      case opened of
+        Err _ -> None
+        Ok connection -> do
+          using database <- connection with sqlite/close
+          found <- about database
+          result/to-option (map (\one -> one.source) found)
+    _ -> None
 
 -- | Note that every file has been read once.
 complete: Ref Index -> [IO] Result Error Unit

@@ -2,7 +2,6 @@
 import algebra/semigroup
 import data/list as list
 import data/option as option
-import data/result as result
 import data/string (concat-all)
 import data/string as string
 import sqlite as sqlite
@@ -40,7 +39,7 @@ run given =
 -- | Bring the index up to date, or make a new one if there's none that will do.
 locked: Own -> Given -> [IO] Result Failure Unit
 locked path given = do
-  before <- source-in (files/path-of path)
+  before <- store/source-in (files/path-of path)
   wanted <-? source given before
   opened <- store/open-index path
   case opened of
@@ -55,21 +54,6 @@ locked path given = do
       { problem = string/concat "the index can't be read: " (sqlite/message failed), instead = Some "postie update --rebuild" })
     Err (Broken _) -> replaced path wanted
     Err Outdated -> replaced path wanted
-
--- | What an index was made with, whatever version of the program made it.
-source-in: String -> [IO] Option Source
-source-in path = do
-  there <- files/details path
-  case there of
-    Ok (Some _) -> do
-      opened <- sqlite/open-read-only path
-      case opened of
-        Err _ -> None
-        Ok connection -> do
-          using database <- connection with sqlite/close
-          found <- store/about database
-          result/to-option (map (\one -> one.source) found)
-    _ -> None
 
 -- | What to make an index with: what the options say, or else what it was made with before.
 source: Given -> Option Source -> [IO] Result Failure Source

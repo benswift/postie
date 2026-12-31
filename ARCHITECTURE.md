@@ -30,7 +30,9 @@ The index is an SQLite database with a full-text table. `src/index/schema.sql`
 has the tables, with a comment on each column that needs one. It can always be
 made again from the maildir, so commits don't wait for the disk. Raise `version`
 in `src/index/sql.cinch` when the tables change, or what is stored of a message.
-`postie update` then makes a new index with the same maildir and addresses.
+`postie update` then makes a new index with the maildir and the addresses that
+the old one has in its table `about`. If that table changes too, people have to
+give them again.
 
 - `message` has a row for each message, and `place` one for each file. Files are
   copies of one message if they have the same Message-ID and the same `digest`,
