@@ -17,7 +17,7 @@ import tests/runner
 
 export cases
 
-cases: [IO] List Case
+cases: List Case
 cases = [checks "pieces" pieces, checks "leaving out what is known" known]
 
 -- | A hundred different words, from a number on.

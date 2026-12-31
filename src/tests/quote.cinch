@@ -13,7 +13,7 @@ import tests/runner
 
 export cases
 
-cases: [IO] List Case
+cases: List Case
 cases =
   [ checks "answers in plain text" (map (plainly Reply) answers)
   , checks "answers in HTML" (map (paged Reply) pages)

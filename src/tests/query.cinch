@@ -13,7 +13,7 @@ import tests/runner
 
 export cases
 
-cases: [IO] List Case
+cases: List Case
 cases =
   let
     context = Context { now = 1797210000, zone = zone/utc }

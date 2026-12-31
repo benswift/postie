@@ -20,7 +20,7 @@ import tests/runner
 
 export cases
 
-cases: [IO] List Case
+cases: List Case
 cases =
   [checks "own words, signatures and quotes" kinds, checks "a text and its page" versions, checks "quotes of other messages" quotes]
 

@@ -6,7 +6,7 @@ import tests/runner
 
 export cases
 
-cases: [IO] List Case
+cases: List Case
 cases = [checks "wrapped links" (map (\(text, expected) -> assert-eq text expected (link/unwrapped text)) texts)]
 
 texts: List (String, String)

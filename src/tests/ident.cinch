@@ -12,7 +12,7 @@ import tests/runner
 
 export cases
 
-cases: [IO] List Case
+cases: List Case
 cases =
   [ checks "hashes" [assert-eq "of 62 bits" 4272809654360108001 (ident/hash (string/to-bytes "a@example.org"))]
   , checks "IDs"

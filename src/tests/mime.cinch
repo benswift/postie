@@ -7,39 +7,32 @@ import effect/test (Case, Check, assert-eq)
 import text/show
 
 import mail/mime as mime
-import mail/mime (Tree, Multipart, Enclosed, Part)
+import mail/mime (Tree, Single, Multipart, Enclosed, Part)
 import shows
 import tests/runner
 
 export cases
 
-cases: [IO] List Case
-cases = do
-  structure <- shapes structures
-  bodies <- decodings transfers
-  named <- names
-  deep <- hostile
-  [ checks "the parts of a message" structure
-  , checks "transfer encodings and character sets" bodies
-  , checks "file names and headers of parts" named
-  , checks "messages made to hurt" deep
+cases: List Case
+cases =
+  [ checks "the parts of a message" (map (\(name, message, expected) -> assert-eq name expected (shape message)) structures)
+  , checks "transfer encodings and character sets" (map decoding transfers)
+  , checks "file names and headers of parts" names
+  , checks "messages made to hurt" hostile
   ]
 
--- | A message, and each of its parts with their decoded text.
-shapes: List (String, String, String) -> [IO] List Check
-shapes table = case table of
-  [] -> []
-  (name, message, expected) : rest -> do
-    found <- shape message
-    others <- shapes rest
-    assert-eq name expected found : others
+read: String -> Tree
+read message = mime/read (string/to-bytes message)
 
-shape: String -> [IO] String
-shape message = do
-  let source = string/to-bytes message
-  root <- mime/read source
-  described <- describe (leaves root)
-  string/join described " | "
+-- | The parts of a message with their decoded text.
+shape: String -> String
+shape message = string/join (described (read message)) " | "
+
+described: Tree -> List String
+described tree = case tree of
+  Single part -> [string/concat-all [part.media, ":", mime/text part]]
+  Multipart _ parts -> list/concat-map described parts
+  Enclosed part inner -> [string/concat-all [part.media, ":{", string/join (described inner) " | ", "}"]]
 
 -- | Every part that isn't a multipart.
 leaves: Tree -> List Tree
@@ -49,19 +42,6 @@ leaves-onto: Tree -> List Tree -> List Tree
 leaves-onto tree found = case tree of
   Multipart _ parts -> list/foldl (\so-far one -> leaves-onto one so-far) found parts
   _ -> tree : found
-
-#[diverges]
-describe: List Tree -> [IO] List String
-describe trees = case trees of
-  [] -> []
-  tree : rest -> do
-    body <- (case tree of
-      Enclosed _ inner -> do
-        within <- describe (leaves inner)
-        string/concat-all ["{", string/join within " | ", "}"]
-      _ -> mime/text (mime/top tree))
-    others <- describe rest
-    string/concat-all [(mime/top tree).media, ":", body] : others
 
 mixed: String -> String
 mixed body = "Content-Type: multipart/mixed; boundary=XX\n\n" <> body
@@ -108,17 +88,10 @@ structures =
   , ("nothing", "", "text/plain:")
   ]
 
-decodings: List (String, String, String) -> [IO] List Check
-decodings table = case table of
-  [] -> []
-  (encoding, body, expected) : rest -> do
-    let
-      source = string/to-bytes (string/concat-all
-        ["Content-Type: text/plain; charset=iso-8859-1\nContent-Transfer-Encoding: ", encoding, "\n\n", body])
-    root <- mime/read source
-    found <- mime/text (mime/top root)
-    others <- decodings rest
-    assert-eq (string/concat-all [encoding, " ", body]) expected found : others
+decoding: (String, String, String) -> Check
+decoding (encoding, body, expected) =
+  let message = string/concat-all ["Content-Type: text/plain; charset=iso-8859-1\nContent-Transfer-Encoding: ", encoding, "\n\n", body]
+  in assert-eq (string/concat-all [encoding, " ", body]) expected (mime/text (mime/top (read message)))
 
 transfers: List (String, String, String)
 transfers =
@@ -136,49 +109,39 @@ transfers =
   , ("x-unknown", "a=3D", "a=3D")
   ]
 
-names: [IO] List Check
-names = do
-  let
-    source = string/to-bytes (mixed (string/concat-all
-      [ "--XX\nContent-Type: application/pdf; name=ct.pdf\nContent-Disposition: ATTACHMENT; filename=cd.pdf\n\nx\n"
-      , "--XX\nContent-Type: application/pdf; name=\"=?utf-8?q?na=C3=AFve.pdf?=\"\nContent-ID: <id@example.com>\n\nx\n"
-      , "--XX\nContent-Disposition: attachment; filename=\"\"\nContent-Type: a/b; name=ct.bin\n\nx\n"
-      , "--XX\nContent-Disposition: inline; filename*0*=utf-8''r%C3%A9; filename*1=sume.pdf\n\nx\n"
-      , "--XX--\n"
-      ]))
-  root <- mime/read source
-  [ assert-eq "names, dispositions and identifiers"
-      "cd.pdf attached | naïve.pdf - id@example.com | ct.bin attached | résume.pdf -"
-      (string/join (map (\tree -> about (mime/top tree)) (leaves root)) " | ")
-  ]
+names: List Check
+names =
+  let message = mixed (string/concat-all
+        [ "--XX\nContent-Type: application/pdf; name=ct.pdf\nContent-Disposition: ATTACHMENT; filename=cd.pdf\n\nx\n"
+        , "--XX\nContent-Type: application/pdf; name=\"=?utf-8?q?na=C3=AFve.pdf?=\"\nContent-ID: <id@example.com>\n\nx\n"
+        , "--XX\nContent-Disposition: attachment; filename=\"\"\nContent-Type: a/b; name=ct.bin\n\nx\n"
+        , "--XX\nContent-Disposition: inline; filename*0*=utf-8''r%C3%A9; filename*1=sume.pdf\n\nx\n"
+        , "--XX--\n"
+        ])
+  in [ assert-eq "names, dispositions and identifiers"
+         "cd.pdf attached | naïve.pdf - id@example.com | ct.bin attached | résume.pdf -"
+         (string/join (map (\tree -> about (mime/top tree)) (leaves (read message))) " | ")
+     ]
 
 about: Part -> String
 about part = string/join
   ([option/from "-" part.name, if part.attached then "attached" else "-"]
     <> option/to-list part.content-id) " "
 
-hostile: [IO] List Check
-hostile = do
-  fifty <- shape (nested 50)
-  enormous <- count (nested 100000)
-  messages <- count (repeated 100000 "Content-Type: message/rfc822\n\n" <> "x")
-  many <- count (mixed (repeated 100000 "--XX\n\n"))
-  unbroken <- count (mixed (repeated 20000 "bare\n--XX\n"))
-  angles <- count (mixed (repeated 200000 "--X\n"))
-  huge <- count (mixed (string/concat-all ["--XX\n\n", repeated 500000 "0123456789012345678901234567890123456789012345678901234567890123456789012345\n", "--XX--\n"]))
-  [ assert-eq "fifty deep" "text/plain:deep" fifty
-  , assert-eq "very deep" 1 enormous
-  , assert-eq "messages within messages" 1 messages
-  , assert-eq "very many parts" 9999 many
-  , assert-eq "very many parts without a blank line" 9999 unbroken
-  , assert-eq "delimiters of another boundary" 1 angles
-  , assert-eq "forty megabytes" 1 huge
+hostile: List Check
+hostile =
+  [ assert-eq "fifty deep" "text/plain:deep" (shape (nested 50))
+  , assert-eq "very deep" 1 (count (nested 100000))
+  , assert-eq "messages within messages" 1 (count (repeated 100000 "Content-Type: message/rfc822\n\n" <> "x"))
+  , assert-eq "very many parts" 9999 (count (mixed (repeated 100000 "--XX\n\n")))
+  , assert-eq "very many parts without a blank line" 9999 (count (mixed (repeated 20000 "bare\n--XX\n")))
+  , assert-eq "delimiters of another boundary" 1 (count (mixed (repeated 200000 "--X\n")))
+  , assert-eq "forty megabytes" 1
+      (count (mixed (string/concat-all ["--XX\n\n", repeated 500000 "0123456789012345678901234567890123456789012345678901234567890123456789012345\n", "--XX--\n"])))
   ]
 
-count: String -> [IO] Nat
-count message = do
-  root <- mime/read (string/to-bytes message)
-  list/length-nat (leaves root)
+count: String -> Nat
+count message = list/length-nat (leaves (read message))
 
 nested: Nat -> String
 nested depth = string/concat-all

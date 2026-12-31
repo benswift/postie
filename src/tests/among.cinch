@@ -10,7 +10,7 @@ import tests/runner
 
 export cases
 
-cases: [IO] List Case
+cases: List Case
 cases =
   let
     many = map (\at -> wrapping-mul-i64 at 8) (list/filter-map nat/checked-to-i64 (below 1000))

@@ -9,7 +9,7 @@ import tests/runner
 
 export cases
 
-cases: [IO] List Case
+cases: List Case
 cases = [checks "searching" searching, checks "cutting" cutting]
 
 searching: List Check

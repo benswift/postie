@@ -4,7 +4,6 @@ import data/option as option
 import data/string as string
 import effect/test (Case, Check, assert-eq)
 
-import lists
 import mail/calendar as calendar
 import mail/calendar (Meeting, Guest, Request, Cancel, Reply, Moment, Local, Elsewhere, Day, Unanswered, Accepted, Declined)
 import shows
@@ -12,34 +11,35 @@ import tests/runner
 
 export cases
 
-cases: [IO] List Case
-cases = do
-  times <- each (\((start, end), expected) -> do
-    found <- calendar/read (meeting [start, end])
-    assert-eq (start <> " " <> end) expected (map (\one -> (one.start, one.end)) found)) moments
-  repeats <- each (\(rule, expected) -> do
-    found <- calendar/read (meeting ["DTSTART:20261001T010000Z", rule])
-    assert-eq rule expected (option/maybe None (\one -> one.repeats) found)) rules
-  whole <- calendar/read (meeting
-    [ "DTSTART:20261001T010000Z", "SUMMARY;LANGUAGE=en-AU:Tea\\, and\r\n  scones", "LOCATION:Room 1\\nUpstairs"
-    , "ORGANIZER;CN=\"Baker, Sam: chair\":mailto:sam@example.net"
-    , "ATTENDEE;PARTSTAT=ACCEPTED;CN=Zoe:mailto:zoe@example.org", "ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION:MAILTO:alex@example.org"
-    , "ATTENDEE;CUTYPE=ROOM;CN=Room 1:mailto:room@example.org" ])
-  escaped <- calendar/read (meeting ["DTSTART:20261001T010000Z", "SUMMARY:Bring C:\\\\new\\; not C:\\old\\nplease\\\\"])
-  other <- calendar/read "METHOD:REPLY\nBEGIN:VEVENT\nDTSTART:20261001\nATTENDEE;PARTSTAT=DECLINED:mailto:zoe@example.org\nEND:VEVENT"
-  none <- calendar/read "BEGIN:VTODO\nSUMMARY:x\nEND:VTODO"
-  [ checks "when a meeting is" times
-  , checks "repetitions" repeats
-  , checks "the rest of an invitation"
-      [ assert-eq "what it's about" (Some (("Tea, and scones", "Room 1 Upstairs"), Request)) (map (\one -> ((one.title, one.place), one.method)) whole)
-      , assert-eq "every escape" (Some "Bring C:\\new; not C:\\old please\\") (map (\one -> one.title) escaped)
-      , assert-eq "who asks" (Some (Some (Guest { name = "Baker, Sam: chair", address = "sam@example.net", answer = Unanswered }))) (map (\one -> one.organiser) whole)
-      , assert-eq "who is asked" (Some [Guest { name = "Zoe", address = "zoe@example.org", answer = Accepted }, Guest { name = "", address = "alex@example.org", answer = Unanswered }])
-          (map (\one -> one.guests) whole)
-      , assert-eq "an answer" (Some (Reply, [Guest { name = "", address = "zoe@example.org", answer = Declined }])) (map (\one -> (one.method, one.guests)) other)
-      , assert-eq "no meeting" True (option/is-none none)
-      ]
+cases: List Case
+cases =
+  [ checks "when a meeting is" (map (\((start, end), expected) ->
+      assert-eq (start <> " " <> end) expected (map (\one -> (one.start, one.end)) (calendar/read (meeting [start, end])))) moments)
+  , checks "repetitions" (map (\(rule, expected) ->
+      assert-eq rule expected (option/maybe None (\one -> one.repeats) (calendar/read (meeting ["DTSTART:20261001T010000Z", rule])))) rules)
+  , checks "the rest of an invitation" others
   ]
+
+others: List Check
+others =
+  let
+    whole = calendar/read (meeting
+      [ "DTSTART:20261001T010000Z", "SUMMARY;LANGUAGE=en-AU:Tea\\, and\r\n  scones", "LOCATION:Room 1\\nUpstairs"
+      , "ORGANIZER;CN=\"Baker, Sam: chair\":mailto:sam@example.net"
+      , "ATTENDEE;PARTSTAT=ACCEPTED;CN=Zoe:mailto:zoe@example.org", "ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION:MAILTO:alex@example.org"
+      , "ATTENDEE;CUTYPE=ROOM;CN=Room 1:mailto:room@example.org" ])
+    escaped = calendar/read (meeting ["DTSTART:20261001T010000Z", "SUMMARY:Bring C:\\\\new\\; not C:\\old\\nplease\\\\"])
+    answer = calendar/read "METHOD:REPLY\nBEGIN:VEVENT\nDTSTART:20261001\nATTENDEE;PARTSTAT=DECLINED:mailto:zoe@example.org\nEND:VEVENT"
+    none = calendar/read "BEGIN:VTODO\nSUMMARY:x\nEND:VTODO"
+  in
+    [ assert-eq "what it's about" (Some (("Tea, and scones", "Room 1 Upstairs"), Request)) (map (\one -> ((one.title, one.place), one.method)) whole)
+    , assert-eq "every escape" (Some "Bring C:\\new; not C:\\old please\\") (map (\one -> one.title) escaped)
+    , assert-eq "who asks" (Some (Some (Guest { name = "Baker, Sam: chair", address = "sam@example.net", answer = Unanswered }))) (map (\one -> one.organiser) whole)
+    , assert-eq "who is asked" (Some [Guest { name = "Zoe", address = "zoe@example.org", answer = Accepted }, Guest { name = "", address = "alex@example.org", answer = Unanswered }])
+        (map (\one -> one.guests) whole)
+    , assert-eq "an answer" (Some (Reply, [Guest { name = "", address = "zoe@example.org", answer = Declined }])) (map (\one -> (one.method, one.guests)) answer)
+    , assert-eq "no meeting" True (option/is-none none)
+    ]
 
 -- | A meeting with some properties, in a file that describes the clocks of two cities.
 meeting: List String -> String

@@ -13,33 +13,22 @@ import tests/runner
 
 export cases
 
-cases: [IO] List Case
-cases = do
-  identified <- each id-of identifiers
-  referred <- each references-of references
-  dated <- each date-of dates
-  envelope <- envelopes
-  [ checks "message identifiers" identified
-  , checks "references" referred
-  , checks "dates" dated
-  , checks "the envelope" envelope
+cases: List Case
+cases =
+  [ checks "message identifiers" (each id-of identifiers)
+  , checks "references" (each references-of references)
+  , checks "dates" (each date-of dates)
+  , checks "the envelope" envelopes
   ]
 
-each: (String -> [IO] String) -> List (String, String) -> [IO] List Check
-each found table = case table of
-  [] -> []
-  (written, expected) : rest -> do
-    here <- found written
-    others <- each found rest
-    assert-eq written expected here : others
+each: (String -> String) -> List (String, String) -> List Check
+each found table = map (\(written, expected) -> assert-eq written expected (found written)) table
 
-read: String -> [IO] Message
+read: String -> Message
 read written = message/read (string/to-bytes written)
 
-id-of: String -> [IO] String
-id-of header = do
-  found <- read (string/concat-all ["Message-ID: ", header, "\n\nx\n"])
-  option/from "none" found.message-id
+id-of: String -> String
+id-of header = option/from "none" (read (string/concat-all ["Message-ID: ", header, "\n\nx\n"])).message-id
 
 identifiers: List (String, String)
 identifiers =
@@ -56,10 +45,10 @@ identifiers =
   ]
 
 -- | The references and the parent of a message.
-references-of: String -> [IO] String
-references-of headers = do
-  found <- read (headers <> "\n\nx\n")
-  string/join found.references " " <> option/maybe "" (\one -> " / " <> one) found.parent
+references-of: String -> String
+references-of headers =
+  let found = read (headers <> "\n\nx\n")
+  in string/join found.references " " <> option/maybe "" (\one -> " / " <> one) found.parent
 
 references: List (String, String)
 references =
@@ -76,10 +65,8 @@ references =
   , ("Subject: none", "")
   ]
 
-date-of: String -> [IO] String
-date-of headers = do
-  found <- read (headers <> "\n\nx\n")
-  option/maybe "none" string/from-i64 found.date
+date-of: String -> String
+date-of headers = option/maybe "none" string/from-i64 (read (headers <> "\n\nx\n")).date
 
 dates: List (String, String)
 dates =
@@ -91,13 +78,15 @@ dates =
   , ("Received: from a by b\nDate: nonsense", "none")
   ]
 
-envelopes: [IO] List Check
-envelopes = do
-  found <- read "From: A <a@x>\nTo: b@x\nTo: c@x\nSubject: first\nSubject:  =?utf-8?q?a___b?=\n  c\nThread-Index: AdwAAAAAAAAAAAAAAAAAAAAAAAAAAAAB\n AgMEBQ==\n\nbody\n"
-  other <- read "Sender: a@x\nThread-Index: Adw=\n\nbody\n"
-  [ assert-eq "every recipient header" 2 (list/length-nat found.to)
-  , assert-eq "the last subject, with single spaces" "a b c" found.subject
-  , assert-eq "an answer in Outlook's index" (Some 28) (map (\one -> bytes/len one.place) found.topic)
-  , assert "one that's cut short" (option/is-none other.topic)
-  , assert-eq "a sender in place of an author" ["a@x"] (map (\one -> one.email) other.from)
-  ]
+envelopes: List Check
+envelopes =
+  let
+    found = read "From: A <a@x>\nTo: b@x\nTo: c@x\nSubject: first\nSubject:  =?utf-8?q?a___b?=\n  c\nThread-Index: AdwAAAAAAAAAAAAAAAAAAAAAAAAAAAAB\n AgMEBQ==\n\nbody\n"
+    other = read "Sender: a@x\nThread-Index: Adw=\n\nbody\n"
+  in
+    [ assert-eq "every recipient header" 2 (list/length-nat found.to)
+    , assert-eq "the last subject, with single spaces" "a b c" found.subject
+    , assert-eq "an answer in Outlook's index" (Some 28) (map (\one -> bytes/len one.place) found.topic)
+    , assert "one that's cut short" (option/is-none other.topic)
+    , assert-eq "a sender in place of an author" ["a@x"] (map (\one -> one.email) other.from)
+    ]

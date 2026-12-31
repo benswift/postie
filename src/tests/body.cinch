@@ -5,7 +5,6 @@ import data/string as string
 import data/time/zone as zone
 import effect/test (Case, Check, assert-eq)
 
-import lists
 import mail/body as body
 import mail/body (Body)
 import mail/line (Line)
@@ -15,24 +14,23 @@ import tests/runner
 
 export cases
 
-cases: [IO] List Case
-cases = do
-  texts <- each (\(written, expected) -> do
-    found <- read written
-    assert-eq written expected (list/concat-map (\one -> [written-lines (body/preferred one)]) found.sections)) shown
-  files <- each (\(written, expected) -> do
-    found <- read written
-    assert-eq written expected (map (\one -> one.name) found.attachments)) attached
-  invited <- read (multi "alternative" [typed "text/plain" "Come", typed "text/calendar; method=REQUEST" "BEGIN:VCALENDAR"])
-  [ checks "the text to read" texts
-  , checks "attachments" files
-  , checks "invitations" [assert-eq "the calendar's part" ["BEGIN:VCALENDAR"] invited.calendars, assert-eq "no attachment" 0 (list/length-nat invited.attachments)]
+cases: List Case
+cases =
+  [ checks "the text to read" (map (\(written, expected) ->
+      assert-eq written expected (map (\one -> written-lines (body/preferred one)) (read written).sections)) shown)
+  , checks "attachments" (map (\(written, expected) ->
+      assert-eq written expected (map (\one -> one.name) (read written).attachments)) attached)
+  , checks "invitations"
+      [ assert-eq "the calendar's part" ["BEGIN:VCALENDAR"] invited.calendars
+      , assert-eq "no attachment" 0 (list/length-nat invited.attachments)
+      ]
   ]
 
-read: String -> [IO] Body
-read written = do
-  found <- message/read (string/to-bytes written)
-  body/read zone/utc found
+invited: Body
+invited = read (multi "alternative" [typed "text/plain" "Come", typed "text/calendar; method=REQUEST" "BEGIN:VCALENDAR"])
+
+read: String -> Body
+read written = body/read zone/utc (message/read (string/to-bytes written))
 
 written-lines: List Line -> String
 written-lines lines = string/join (map (\one -> string/concat one.quotes one.text) lines) "|"

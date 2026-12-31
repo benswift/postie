@@ -11,6 +11,6 @@ run-cases cases = do
   ioWrite (string/to-bytes (test/render-report report))
   if test/report-ok report then 0 else 1
 
--- | A case whose checks were worked out beforehand, by code with effects.
+-- | A case whose checks are worked out beforehand.
 checks: String -> List test/Check -> test/Case
 checks name results = test/Case name (\_ -> results)

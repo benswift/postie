@@ -18,7 +18,7 @@ export cases
 -- | A message, its headers as names and values, and the body that follows them.
 data Example = { message: String, headers: List (String, String), body: String }
 
-cases: [IO] List Case
+cases: List Case
 cases =
   [ test/Case "header blocks" (\_ -> list/concat-map checked examples)
   , test/Case "finding headers" (\_ -> finding)

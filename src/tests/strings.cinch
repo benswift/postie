@@ -10,7 +10,7 @@ import tests/runner
 
 export cases
 
-cases: [IO] List Case
+cases: List Case
 cases =
   [ test/Case "text" (\_ ->
       [ assert-eq "after a beginning" (Some "lunch") (strings/after "Re: " "Re: lunch")

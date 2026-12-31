@@ -14,7 +14,7 @@ import tests/runner
 
 export cases
 
-cases: [IO] List Case
+cases: List Case
 cases =
   [ checks "the text of a page" (map same pages)
   , checks "how a page is laid out" (map same layouts)

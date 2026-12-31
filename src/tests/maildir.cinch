@@ -9,7 +9,7 @@ import tests/runner
 
 export cases
 
-cases: [IO] List Case
+cases: List Case
 cases = [checks "flags of a path" (map (\(path, expected) -> assert-eq path (flag/from-list expected) (maildir/flags path)) paths), checks "stems" stems]
 
 paths: List (String, List Flag)
