@@ -56,7 +56,7 @@ lines source at end current found =
       let
         newline = cursor/find-before 10 end source at
         next = newline + 1
-        stop = cursor/back-over 13 source at newline
+        stop = cursor/back-over (code '\r') source at newline
         first = cursor/byte-at source at
       in if stop == at then (list/reverse (finish source current found), if next < end then next else end)
         else if first == code ' ' || first == code '\t' then

@@ -217,8 +217,8 @@ before-break: Bytes -> Nat -> Nat -> Nat
 before-break source from at =
   let
     newline: Nat
-    newline = cursor/back-over 10 source from at
-  in if newline < at then cursor/back-over 13 source from newline else at
+    newline = cursor/back-over (code '\n') source from at
+  in if newline < at then cursor/back-over (code '\r') source from newline else at
 
 -- Headers
 

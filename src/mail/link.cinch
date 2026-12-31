@@ -58,11 +58,11 @@ destination: Bytes -> Option Bytes
 destination link =
   let
     size = bytes/len link
-    question = cursor/find 63 link 0
+    question = cursor/find (code '?') link 0
     direct = question + 1
     first = if cursor/holds (string/to-bytes "url=") link direct then direct else cursor/find-bytes (string/to-bytes "&url=") link question + 1
     from = first + 4
-    end = cursor/find 38 link from
+    end = cursor/find (code '&') link from
   in if question >= size || from >= size then None
     else
       let inside = encoded/percent-decoded (cursor/slice link from end)

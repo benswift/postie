@@ -203,7 +203,7 @@ path-of source place = concat-all [folders/below source.maildir place.path, "/",
 date-in: Bytes -> I64
 date-in start =
   let from = cursor/find-bytes (string/to-bytes "\nDate:") start 0 + 6
-  in option/from 9223372036854775807 (date/read (cursor/slice start from (cursor/find 10 start from)))
+  in option/from 9223372036854775807 (date/read (cursor/slice start from (cursor/find (cursor/code '\n') start from)))
 
 -- Reading
 

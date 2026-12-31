@@ -173,7 +173,7 @@ around phrases text =
 
 -- | The start of a phrase, up to the space after its first word.
 first-word: Bytes -> Bytes
-first-word phrase = cursor/slice phrase 0 (cursor/find 32 phrase 1 + 1)
+first-word phrase = cursor/slice phrase 0 (cursor/find (code ' ') phrase 1 + 1)
 
 widest: Nat
 widest = 120

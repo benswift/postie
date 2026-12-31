@@ -230,16 +230,16 @@ tag-at source at =
   in if byte/is-letter second then opening source at
     else if second == code '/' && byte/is-letter third then
       let stop = cursor/run is-name source inside
-      in (after-byte 62 source stop, Stop (tag-name source inside stop))
+      in (after-byte (code '>') source stop, Stop (tag-name source inside stop))
     else if second == code '!' && third == code '-' && cursor/byte-at source (at + 3) == code '-' then (after-comment source inside, Markup)
-    else if second == code '!' || second == code '?' || second == code '/' then (after-byte 62 source inside, Markup)
+    else if second == code '!' || second == code '?' || second == code '/' then (after-byte (code '>') source inside, Markup)
     else (at + 1, Plain)
 
 is-space: I64 -> Bool
 is-space c = c == code ' ' || c == code '\t' || c == code '\n' || c == 12 || c == code '\r'
 
 -- | The position after the next such byte, or the end.
-after-byte: U8 -> (source: Bytes) -> (at: Nat) -> { after: Nat | at <= after }
+after-byte: I64 -> (source: Bytes) -> (at: Nat) -> { after: Nat | at <= after }
 after-byte wanted source at =
   let found = cursor/find wanted source at
   in if found < bytes/len source then found + 1 else found
@@ -291,8 +291,7 @@ tag-end source at =
         else if not (follows-equals source stop) then tag-end source next
         else
           let
-            mark = if quote == code '"' then 34 else 39
-            close = cursor/find mark source next
+            close = cursor/find quote source next
             past = close + 1
           -- A quote that nothing closes would swallow the page, so it's passed over.
           in if close < bytes/len source then tag-end source past else tag-end source next
@@ -336,9 +335,7 @@ value-at source at =
       let stop = cursor/run is-unquoted source start
       in (stop, start, stop)
     else
-      let
-        mark = if quote == code '"' then 34 else 39
-        close = cursor/find mark source inside
+      let close = cursor/find quote source inside
       in if close < bytes/len source then (close + 1, inside, close)
         else
           -- A quote that nothing closes would swallow the page.
@@ -365,7 +362,7 @@ past-closing source at name =
         found = cursor/find 60 source at
         next = found + 1
         start = found + 2
-      in if cursor/byte-at source next == code '/' && is-named source start name then after-byte 62 source start
+      in if cursor/byte-at source next == code '/' && is-named source start name then after-byte (code '>') source start
         else past-closing source next name
     else at
 

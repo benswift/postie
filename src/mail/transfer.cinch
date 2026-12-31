@@ -74,7 +74,7 @@ one-line source at end out =
       let
         newline = cursor/find-before 10 end source at
         next = newline + 1
-      in one-line source next end (cursor/push source at (cursor/back-over 13 source at newline) out)
+      in one-line source next end (cursor/push source at (cursor/back-over (code '\r') source at newline) out)
     else out
 
 -- | Decode quoted-printable, copying each run up to the next `=` in one go.
@@ -143,7 +143,7 @@ uu-line line at left out =
 unix-lines: String -> String
 unix-lines written =
   let raw = string/to-bytes written
-  in if cursor/find 13 raw 0 >= bytes/len raw then written
+  in if cursor/find (code '\r') raw 0 >= bytes/len raw then written
     else option/from written (string/from-bytes (builder/finish (without-returns raw 0 (builder/with-capacity (bytes/len-i64 raw)))))
 
 without-returns: Bytes -> Nat -> BytesBuilder %1 -> BytesBuilder

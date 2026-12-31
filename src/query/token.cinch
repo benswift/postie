@@ -72,7 +72,7 @@ word-end: (source: Bytes) -> (start: Nat) -> (at: Nat) -> { end: Nat | at <= end
 word-end source start at =
   let
     end = cursor/run is-word source at
-    slash = cursor/find 47 source end
+    slash = cursor/find (code '/') source end
     following = cursor/byte-at source (slash + 1)
     is-open = case named (cursor/text source start end) of
       Some (field, value) -> string/has-prefix "/" value && not (string/has-suffix "/" value) && not (list/elem field folders)

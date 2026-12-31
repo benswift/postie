@@ -15,7 +15,8 @@ import data/string as string
 
 export code, byte-at, byte-at-i64, signed, run, run-back, back-over, find, find-before, find-bytes, beyond-ascii, character, holds, onwards, joined, slice, text, push
 
--- | The byte of an ASCII character.
+-- | The byte of an ASCII character. A loop that searches for one has the number in its place,
+-- because a call among the arguments hides that the loop ends.
 #[inline]
 code: Char -> I64
 code letter = u32-to-i64 (to-u32 letter)
@@ -70,20 +71,20 @@ run-start keeps source from at =
 back-over: I64 -> Bytes -> (from: Nat) -> (at: Nat) -> { earlier: Nat | earlier <= at }
 back-over byte source from at = if from < at && byte-at source (at - 1) == byte then at - 1 else at
 
--- | Where the next byte with a value is, or the end.
+-- | Where the next such byte is, or the end.
 #[inline]
-find: (byte: U8) -> (source: Bytes) -> (at: Nat) -> { found: Nat | at <= found }
+find: (byte: I64) -> (source: Bytes) -> (at: Nat) -> { found: Nat | at <= found }
 find byte source at =
   if at < bytes/len source
-    then onwards source at (bytes/find-byte-from source (to-i64 at) (bytes/len-i64 source) byte)
+    then onwards source at (bytes/find-byte-from source (to-i64 at) (bytes/len-i64 source) (wrapping-i64-to-u8 byte))
     else at
 
--- | Where the next byte with a value is before another offset, or that offset. A search to the
--- end would go through the rest of the message for every part of it.
-find-before: (byte: U8) -> (limit: Nat) -> (source: Bytes) -> (at: Nat) -> { nearest: Nat | at <= nearest }
+-- | Where the next such byte is before another offset, or that offset. A search to the end
+-- would go through the rest of the message for every part of it.
+find-before: (byte: I64) -> (limit: Nat) -> (source: Bytes) -> (at: Nat) -> { nearest: Nat | at <= nearest }
 find-before byte limit source at =
   if at < limit then
-      let found = bytes/find-byte-from source (signed at) (signed limit) byte
+      let found = bytes/find-byte-from source (signed at) (signed limit) (wrapping-i64-to-u8 byte)
       in if 0 <= found && at <= from-i64 found then from-i64 found else limit
     else at
 

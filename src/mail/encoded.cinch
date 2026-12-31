@@ -294,10 +294,10 @@ value-at source at =
   in if cursor/byte-at source start == code '"' then
       let
         close = quote-end source inside
-        semicolon = cursor/find 59 source close
+        semicolon = cursor/find (code ';') source close
       in (semicolon + 1, True, builder/finish (unescaped is-escaped source inside close (builder/new ())))
     else
-      let semicolon = cursor/find 59 source start
+      let semicolon = cursor/find (code ';') source start
       in (semicolon + 1, False, cursor/slice source start (cursor/run-back is-space source start semicolon))
 
 -- | What a parameter's name can hold.
@@ -402,8 +402,8 @@ charset-of value =
   let
     size = bytes/len value
     first: Nat
-    first = cursor/find 39 value 0
-    second = cursor/find 39 value (first + 1)
+    first = cursor/find (code '\'') value 0
+    second = cursor/find (code '\'') value (first + 1)
   in if second >= size then ("", value)
     else (cursor/text value 0 first, cursor/slice value (second + 1) size)
 

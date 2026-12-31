@@ -91,9 +91,9 @@ unfolded: String -> String
 unfolded written = strings/replace "\n " "" (strings/replace "\n\t" "\n " written)
 
 property: String -> Option Property
-property line = case strings/cut-unquoted 58 line of
+property line = case strings/cut-unquoted (code ':') line of
   None -> None
-  Some (front, value) -> case strings/split-unquoted 59 front of
+  Some (front, value) -> case strings/split-unquoted (code ';') front of
     [] -> None
     name : parameters -> Some (Property
       { name = scan/string-upcase-ascii name
