@@ -51,12 +51,12 @@ The program uses SQLite through
 `src/index/statements.sql` against the tables before the program is built.
 `mise run sql` writes what it finds to `sql.json`, and the compiler gives each
 statement its types from that. The `-- type:` lines at the top of the statements
-name the columns that have a type of the program, such as the kind of a folder
-and the number of a message (`src/index/number.cinch`). Only the statements that
-depend on a question are put together at run time, in `src/query/search.cinch`,
-from pieces of SQL that have their values with them
-(`src/query/fragment.cinch`). They share one condition with
-`src/index/lookup.cinch`.
+name the columns that have a type of the program, such as the kind of a folder,
+the number of a message (`src/index/number.cinch`) and the hash that an ID
+stands for (`src/index/ident.cinch`). Only the statements that depend on a
+question are put together at run time, in `src/query/search.cinch`, from pieces
+of SQL that have their values with them (`src/query/fragment.cinch`). They share
+one condition with `src/index/lookup.cinch`.
 
 ## Updating
 

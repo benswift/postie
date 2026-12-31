@@ -8,6 +8,8 @@ import data/list as list
 import data/machine
 import data/option as option
 import data/result (map-err)
+import data/set as set
+import data/set (Set)
 import data/string as string
 import function/combinators (snd)
 import sqlite as sqlite
@@ -19,6 +21,7 @@ import files (Own)
 import files as files
 import index/among as among
 import index/ident as ident
+import index/ident (Hash)
 import index/content as content
 import index/content (Rest)
 import index/entry as entry
@@ -311,11 +314,11 @@ soil: Ref Index -> Bool -> ConversationNumber -> [IO] Result Error Unit
 soil database entirely conversation = sqlite/exec database sql/soil (sql/SoilParams { conversation, entirely })
 
 -- | Give names to a conversation.
-link: Ref Index -> ConversationNumber -> List I64 -> [IO] Result Error Unit
+link: Ref Index -> ConversationNumber -> List Hash -> [IO] Result Error Unit
 link database conversation names = sqlite/exec-each database sql/add-name (map (\hash -> sql/AddNameParams { hash, conversation }) names)
 
 -- | The names that the messages of a conversation have, for each of them.
-names-in: Ref Index -> ConversationNumber -> [IO] Result Error (List (MessageNumber, List I64))
+names-in: Ref Index -> ConversationNumber -> [IO] Result Error (List (MessageNumber, List Hash))
 names-in database conversation = do
   found <-? sqlite/query database sql/names-in conversation
   Ok (map (\one -> (one.id, ident/unpacked one.names)) found)
@@ -400,22 +403,19 @@ regroup database conversation = do
 settle-group: Ref Index -> ConversationNumber -> Group -> [IO] Result Error Unit
 settle-group database conversation group = do
   _ <-? sqlite/exec-each database sql/set-conversation (map (\id -> sql/SetConversationParams { conversation, id }) group.members)
-  _ <-? link database conversation group.names
+  _ <-? link database conversation (set/to-list group.names)
   soil database True conversation
 
 -- | Messages with names in common, and all of their names.
-data Group = { members: List MessageNumber, names: List I64 }
+data Group = { members: List MessageNumber, names: Set Hash }
 
-grouped: List (MessageNumber, List I64) -> List Group
+grouped: List (MessageNumber, List Hash) -> List Group
 grouped linked = list/foldl with-message [] linked
 
-with-message: List Group -> (MessageNumber, List I64) -> List Group
+with-message: List Group -> (MessageNumber, List Hash) -> List Group
 with-message groups (id, names) =
-  let
-    is-own = among/held names
-    (sharing, apart) = list/partition (\group -> any is-own group.names) groups
-    joined = Group
-      { members = id : list/concat-map (\group -> group.members) sharing
-      , names = unique (names <> list/concat-map (\group -> group.names) sharing)
-      }
-  in joined : apart
+  let (sharing, apart) = list/partition (\group -> any (\one -> set/member one group.names) names) groups
+  in Group
+    { members = id : list/concat-map (\group -> group.members) sharing
+    , names = list/foldl set/union (set/from-list names) (map (\group -> group.names) sharing)
+    } : apart

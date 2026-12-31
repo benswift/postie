@@ -10,7 +10,7 @@ import data/time/offset as offset
 import data/time/timestamp as timestamp
 import data/time/zone as zone
 import effect/test (Case, Check, assert-eq)
-import effect/test/property (Gen, gen-bind, gen-element, gen-list, gen-map, gen-pair, gen-pure, gen-range, gen-u32, gen-u8, prop-check, prop-failure-shrunk)
+import effect/test/property (Gen, gen-bind, gen-element, gen-list, gen-map, gen-pair, gen-pure, gen-range, gen-u32, gen-u64, gen-u8, prop-check, prop-failure-shrunk)
 import text/base64 as base64
 import text/mime as mime
 import text/mime (WordEncoder)
@@ -21,6 +21,7 @@ import text/time/rfc2822 as rfc2822
 
 import cursor as cursor
 import index/among as among
+import index/ident as ident
 import lists (below, unique)
 import mail/address (Address)
 import mail/address as address
@@ -68,6 +69,9 @@ cases =
           map (among/held some) asked == map (\one -> list/elem one some) asked)
       , always "those of a list in buffers" (gen-pair numbers (gen-list 3 numbers)) (\(asked, written) ->
           map (among/among asked (map among/packed written)) asked == map (\one -> list/any (list/elem one) written) asked)
+      , always "the ID of a hash" gen-u64 (\number ->
+          let one = ident/hash (string/to-bytes (string/from-u64 number))
+          in ident/range (ident/written one) == Some (one, one))
       ]
   ]
 

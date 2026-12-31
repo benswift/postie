@@ -13,6 +13,11 @@
 -- type: place.folder FolderNumber
 -- type: person.id PersonNumber
 -- type: party.person PersonNumber
+-- type: message.hash Hash
+-- type: detail.digest Hash
+-- type: message.position Hash
+-- type: name.hash Hash
+-- type: answer.parent Hash
 -- enum: party.role Role
 -- type: folder.kind Kind
 -- type: message.flags Flags
@@ -212,7 +217,7 @@ SELECT name FROM place WHERE id = :id;
 -- What commands show
 
 -- name: summary
--- gives: thread INTEGER
+-- gives: thread Hash
 SELECT m.hash, m.conversation, m.date, m.flags, d.message_id, d.subject, d.files,
   (SELECT hash FROM message WHERE conversation = m.conversation ORDER BY date, id LIMIT 1) AS thread
 FROM message m JOIN detail d ON d.message = m.id WHERE m.id = :id;

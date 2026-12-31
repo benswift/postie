@@ -11,6 +11,7 @@ import index/among as among
 import index/content as content
 import index/content (Content)
 import index/ident as ident
+import index/ident (Hash)
 import index/piece as piece
 import index/words as words
 import lists
@@ -29,10 +30,10 @@ import mail/quote as quote
 export Entry (..), read, Texts (..), texts
 
 data Entry =
-  { hash: I64
+  { hash: Hash
   -- ^ of its Message-ID, or of the whole file if it has none
   , message-id: Option String
-  , digest: I64
+  , digest: Hash
   -- ^ of all that's here. Files with the same one are copies of one message
   , date: Option I64
   , subject: String
@@ -42,12 +43,12 @@ data Entry =
   , bcc: List Address
   , files: List String
   , flags: Flags
-  , names: List I64
+  , names: List Hash
   -- ^ what it shares with other messages of its conversation: the hashes of its own
   -- Message-ID, of those that it refers to, and of the start of its Thread-Index
-  , position: Option I64
+  , position: Option Hash
   -- ^ the hash of its whole Thread-Index
-  , parents: List I64
+  , parents: List Hash
   -- ^ the hash and the position of the message that it answers, in order
   , content: Content
   }
@@ -86,11 +87,11 @@ read source =
 about: Meeting -> List Line
 about one = if one.method == Reply then [] else line/plain (string/join [one.title, one.place] "\n")
 
-hash-text: String -> I64
+hash-text: String -> Hash
 hash-text text = ident/hash (string/to-bytes text)
 
 -- | A hash of a Thread-Index, which can't be that of a Message-ID by accident.
-hash-topic: Bytes -> I64
+hash-topic: Bytes -> Hash
 hash-topic topic = ident/hash (cursor/joined [string/to-bytes "\u{0}", topic])
 
 calendar-flags: String -> List flag/Flag
@@ -99,7 +100,7 @@ calendar-flags calendar =
   else if scan/string-contains "BEGIN:VEVENT" calendar then [Invitation]
   else []
 
-digest: Message -> (files: List String) -> Content -> I64
+digest: Message -> (files: List String) -> Content -> Hash
 digest found files inside =
   let
     people list = string/join (map (\one -> string/concat-all [one.email, "\t", option/from "" one.name]) list) "\n"

@@ -23,6 +23,7 @@ import sqlite (Error, Row)
 import text/scan as scan
 
 import index/ident as ident
+import index/ident (Hash)
 import index/lookup as lookup
 import index/lookup (Identity, Unknown, Known, Several)
 import index/number (Number, FolderNumber, MessageNumber)
@@ -400,7 +401,7 @@ of-term database places few term = case term of
   Sent After time _ -> Ok (Where (plain "m.date >= " <> number time))
   Message name -> identified database name (any-of []) (\rows -> string/concat-all ["m.id IN (", rows, ")"])
   -- One that's gone, or never came, may have left answers
-  Conversation name -> identified database name (plain "m.conversation = (SELECT conversation FROM name WHERE hash = " <> number (ident/hash (string/to-bytes name)) <> plain ")")
+  Conversation name -> identified database name (plain "m.conversation = (SELECT conversation FROM name WHERE hash = " <> hashed (ident/hash (string/to-bytes name)) <> plain ")")
     (\rows -> string/concat-all ["m.conversation IN (SELECT conversation FROM message WHERE id IN (", rows, "))"])
 
 -- | A condition on the messages that an ID stands for, made from a list of their rows, or
@@ -412,6 +413,9 @@ identified database name other condition = do
     Unknown -> Ok (Where other)
     Known messages -> Ok (Where (plain (condition (numbers messages))))
     Several count -> Err (Mistaken (string/concat-all [name, " could be any of ", string/from-i64 count, " messages: write more of the ID"]))
+
+hashed: Hash -> Fragment
+hashed (Hash one) = number one
 
 numbers: forall row. List (Number row) -> String
 numbers found = string/join (map (\(Number one) -> string/from-i64 one) found) ","

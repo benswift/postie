@@ -12,36 +12,48 @@ import data/machine
 import data/nat as nat
 import data/option as option
 import data/string as string
+import sqlite (Stored)
 import text/scan as scan
 
 import cursor
 import mail/message as message
 
-export hash, packed, unpacked, written, range, bare
+export Hash (..), hash, packed, unpacked, written, range, bare
 
--- | A hash of 62 bits, which are never all of an `I64`'s, so it isn't negative.
-hash: Bytes -> I64
+-- | A hash of 62 bits, so it isn't negative: of a Message-ID, of a file without one, of a
+-- Thread-Index, or of all that a message says.
+data Hash
+  | Hash I64
+  deriving (Eq, Show, Stored)
+
+instance Ord Hash
+  (<) (Hash one) (Hash other) = one < other
+  (<=) (Hash one) (Hash other) = one <= other
+  (>) (Hash one) (Hash other) = one > other
+  (>=) (Hash one) (Hash other) = one >= other
+
+hash: Bytes -> Hash
 hash source =
   let digest = bytes/sha256-bytes source
-  in if bytes/len digest >= 8 then bit-and-i64 (wrapping-u64-to-i64 (bytes/load-le64 digest 0)) 4611686018427387903 else 0
+  in Hash (if bytes/len digest >= 8 then bit-and-i64 (wrapping-u64-to-i64 (bytes/load-le64 digest 0)) 4611686018427387903 else 0)
 
 -- | Hashes in a buffer, eight bytes each.
-packed: List I64 -> Bytes
+packed: List Hash -> Bytes
 packed hashes = builder/finish (push-all hashes (builder/new ()))
 
-push-all: List I64 -> BytesBuilder %1 -> BytesBuilder
+push-all: List Hash -> BytesBuilder %1 -> BytesBuilder
 push-all hashes out = case hashes of
   [] -> out
-  one : rest -> push-all rest (builder/push-u64-le out (wrapping-i64-to-u64 one))
+  Hash one : rest -> push-all rest (builder/push-u64-le out (wrapping-i64-to-u64 one))
 
-unpacked: Bytes -> List I64
+unpacked: Bytes -> List Hash
 unpacked buffer = read-from buffer 0
 
-read-from: Bytes -> Nat -> List I64
+read-from: Bytes -> Nat -> List Hash
 read-from buffer at =
   if at + 8 <= bytes/len buffer then
       let next = at + 8
-      in wrapping-u64-to-i64 (bytes/load-le64 buffer at) : read-from buffer next
+      in Hash (wrapping-u64-to-i64 (bytes/load-le64 buffer at)) : read-from buffer next
     else []
 
 -- | How many characters an ID has, and how many are needed to look for one.
@@ -65,8 +77,8 @@ places: List (List Char, I64)
 places = (digits, 3) : (letters, 4) : list/replicate 11 (others, 5)
 
 -- | The whole ID of a hash. IDs sort as their hashes do.
-written: I64 -> String
-written number = string/pack (spelled number places 62)
+written: Hash -> String
+written (Hash number) = string/pack (spelled number places 62)
 
 spelled: I64 -> List (List Char, I64) -> I64 -> List Char
 spelled number left bits = case left of
@@ -82,14 +94,14 @@ ones: I64 -> I64
 ones size = wrapping-sub-i64 (wrapping-shl-i64 1 (wrapping-i64-to-u32 size)) 1
 
 -- | The lowest and the highest hash whose ID starts with a text, if any can.
-range: String -> Option (I64, I64)
+range: String -> Option (Hash, Hash)
 range text =
   let wanted = string/unpack (scan/string-downcase-ascii text)
   in if list/length-nat wanted < shortest || list/length-nat wanted > longest then None else ranged wanted places 62 0
 
-ranged: List Char -> List (List Char, I64) -> I64 -> I64 -> Option (I64, I64)
+ranged: List Char -> List (List Char, I64) -> I64 -> I64 -> Option (Hash, Hash)
 ranged wanted left bits number = case wanted of
-  [] -> Some (number, bit-or-i64 number (ones bits))
+  [] -> Some (Hash number, Hash (bit-or-i64 number (ones bits)))
   letter : rest -> case left of
     [] -> None
     (choices, size) : others -> do

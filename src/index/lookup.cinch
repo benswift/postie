@@ -8,6 +8,7 @@ import sqlite (Error, Integer)
 import text/scan as scan
 
 import index/ident as ident
+import index/ident (Hash)
 import index/number (Number, ConversationNumber, FolderNumber, MessageNumber, PersonNumber)
 import index/sql as sql
 import index/sql (Index, Role, From, To, Cc, Bcc)
@@ -29,9 +30,9 @@ data Copy = { folder: String, name: String, kind: Kind }
 
 data Summary =
   { number: MessageNumber
-  , hash: I64
+  , hash: Hash
   , conversation: ConversationNumber
-  , thread: I64
+  , thread: Hash
   -- ^ the hash of the conversation's first message
   , date: I64
   , flags: Flags
@@ -97,7 +98,7 @@ in-role role one = if one.role == role then Some (Person { address = one.address
 
 -- | The start of a message's ID that stands for no other message: six characters, or as
 -- many as it takes.
-short-id: Ref Index -> I64 -> [IO] Result Error String
+short-id: Ref Index -> Hash -> [IO] Result Error String
 short-id database hash = do
   near <-? sqlite/query-one database sql/neighbours hash
   let
