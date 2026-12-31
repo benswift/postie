@@ -15,6 +15,7 @@ import data/option as option
 import data/string as string
 import text/scan as scan
 
+import cursor (code, byte-at-i64)
 import cursor as cursor
 import index/unicode as unicode
 
@@ -89,8 +90,8 @@ push-character: Bytes -> I64 -> U8 -> BytesBuilder %1 -> BytesBuilder
 push-character text at byte out =
   if byte < 192 then out else
     let
-      (code, width) = character-at text at
-      place = wrapping-shr-i64 (number-of code) 2
+      (character, width) = character-at text at
+      place = wrapping-shr-i64 (number-of character) 2
     in if place == 0 then builder/push-bytes-slice out text at width
       else push-to-space unicode/replacements (string/byte-length-i64 unicode/replacements) (wrapping-sub-i64 place 1) out
 
@@ -110,8 +111,8 @@ character-at text at =
 
 -- | What `unicode/table` says of a character.
 number-of: I64 -> I64
-number-of code =
-  number-in (number-in (number-in 0 (wrapping-shr-i64 code 14)) (wrapping-shr-i64 code 7)) code
+number-of character =
+  number-in (number-in (number-in 0 (wrapping-shr-i64 character 14)) (wrapping-shr-i64 character 7)) character
 
 -- | One of the 128 numbers in a row of the table.
 number-in: (row: I64) -> (place: I64) -> I64
@@ -153,14 +154,14 @@ in-code text at =
 
 is-code: Bytes -> I64 -> Bool
 is-code text mark =
-  byte-at text mark == 37 && is-octal (byte-at text (wrapping-add-i64 mark 1)) && is-hex (byte-at text (wrapping-add-i64 mark 2))
-    && byte-at text (wrapping-add-i64 mark 3) > 32
+  byte-at-i64 text mark == code '%' && is-octal (byte-at-i64 text (wrapping-add-i64 mark 1)) && is-hex (byte-at-i64 text (wrapping-add-i64 mark 2))
+    && byte-at-i64 text (wrapping-add-i64 mark 3) > code ' '
 
-is-octal: U8 -> Bool
-is-octal byte = byte >= 48 && byte <= 55
+is-octal: I64 -> Bool
+is-octal byte = byte >= code '0' && byte <= code '7'
 
-is-hex: U8 -> Bool
-is-hex byte = (byte >= 48 && byte <= 57) || (byte >= 97 && byte <= 102)
+is-hex: I64 -> Bool
+is-hex byte = (byte >= code '0' && byte <= code '9') || (byte >= code 'a' && byte <= code 'f')
 
 -- | What a byte is, or the character that it starts.
 data Class
@@ -177,20 +178,15 @@ data Class
 #[inline]
 class-at: Bytes -> I64 -> Class
 class-at text at =
-  let byte = byte-at text at
-  in if byte < 128 then (if (byte >= 97 && byte <= 122) || (byte >= 48 && byte <= 57) then Part else Between)
+  let byte = byte-at-i64 text at
+  in if byte < 128 then (if (byte >= code 'a' && byte <= code 'z') || (byte >= code '0' && byte <= code '9') then Part else Between)
     else if byte < 192 then Continuation
     else
-      let (code, _) = character-at text at
-      in case bit-and-i64 (number-of code) 3 of
+      let (character, _) = character-at text at
+      in case bit-and-i64 (number-of character) 3 of
         1 -> Part
         2 -> Alone
         _ -> Between
-
--- | The byte at a place, or zero outside the text.
-#[inline]
-byte-at: Bytes -> I64 -> U8
-byte-at text at = if 0 <= at && at < bytes/len-i64 text then bytes/get-u8-at text at else 0
 
 push-alone: Bytes -> I64 -> BytesBuilder %1 -> BytesBuilder
 push-alone text at out =
@@ -203,8 +199,8 @@ push-word: Bytes -> (start: I64) -> (stop: I64) -> BytesBuilder %1 -> BytesBuild
 push-word text start stop out =
   let
     letters = wrapping-sub-i64 stop start
-    size = if letters == 1 && byte-at text start >= 97 then wrapping-add-i64 1 (suffix text stop) else letters
-  in if size == 1 && byte-at text start == 115 && follows-apostrophe text start then out
+    size = if letters == 1 && byte-at-i64 text start >= code 'a' then wrapping-add-i64 1 (suffix text stop) else letters
+  in if size == 1 && byte-at-i64 text start == code 's' && follows-apostrophe text start then out
     else builder/push-u8 (builder/push-bytes-slice out text start (if size > longest-word then whole-characters text start longest-word else size)) 32
 
 longest-word: I64
@@ -213,12 +209,12 @@ longest-word = 64
 -- | Whether an apostrophe that ends a word comes before a place.
 follows-apostrophe: Bytes -> I64 -> Bool
 follows-apostrophe text at =
-  byte-at text (wrapping-sub-i64 at 1) == 39 && byte-at text (wrapping-sub-i64 at 2) > 47
+  byte-at-i64 text (wrapping-sub-i64 at 1) == code '\'' && byte-at-i64 text (wrapping-sub-i64 at 2) >= code '0'
 
 -- | How many of so many bytes are left if the last character has to be whole.
 whole-characters: Bytes -> (start: I64) -> (size: I64) -> I64
 whole-characters text start size =
-  let byte = byte-at text (wrapping-add-i64 start size)
+  let byte = byte-at-i64 text (wrapping-add-i64 start size)
   in if size > 0 && byte >= 128 && byte < 192 then whole-characters text start (wrapping-sub-i64 size 1) else size
 
 -- | How many `+` or `#` belong to the single letter before them, as in `c++`: up to three.
@@ -233,9 +229,9 @@ suffix text at =
 
 marks: Bytes -> (at: I64) -> (so-far: I64) -> I64
 marks text at so-far =
-  if 0 <= so-far && so-far < 4 && is-mark (byte-at text (wrapping-add-i64 at so-far))
+  if 0 <= so-far && so-far < 4 && is-mark (byte-at-i64 text (wrapping-add-i64 at so-far))
     then marks text at (wrapping-add-i64 so-far 1)
     else so-far
 
-is-mark: U8 -> Bool
-is-mark byte = byte == 43 || byte == 35
+is-mark: I64 -> Bool
+is-mark byte = byte == code '+' || byte == code '#'

@@ -49,20 +49,20 @@ scanned source at open found =
         next = at + 1
         following = cursor/byte-at source next
         around = option/from None (list/head open)
-      in if byte <= 32 then scanned source next open found
-        else if byte == 40 then scanned source next (around : open) (Mark Open : found)
-        else if byte == 41 then scanned source next (list/drop 1 open) (Mark Close : found)
-        else if byte == 45 && (following <= 32 || following == 41) then scanned source next open found
-        else if byte == 45 then scanned source next open (Mark Minus : found)
-        else if byte == 34 then phrase source None next open found
+      in if byte <= code ' ' then scanned source next open found
+        else if byte == code '(' then scanned source next (around : open) (Mark Open : found)
+        else if byte == code ')' then scanned source next (list/drop 1 open) (Mark Close : found)
+        else if byte == code '-' && ends-word following then scanned source next open found
+        else if byte == code '-' then scanned source next open (Mark Minus : found)
+        else if byte == code '"' then phrase source None next open found
         else
           let
             end = word-end source at next
             past = end + 1
             text = cursor/text source at end
           in case named text of
-            Some (field, "") | cursor/byte-at source end == 40 -> scanned source past (Some field : open) (Mark Open : found)
-            Some (field, "") | cursor/byte-at source end == 34 -> phrase source (Some field) past open found
+            Some (field, "") | cursor/byte-at source end == code '(' -> scanned source past (Some field : open) (Mark Open : found)
+            Some (field, "") | cursor/byte-at source end == code '"' -> phrase source (Some field) past open found
             Some (field, value) -> scanned source end open (Plain (Word { field = Some field, text = value, quoted = False }) : found)
             None -> scanned source end open (bare around text : found)
     else Ok (list/reverse found)
@@ -77,7 +77,7 @@ word-end source start at =
     is-open = case named (cursor/text source start end) of
       Some (field, value) -> string/has-prefix "/" value && not (string/has-suffix "/" value) && not (list/elem field folders)
       None -> False
-  in if is-open && slash < bytes/len source && (following <= 32 || following == 41) then slash + 1 else end
+  in if is-open && slash < bytes/len source && ends-word following then slash + 1 else end
 
 -- | The fields of other programs whose values are paths.
 folders: List String
@@ -105,7 +105,7 @@ phrase source field at open found =
         past = end + 2
         (name, value) = if option/is-none field then fielded (option/from None (list/head open)) text else (field, text)
       in if end >= bytes/len source then Err (string/concat-all ["there's no closing quote after \"", text])
-        else if cursor/byte-at source next == 42 then scanned source past open (Plain (Word { field = name, text = string/concat value "*", quoted = True }) : found)
+        else if cursor/byte-at source next == code '*' then scanned source past open (Plain (Word { field = name, text = string/concat value "*", quoted = True }) : found)
         else scanned source next open (Plain (Word { field = name, text = value, quoted = True }) : found)
     else Err "there's no closing quote at the end"
 
@@ -118,7 +118,11 @@ fielded field text = case named text of
 
 -- | What a word can hold: all but spaces, quotes and brackets.
 is-word: I64 -> Bool
-is-word byte = byte > 32 && byte /= 34 && byte /= 40 && byte /= 41
+is-word byte = byte > code ' ' && byte /= code '"' && byte /= code '(' && byte /= code ')'
+
+-- | Whether nothing more of a word can follow: at a space, a closing bracket or the end.
+ends-word: I64 -> Bool
+ends-word byte = byte <= code ' ' || byte == code ')'
 
 -- | A field and its value. The part before a colon is only a field if it's a word of
 -- letters, and what follows isn't what follows in a link.
@@ -132,7 +136,7 @@ is-name raw at =
   if at < bytes/len raw then
       let
         letter = cursor/byte-at raw at
-        fits = byte/is-letter letter || (at > 0 && (letter == 95 || letter == 45 || byte/is-digit letter))
+        fits = byte/is-letter letter || (at > 0 && (letter == code '_' || letter == code '-' || byte/is-digit letter))
       in fits && (at + 1 >= bytes/len raw || is-name raw (at + 1))
     else False
 
