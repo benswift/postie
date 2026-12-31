@@ -79,7 +79,7 @@ bare word =
       else if list/is-empty (words/words text) then Nothing
       else spoken Anywhere word
 
-operator: String -> String -> List (Token Word) -> Meaning
+operator: (word: String) -> (right: String) -> List (Token Word) -> Meaning
 operator word right instead =
   Wrong (string/concat-all ["`", word, "` would be a word to search for. Write ", right, " for the operator, or \"", word, "\" in quotes for the word"]) (Some instead)
 
@@ -194,7 +194,7 @@ without-slashes text = if text == "/" then text else
   let front = if string/has-prefix "/" text then string/slice text 1 (string/length text) else text
   in option/from front (strings/before "/" front)
 
-plain: String -> String -> Token Word
+plain: (field: String) -> (text: String) -> Token Word
 plain field text = Plain (Word { field = Some field, text, quoted = scan/string-contains " " text })
 
 -- | A Message-ID without its brackets.

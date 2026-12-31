@@ -105,7 +105,7 @@ range text =
   let wanted = string/unpack (scan/string-downcase-ascii text)
   in if list/length-nat wanted < shortest || list/length-nat wanted > longest then None else ranged wanted places 62 0
 
-ranged: List Char -> List (List Char, I64) -> I64 -> I64 -> Option (Hash, Hash)
+ranged: List Char -> List (List Char, I64) -> (bits: I64) -> (number: I64) -> Option (Hash, Hash)
 ranged wanted left bits number = case wanted of
   [] -> Some (Hash number, Hash (bit-or-i64 number (ones bits)))
   letter : rest -> case left of

@@ -70,7 +70,7 @@ scan words at word from size first all found =
     else if size == 0 then found
     else Cut { piece = Piece { from, to = at, size, hash = all }, first } : found
 
-mix: I64 -> I64 -> I64
+mix: (all: I64) -> (word: I64) -> I64
 mix all word =
   let mixed = wrapping-mul-i64 (bit-xor-i64 all word) spread
   in bit-xor-i64 mixed (wrapping-shr-i64 mixed 29)

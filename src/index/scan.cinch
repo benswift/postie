@@ -59,7 +59,7 @@ fetched root paths = do
   list/foldl (\latest one -> if one > latest then one else latest) None times
 
 -- | The path of something in a folder. An empty path is where paths start.
-below: String -> String -> String
+below: (folder: String) -> (name: String) -> String
 below folder name = if folder == "" then name else if name == "" then folder else concat-all [folder, "/", name]
 
 -- | The names of a folder's files, and its stamp at the time.
@@ -143,21 +143,21 @@ compare-each is-known start place names at so-far =
         else Compared { every = id : so-far.every, matched = so-far.matched, others = named id place names at end : so-far.others })
     else so-far
 
-named: I64 -> String -> Bytes -> Nat -> Nat -> Option File
+named: I64 -> String -> Bytes -> (from: Nat) -> (to: Nat) -> Option File
 named id place names from to = case string/from-bytes (cursor/slice names from to) of
   None -> None
   Some name -> Some (File { id, name = string/concat place name })
 
 -- | What a hash starts from: the offset basis of FNV-1a, a folder, and `n` or `c`.
-seed: I64 -> I64 -> I64
+seed: (folder: I64) -> (place: I64) -> I64
 seed folder place = stirred (stirred (-3750763034362895579) folder) place
 
-stirred: I64 -> I64 -> I64
+stirred: (hash: I64) -> (value: I64) -> I64
 stirred hash value =
   let mixed = wrapping-mul-i64 (bit-xor-i64 hash value) 1099511628211
   in bit-xor-i64 mixed (wrapping-shr-i64 mixed 32)
 
-mixed: Bytes -> Nat -> Nat -> I64 -> I64
+mixed: Bytes -> (at: Nat) -> (end: Nat) -> I64 -> I64
 mixed names at end hash =
   if at < end && at < bytes/len names then
       let next = at + 1

@@ -36,7 +36,7 @@ all-of conditions = joined " AND " "1" conditions
 any-of: List Fragment -> Fragment
 any-of conditions = joined " OR " "0" conditions
 
-joined: String -> String -> List Fragment -> Fragment
+joined: (operator: String) -> (none: String) -> List Fragment -> Fragment
 joined operator none conditions = case map bracketed conditions of
   [] -> plain none
   first : rest -> bracketed (list/foldl (\before one -> before <> plain operator <> one) first rest)

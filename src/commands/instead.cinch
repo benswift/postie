@@ -48,7 +48,7 @@ without-habits words = case words of
       _ -> [word]
 
 -- | What stands for an option with a value.
-replaced: String -> String -> Option (List String)
+replaced: (name: String) -> (value: String) -> Option (List String)
 replaced name value =
   if list/elem name ["--maxnum", "--limit", "--max", "--count", "--max-results"] then Some ["-n", value]
   else if list/elem name ["--format", "--output", "-o"] then Some (if string/has-prefix "json" value then ["--json"] else [])

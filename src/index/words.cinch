@@ -199,7 +199,7 @@ push-alone text at out =
 
 -- | Append one word and a space. Only the start of a very long word counts. The `s` of
 -- `Zoe's` doesn't count at all, so that a phrase can leave it out.
-push-word: Bytes -> I64 -> I64 -> BytesBuilder %1 -> BytesBuilder
+push-word: Bytes -> (start: I64) -> (stop: I64) -> BytesBuilder %1 -> BytesBuilder
 push-word text start stop out =
   let
     letters = wrapping-sub-i64 stop start
@@ -216,7 +216,7 @@ follows-apostrophe text at =
   byte-at text (wrapping-sub-i64 at 1) == 39 && byte-at text (wrapping-sub-i64 at 2) > 47
 
 -- | How many of so many bytes are left if the last character has to be whole.
-whole-characters: Bytes -> I64 -> I64 -> I64
+whole-characters: Bytes -> (start: I64) -> (size: I64) -> I64
 whole-characters text start size =
   let byte = byte-at text (wrapping-add-i64 start size)
   in if size > 0 && byte >= 128 && byte < 192 then whole-characters text start (wrapping-sub-i64 size 1) else size
@@ -231,7 +231,7 @@ suffix text at =
     Part -> 0
     _ -> if count > 3 then 0 else count
 
-marks: Bytes -> I64 -> I64 -> I64
+marks: Bytes -> (at: I64) -> (so-far: I64) -> I64
 marks text at so-far =
   if 0 <= so-far && so-far < 4 && is-mark (byte-at text (wrapping-add-i64 at so-far))
     then marks text at (wrapping-add-i64 so-far 1)

@@ -183,7 +183,7 @@ day: Session -> Summary -> String
 day here one = local-time/formatted "%Y-%m-%d" here.zone one.date
 
 -- | What stands above the text.
-heading: Session -> String -> String -> Summary -> Opened -> List Response -> [IO] List String
+heading: Session -> (id: String) -> (about: String) -> Summary -> Opened -> List Response -> [IO] List String
 heading here id about one inside replies = do
   found <- meeting/first-meeting inside.body.calendars
   let header name them = if list/is-empty them then [] else [concat-all [name, ": ", some-people them]]

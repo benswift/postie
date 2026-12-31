@@ -29,7 +29,7 @@ export json-line, object, array, texts, thing, whole-number, message-fields, per
 
 -- | A message on one line: its ID, date, sender and subject, and then where it is and what
 -- else is known of it.
-one-line: Session -> String -> String -> Summary -> String
+one-line: Session -> (id: String) -> (about: String) -> Summary -> String
 one-line session id about one =
   string/join
     [ id, local-time/formatted "%Y-%m-%d %H:%M" session.zone one.date, who one
@@ -38,7 +38,7 @@ one-line session id about one =
     ] "  "
 
 -- | A message's ID, where it is, and what's known of it, for the line above its headers.
-first-line: String -> String -> Summary -> String
+first-line: (id: String) -> (about: String) -> Summary -> String
 first-line id about one = concat-all [id, "  [", string/join (list/filter (\part -> part /= "") [about, string/join (place-names one) ", ", string/join (qualities one) ", "]) "; ", "]"]
 
 lined: List String -> String

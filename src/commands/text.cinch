@@ -144,7 +144,7 @@ phrase written more =
   let found = spaced written
   in if more then cursor/slice found 0 (nat/saturating-sub (bytes/len found) 1) else found
 
-is-in: Bytes -> Bytes -> Bool
+is-in: (wanted: Bytes) -> (text: Bytes) -> Bool
 is-in wanted text = cursor/find-bytes wanted text 0 < bytes/len text
 
 -- | The line that has the most of some phrases, cut to about 120 characters around the

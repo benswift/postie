@@ -41,7 +41,7 @@ line here one =
     , if one.person.mine then "you" else option/maybe (string/concat "last in mail on " (on-day one.last)) (\date -> string/concat "you last wrote on " (on-day date)) one.written
     , "]" ]
 
-ending: Session -> I64 -> I64 -> String
+ending: Session -> (total: I64) -> (shown: I64) -> String
 ending here total shown = concat-all
   [ if total == 0 then "Nobody" else if total == 1 then "1 person" else concat-all
       [ if shown < total then string/concat (string/from-i64 shown) " of " else "", string/from-i64 total, " people, those you wrote to last first"
@@ -53,5 +53,5 @@ object here one =
   let time date = JStr (local-time/formatted "%Y-%m-%dT%H:%M:%S%:z" here.zone date)
   in describe/json-line (describe/person-fields one.person <> [("mine", JBool one.person.mine), ("written", option/maybe JNull time one.written), ("last", time one.last)])
 
-totals: Session -> I64 -> I64 -> String
+totals: Session -> (total: I64) -> (shown: I64) -> String
 totals here total shown = describe/json-line ([("total", describe/whole-number total), ("shown", describe/whole-number shown)] <> describe/state here)

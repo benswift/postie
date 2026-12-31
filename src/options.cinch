@@ -28,7 +28,7 @@ listed names = if list/is-empty names then "no options" else string/join (map da
 dashed: String -> String
 dashed name = if string/length name == 1 then string/concat "-" name else string/concat "--" name
 
-sorted: String -> List String -> List String -> List String -> (options: List (String, String)) -> (plain: List String) -> Result String Given
+sorted: String -> (alone: List String) -> (valued: List String) -> (words: List String) -> (options: List (String, String)) -> (plain: List String) -> Result String Given
 sorted known alone valued words options plain = case words of
   [] -> Ok (Given { options, words = list/reverse plain })
   "--" : rest -> Ok (Given { options, words = list/reverse plain <> rest })
