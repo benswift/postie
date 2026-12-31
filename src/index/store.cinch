@@ -255,7 +255,7 @@ add database mine date new = do
   Ok id
 
 -- | Remember which messages one of the owner's answers.
-note-answers: Ref Index -> MessageNumber -> Bool -> Entry -> [IO] Result Error Unit
+note-answers: Ref Index -> MessageNumber -> (is-mine: Bool) -> Entry -> [IO] Result Error Unit
 note-answers database id is-mine new =
   if is-mine && not (flag/has Forward new.flags) then
       sqlite/exec-each database sql/add-answer (map (\parent -> sql/AddAnswerParams { parent, message = id }) new.parents)
@@ -308,7 +308,7 @@ is-before one other =
   other.date < one.date || (other.date == one.date && (other.hash < one.hash || (other.hash == one.hash && other.digest < one.digest)))
 
 -- | Note that the quotes of a conversation have to be compared again.
-soil: Ref Index -> Bool -> ConversationNumber -> [IO] Result Error Unit
+soil: Ref Index -> (entirely: Bool) -> ConversationNumber -> [IO] Result Error Unit
 soil database entirely conversation = sqlite/exec database sql/soil (sql/SoilParams { conversation, entirely })
 
 -- | Give names to a conversation.

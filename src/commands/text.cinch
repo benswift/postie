@@ -55,7 +55,7 @@ reading quotes inside =
   let parts = list/concat-map (\one -> shown quotes (quote/passages one.nature (body/preferred one))) inside.sections
   in Reading { lines = tidy (list/concat-map (\one -> one.lines) parts), left-out = list/foldl (\total one -> total + one.left-out) 0 parts }
 
-shown: Bool -> List Passage -> List Reading
+shown: (quotes: Bool) -> List Passage -> List Reading
 shown quotes passages = case passages of
   [] -> []
   one : rest ->

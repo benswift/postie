@@ -128,7 +128,7 @@ rename database changed = do
   _ <-? (if list/is-empty pairs then Ok [] else sqlite/transaction database (\_ -> each-ok (\(id, place) -> store/move database id place) pairs))
   Ok pairs
 
-readable: String -> Bool -> [IO] Result String Unit
+readable: String -> (full: Bool) -> [IO] Result String Unit
 readable root full = do
   found <- files/folders root
   let unusable why = Err (concat-all ["can't read ", root, ": ", why])
@@ -290,7 +290,7 @@ settle database source (conversation, entirely) = do
 -- those after it, so if one of them gives up a quote (`gone`), a later one may have to take
 -- it on. That can only be the message that says the same itself, because for all others
 -- it's still elsewhere.
-settle-from: Ref Index -> Source -> Bool -> (gone: List I64) -> List MemberRow -> List MemberRow -> [IO] Result Error Unit
+settle-from: Ref Index -> Source -> (entirely: Bool) -> (gone: List I64) -> List MemberRow -> List MemberRow -> [IO] Result Error Unit
 settle-from database source entirely gone before after = case after of
   [] -> Ok ()
   one : rest -> do

@@ -420,7 +420,7 @@ hashed (Hash one) = number one
 numbers: forall row. List (Number row) -> String
 numbers found = string/join (map (\(Number one) -> string/from-i64 one) found) ","
 
-expression: Column -> String -> Bool -> String
+expression: Column -> String -> (more: Bool) -> String
 expression column said more =
   string/concat-all
     [ case column of
