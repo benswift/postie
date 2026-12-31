@@ -7,6 +7,7 @@ import data/bytes as bytes
 import data/list as list
 import data/string as string
 
+import cursor (code)
 import cursor as cursor
 import mail/byte as byte
 import strings as strings
@@ -29,12 +30,12 @@ begins source =
     after = cursor/run byte/is-blank source name
     next = cursor/byte-at source after
     first = cursor/text source 0 name
-  in if name == 0 then next == 10 && after <= 1
-    else next == 58 || (after > name && (first == "From" || first == ">From"))
+  in if name == 0 then next == code '\n' && after <= 1
+    else next == code ':' || (after > name && (first == "From" || first == ">From"))
 
 -- | What stands before the colon in a header, or one with letters that aren't ASCII.
 is-solid: I64 -> Bool
-is-solid byte = byte > 32 && byte /= 58
+is-solid byte = byte > 32 && byte /= code ':'
 
 -- | Printable ASCII other than a colon.
 is-name: I64 -> Bool
@@ -58,7 +59,7 @@ lines source at end current found =
         stop = cursor/back-over 13 source at newline
         first = cursor/byte-at source at
       in if stop == at then (list/reverse (finish source current found), if next < end then next else end)
-        else if first == 32 || first == 9 then
+        else if first == code ' ' || first == code '\t' then
           lines source next end (map (\(name, parts) -> (name, Span { from = at, to = stop } : parts)) current) found
         else lines source next end (opening source at stop) (finish source current found)
     else (list/reverse (finish source current found), end)
@@ -70,7 +71,7 @@ opening source at stop =
     after: Nat
     after = cursor/run is-name source at
     colon = cursor/run byte/is-blank source after
-  in if after == at || colon >= stop || cursor/byte-at source colon /= 58 then None
+  in if after == at || colon >= stop || cursor/byte-at source colon /= code ':' then None
     else Some (cursor/text source at after, [Span { from = colon + 1, to = stop }])
 
 finish: Bytes -> Option (String, List Span) -> List Header -> List Header

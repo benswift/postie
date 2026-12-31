@@ -34,7 +34,7 @@ add-from source at so-far =
 with-character: I64 -> Group %1 -> Group
 with-character character (Group bits count out) =
   let value = digit character
-  in if character == 61 then Group 0 0 (flush bits count out)
+  in if character == code '=' then Group 0 0 (flush bits count out)
     else if value < 0 then Group bits count out
     else
       let all = wrapping-add-i64 (wrapping-shl-i64 bits 6) value
@@ -57,9 +57,9 @@ flush bits count out =
 
 digit: I64 -> I64
 digit character =
-  if character >= 65 && character <= 90 then wrapping-sub-i64 character 65
-  else if character >= 97 && character <= 122 then wrapping-sub-i64 character 71
-  else if byte/is-digit character then wrapping-add-i64 character 4
-  else if character == 43 then 62
-  else if character == 47 then 63
+  if character >= code 'A' && character <= code 'Z' then wrapping-sub-i64 character (code 'A')
+  else if character >= code 'a' && character <= code 'z' then wrapping-add-i64 26 (wrapping-sub-i64 character (code 'a'))
+  else if byte/is-digit character then wrapping-add-i64 52 (wrapping-sub-i64 character (code '0'))
+  else if character == code '+' then 62
+  else if character == code '/' then 63
   else -1

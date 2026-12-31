@@ -53,9 +53,9 @@ angles source at depth =
         here = cursor/byte-at source at
         next = at + 1
         further = at + 2
-      in if here == 62 then angles source next (depth + 1)
-        else if here == 32 && cursor/byte-at source next == 62 then angles source further (depth + 1)
-        else (depth, if here == 32 && depth > 0 then next else at)
+      in if here == code '>' then angles source next (depth + 1)
+        else if here == code ' ' && cursor/byte-at source next == code '>' then angles source further (depth + 1)
+        else (depth, if here == code ' ' && depth > 0 then next else at)
     else (depth, at)
 
 is-blank: Line -> Bool

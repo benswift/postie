@@ -3,6 +3,7 @@
 import data/bytes as bytes
 import data/string as string
 
+import cursor (code)
 import cursor as cursor
 import mail/byte as byte
 import mail/flag (Flags, Draft, Flagged, Passed, Replied, Seen)
@@ -32,7 +33,7 @@ stem path =
 
 -- | All but the `/` that a file's name comes after.
 is-name: I64 -> Bool
-is-name byte = byte /= 47
+is-name byte = byte /= code '/'
 
 -- | Whether the directory of a name that starts at an offset is the one given, with
 -- its `/`.
@@ -43,7 +44,7 @@ within directory-name raw start =
     size = bytes/len wanted
   in if start >= size then
       let from = start - size
-      in (from == 0 || cursor/byte-at raw (from - 1) == 47) && cursor/holds wanted raw from
+      in (from == 0 || cursor/byte-at raw (from - 1) == code '/') && cursor/holds wanted raw from
     else False
 
 -- | Where the last `:2,` of a name starts, or the `!` or `;` that some file systems
@@ -57,8 +58,8 @@ mark-before raw start at end =
       let
         earlier = at - 1
         byte = cursor/byte-at raw earlier
-      in if (byte == 58 || byte == 33 || byte == 59) && cursor/byte-at raw at == 50
-            && cursor/byte-at raw (at + 1) == 44
+      in if (byte == code ':' || byte == code '!' || byte == code ';') && cursor/byte-at raw at == code '2'
+            && cursor/byte-at raw (at + 1) == code ','
         then earlier
         else mark-before raw start earlier end
     else end

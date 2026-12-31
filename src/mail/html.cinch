@@ -205,8 +205,8 @@ token-at source at =
   let
     first = cursor/byte-at source at
     next = at + 1
-  in if first == 60 then tag-at source at
-    else if first == 38 then reference-at source at
+  in if first == code '<' then tag-at source at
+    else if first == code '&' then reference-at source at
     else (run-end source next, Plain)
 
 -- | Where the next `<` or `&` is, or the end. One search for both keeps a page of
@@ -229,15 +229,15 @@ tag-at source at =
     third = cursor/byte-at source (at + 2)
     inside = at + 2
   in if byte/is-letter second then opening source at
-    else if second == 47 && byte/is-letter third then
+    else if second == code '/' && byte/is-letter third then
       let stop = cursor/run is-name source inside
       in (after-byte 62 source stop, Stop (tag-name source inside stop))
-    else if second == 33 && third == 45 && cursor/byte-at source (at + 3) == 45 then (after-comment source inside, Markup)
-    else if second == 33 || second == 63 || second == 47 then (after-byte 62 source inside, Markup)
+    else if second == code '!' && third == code '-' && cursor/byte-at source (at + 3) == code '-' then (after-comment source inside, Markup)
+    else if second == code '!' || second == code '?' || second == code '/' then (after-byte 62 source inside, Markup)
     else (at + 1, Plain)
 
 is-space: I64 -> Bool
-is-space c = c == 32 || c == 9 || c == 10 || c == 12 || c == 13
+is-space c = c == code ' ' || c == code '\t' || c == code '\n' || c == 12 || c == code '\r'
 
 -- | The position after the next such byte, or the end.
 after-byte: U8 -> (source: Bytes) -> (at: Nat) -> { after: Nat | at <= after }
@@ -266,7 +266,7 @@ opening source at =
 
 -- | Whether a byte can be part of a tag's name.
 is-name: I64 -> Bool
-is-name c = not (is-space c) && c /= 47 && c /= 62
+is-name c = not (is-space c) && c /= code '/' && c /= code '>'
 
 -- | A tag name in lower case. One longer than any that matters here is left empty.
 tag-name: Bytes -> Nat -> Nat -> String
@@ -288,11 +288,11 @@ tag-end source at =
         stop = cursor/run is-inert source at
         quote = cursor/byte-at source stop
         next = stop + 1
-      in if stop >= bytes/len source || quote == 62 then stop
+      in if stop >= bytes/len source || quote == code '>' then stop
         else if not (follows-equals source stop) then tag-end source next
         else
           let
-            mark = if quote == 34 then 34 else 39
+            mark = if quote == code '"' then 34 else 39
             close = cursor/find mark source next
             past = close + 1
           -- A quote that nothing closes would swallow the page, so it's passed over.
@@ -300,7 +300,7 @@ tag-end source at =
     else at
 
 is-inert: I64 -> Bool
-is-inert c = c /= 62 && c /= 34 && c /= 39
+is-inert c = c /= code '>' && c /= code '"' && c /= code '\''
 
 -- | Whether an `=`, and perhaps white space, comes before an offset.
 follows-equals: Bytes -> Nat -> Bool
@@ -308,7 +308,7 @@ follows-equals source at =
   if at > 0 then
       let before = nat/saturating-sub at 1
           c = cursor/byte-at source before
-      in c == 61 || (is-space c && before < at && follows-equals source before)
+      in c == code '=' || (is-space c && before < at && follows-equals source before)
     else False
 
 -- | The positions of one attribute. A value that's missing is empty.
@@ -322,7 +322,7 @@ attribute-at source at =
     stop = cursor/run is-attribute-name source next
     equals = past-space source stop
     past = equals + 1
-  in if cursor/byte-at source equals /= 61 then (stop, Attribute { name-start = at, name-stop = stop, value-start = stop, value-stop = stop })
+  in if cursor/byte-at source equals /= code '=' then (stop, Attribute { name-start = at, name-stop = stop, value-start = stop, value-stop = stop })
     else case value-at source past of
       (after, from, to) -> (after, Attribute { name-start = at, name-stop = stop, value-start = from, value-stop = to })
 
@@ -333,12 +333,12 @@ value-at source at =
     start = past-space source at
     quote = cursor/byte-at source start
     inside = start + 1
-  in if quote /= 34 && quote /= 39 then
+  in if quote /= code '"' && quote /= code '\'' then
       let stop = cursor/run is-unquoted source start
       in (stop, start, stop)
     else
       let
-        mark = if quote == 34 then 34 else 39
+        mark = if quote == code '"' then 34 else 39
         close = cursor/find mark source inside
       in if close < bytes/len source then (close + 1, inside, close)
         else
@@ -350,13 +350,13 @@ past-space: (source: Bytes) -> (at: Nat) -> { next: Nat | at <= next }
 past-space source at = cursor/run is-space source at
 
 is-blank: I64 -> Bool
-is-blank c = is-space c || c == 47
+is-blank c = is-space c || c == code '/'
 
 is-attribute-name: I64 -> Bool
-is-attribute-name c = not (is-space c) && c /= 47 && c /= 62 && c /= 61
+is-attribute-name c = not (is-space c) && c /= code '/' && c /= code '>' && c /= code '='
 
 is-unquoted: I64 -> Bool
-is-unquoted c = not (is-space c) && c /= 62
+is-unquoted c = not (is-space c) && c /= code '>'
 
 -- | The position after the tag that closes a script or style sheet, or the end.
 past-closing: (source: Bytes) -> (at: Nat) -> String -> { after: Nat | at <= after }
@@ -366,7 +366,7 @@ past-closing source at name =
         found = cursor/find 60 source at
         next = found + 1
         start = found + 2
-      in if cursor/byte-at source next == 47 && is-named source start name then after-byte 62 source start
+      in if cursor/byte-at source next == code '/' && is-named source start name then after-byte 62 source start
         else past-closing source next name
     else at
 
@@ -394,7 +394,7 @@ decoded source start end =
 decode-into: Bytes -> Nat -> Nat -> BytesBuilder %1 -> BytesBuilder
 decode-into source at end out =
   if at < end then
-      if cursor/byte-at source at == 38 then case reference-at source at of
+      if cursor/byte-at source at == code '&' then case reference-at source at of
         (after, Character raw) -> decode-into source after end (builder/push-bytes out raw)
         (after, _) -> decode-into source after end (cursor/push source at after out)
       else
@@ -449,7 +449,7 @@ flowing source at stop owed place out =
             end = stretch source next
             limit = smaller end stop
             before = nat/saturating-sub limit 1
-            parted = cursor/byte-at source before == 32
+            parted = cursor/byte-at source before == code ' '
             written = cursor/push source at (if parted then before else limit) (settle owed place out)
           in flowing source end stop (if parted then Space else Nothing) place written
     else (owed, out)
@@ -463,10 +463,10 @@ stretch-end: Bytes -> I64 -> (spaced: Bool) -> I64
 stretch-end source at spaced =
   if 0 <= at && at < bytes/len-i64 source then
       let
-        c = bytes/get-u8-at source at
+        c = cursor/byte-at-i64 source at
         next = wrapping-add-i64 at 1
-      in if c > 32 && c /= 60 && c /= 38 && c /= 194 then stretch-end source next False
-        else if c == 32 && not spaced then stretch-end source next True
+      in if c > 32 && c /= code '<' && c /= code '&' && c /= 194 then stretch-end source next False
+        else if c == code ' ' && not spaced then stretch-end source next True
         else at
     else at
 
@@ -477,7 +477,7 @@ laid-out: Bytes -> Nat -> Nat -> Owed -> Place -> BytesBuilder %1 -> (Owed, Byte
 laid-out source at stop owed place out =
   if at < stop then
       let next = at + 1
-      in if cursor/byte-at source at == 10 then laid-out source next stop (new-line owed) place out
+      in if cursor/byte-at source at == code '\n' then laid-out source next stop (new-line owed) place out
         else
           let end = cursor/find-before 10 stop source next
           in laid-out source end stop Nothing place (cursor/push source at end (settle owed place out))
@@ -532,7 +532,7 @@ lines text at found =
     else found
 
 is-quote: I64 -> Bool
-is-quote c = c == 62 || c == 124
+is-quote c = c == code '>' || c == code '|'
 
 smaller: Nat -> Nat -> Nat
 smaller left right = if left < right then left else right
@@ -612,7 +612,7 @@ unprefixed: Bytes -> Nat -> String
 unprefixed name at =
   if at < bytes/len name then
       let next = at + 2
-      in if cursor/byte-at name at == 120 && cursor/byte-at name (at + 1) == 95 then unprefixed name next
+      in if cursor/byte-at name at == code 'x' && cursor/byte-at name (at + 1) == code '_' then unprefixed name next
         else cursor/text name at (bytes/len name)
     else ""
 

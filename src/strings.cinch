@@ -23,14 +23,14 @@ has-capital text size at =
     else False
 
 -- | The first byte that isn't a space or a control character, or 0, and where it is.
-first-byte: String -> (U8, I64)
+first-byte: String -> (I64, I64)
 first-byte text = seen text (string/byte-length-i64 text) 0
 
-seen: String -> (size: I64) -> (at: I64) -> (U8, I64)
+seen: String -> (size: I64) -> (at: I64) -> (I64, I64)
 seen text size at =
   if 0 <= at && at < size then
       let byte = string/get-u8-at text at
-      in if byte > 32 then (byte, at) else seen text size (wrapping-add-i64 at 1)
+      in if byte > 32 then (u8-to-i64 byte, at) else seen text size (wrapping-add-i64 at 1)
     else (0, at)
 
 -- | What follows a certain beginning, if a text has it.
@@ -87,7 +87,7 @@ pieces mark raw from at quoted found =
         byte = cursor/byte-at raw at
         next = at + 1
       in if byte == u8-to-i64 mark && not quoted then pieces mark raw next next False (cursor/text raw from at : found)
-        else pieces mark raw from next (if byte == 34 then not quoted else quoted) found
+        else pieces mark raw from next (if byte == code '"' then not quoted else quoted) found
     else list/reverse (cursor/text raw from (bytes/len raw) : found)
 
 unquoted: U8 -> Bytes -> Nat -> Bool -> Option Nat
@@ -97,7 +97,7 @@ unquoted mark raw at quoted =
         byte = cursor/byte-at raw at
         next = at + 1
       in if byte == u8-to-i64 mark && not quoted then Some at
-        else unquoted mark raw next (if byte == 34 then not quoted else quoted)
+        else unquoted mark raw next (if byte == code '"' then not quoted else quoted)
     else None
 
 -- | The number that a text of up to 18 decimal digits writes.
@@ -109,7 +109,7 @@ number text =
 digits: Bytes -> I64 -> I64 -> Option I64
 digits raw at value =
   if 0 <= at && at < bytes/len-i64 raw then
-      let digit = wrapping-sub-i64 (u8-to-i64 (bytes/get-u8-at raw at)) 48
+      let digit = wrapping-sub-i64 (u8-to-i64 (bytes/get-u8-at raw at)) (code '0')
       in if digit < 0 || digit > 9 then None
         else digits raw (wrapping-add-i64 at 1) (wrapping-add-i64 (wrapping-mul-i64 value 10) digit)
     else Some value

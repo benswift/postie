@@ -10,6 +10,7 @@ import data/string as string
 import data/time/date as date
 import text/scan as scan
 
+import cursor (code)
 import cursor as cursor
 import mail/byte as byte
 
@@ -49,8 +50,8 @@ words header at end depth found =
       let
         byte = cursor/byte-at header at
         next = at + 1
-      in if byte == 40 then words header next end (wrapping-add-i64 depth 1) found
-        else if byte == 41 then words header next end (if depth > 0 then wrapping-sub-i64 depth 1 else 0) found
+      in if byte == code '(' then words header next end (wrapping-add-i64 depth 1) found
+        else if byte == code ')' then words header next end (if depth > 0 then wrapping-sub-i64 depth 1 else 0) found
         else if depth > 0 || separates byte then words header next end depth found
         else
           let
@@ -61,10 +62,10 @@ words header at end depth found =
     else list/reverse found
 
 separates: I64 -> Bool
-separates byte = byte <= 32 || byte == 44 || byte >= 127
+separates byte = byte <= 32 || byte == code ',' || byte >= 127
 
 is-worded: I64 -> Bool
-is-worded byte = not (separates byte || byte == 40)
+is-worded byte = not (separates byte || byte == code '(')
 
 word: Found -> String -> Found
 word found text =
@@ -72,9 +73,9 @@ word found text =
     raw = string/to-bytes text
     first = cursor/byte-at raw 0
     size = bytes/len raw
-  in if first == 43 || first == 45 then signed found raw
+  in if first == code '+' || first == code '-' then signed found raw
     else if byte/is-digit first then
-      if cursor/byte-at raw (digits-end raw 0) == 58 then clock found raw
+      if cursor/byte-at raw (digits-end raw 0) == code ':' then clock found raw
       else if scan/string-contains "/" text then numbered found (scan/string-split-on "/" text)
       else if scan/string-contains "-" text then dashed found text
       else if digits-end raw 0 == size then count found (value-of raw 0 0) size
@@ -102,11 +103,11 @@ signed found raw =
   let
     size = bytes/len raw
     hours = two-digits raw 1
-    colon = size == 6 && cursor/byte-at raw 3 == 58
+    colon = size == 6 && cursor/byte-at raw 3 == code ':'
     minutes = two-digits raw (if colon then 4 else 3)
     east = wrapping-mul-i64 (wrapping-add-i64 (wrapping-mul-i64 hours 60) minutes) 60
   in if (size == 5 || colon) && hours >= 0 && hours < 24 && minutes >= 0 && minutes < 60
-    then in-zone found (if cursor/byte-at raw 0 == 45 then wrapping-neg-i64 east else east)
+    then in-zone found (if cursor/byte-at raw 0 == code '-' then wrapping-neg-i64 east else east)
     else found
 
 -- | The first zone counts.
@@ -121,7 +122,7 @@ two-digits raw at =
     tens = cursor/byte-at raw at
     ones = cursor/byte-at raw (at + 1)
   in if byte/is-digit tens && byte/is-digit ones then
-      wrapping-add-i64 (wrapping-mul-i64 (wrapping-sub-i64 tens 48) 10) (wrapping-sub-i64 ones 48)
+      wrapping-add-i64 (wrapping-mul-i64 (wrapping-sub-i64 tens (code '0')) 10) (wrapping-sub-i64 ones (code '0'))
     else -1
 
 digits-end: Bytes -> Nat -> Nat
@@ -138,7 +139,7 @@ digits-value raw at so-far =
         byte = cursor/byte-at-i64 raw at
         next = wrapping-add-i64 at 1
       in if not (byte/is-digit byte) || so-far >= 1000000 then so-far
-        else digits-value raw next (wrapping-add-i64 (wrapping-mul-i64 so-far 10) (wrapping-sub-i64 byte 48))
+        else digits-value raw next (wrapping-add-i64 (wrapping-mul-i64 so-far 10) (wrapping-sub-i64 byte (code '0')))
     else so-far
 
 -- | `10:00` or `10:00:00`.
@@ -149,7 +150,7 @@ clock found raw =
     second = digits-end raw (first + 1)
     hour = value-of raw 0 0
     minute = value-of raw (first + 1) 0
-    seconds = if cursor/byte-at raw second == 58 then value-of raw (second + 1) 0 else 0
+    seconds = if cursor/byte-at raw second == code ':' then value-of raw (second + 1) 0 else 0
   in case found.time of
     Some _ -> found
     None -> if second > first + 1 then { ..found, time = Some (hour, minute, seconds) } else found
@@ -205,18 +206,18 @@ iso found year month rest =
     dated = case (number year, number month) of
       (Some y, Some m) | after-day > 0 -> Found { ..found, year = Some y, month = Some m, day = Some day }
       _ -> found
-  in if cursor/byte-at raw after-day == 84 then
+  in if cursor/byte-at raw after-day == code 'T' then
       let
         timed = cursor/slice raw (after-day + 1) (bytes/len raw)
         mark = cursor/run is-before-zone timed 0
       in if mark >= bytes/len timed then clock dated timed
-        else if cursor/byte-at timed mark == 90 then in-zone (clock dated timed) 0
+        else if cursor/byte-at timed mark == code 'Z' then in-zone (clock dated timed) 0
         else signed (clock dated timed) (cursor/slice timed mark (bytes/len timed))
     else dated
 
 -- | What comes before a time's zone.
 is-before-zone: I64 -> Bool
-is-before-zone byte = byte /= 43 && byte /= 45 && byte /= 90
+is-before-zone byte = byte /= code '+' && byte /= code '-' && byte /= code 'Z'
 
 -- | A month, a zone's name, or `AM` or `PM`. Anything else, such as a weekday, is
 -- passed over.
@@ -269,10 +270,10 @@ military: Bytes -> Option I64
 military name =
   let letter = cursor/byte-at name 0
   in if bytes/len name /= 1 then None
-    else if letter >= 97 && letter <= 105 then Some (wrapping-sub-i64 letter 96)
-    else if letter >= 107 && letter <= 109 then Some (wrapping-sub-i64 letter 97)
-    else if letter >= 110 && letter <= 121 then Some (wrapping-sub-i64 109 letter)
-    else if letter == 122 then Some 0
+    else if letter >= code 'a' && letter <= code 'i' then Some (wrapping-add-i64 1 (wrapping-sub-i64 letter (code 'a')))
+    else if letter >= code 'k' && letter <= code 'm' then Some (wrapping-add-i64 10 (wrapping-sub-i64 letter (code 'k')))
+    else if letter >= code 'n' && letter <= code 'y' then Some (wrapping-sub-i64 (code 'm') letter)
+    else if letter == code 'z' then Some 0
     else None
 
 moment: Found -> Option I64

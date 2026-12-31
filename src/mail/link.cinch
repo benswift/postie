@@ -41,7 +41,7 @@ copied source kept at out =
 
 -- | What can be part of a link: all but spaces, quotes and brackets.
 is-url: I64 -> Bool
-is-url byte = byte > 32 && byte /= 34 && byte /= 39 && byte /= 41 && byte /= 60 && byte /= 62 && byte /= 93
+is-url byte = byte > 32 && byte /= code '"' && byte /= code '\'' && byte /= code ')' && byte /= code '<' && byte /= code '>' && byte /= code ']'
 
 -- | Where a link starts, given an offset in its host's name.
 beginning: Bytes -> Nat -> Nat

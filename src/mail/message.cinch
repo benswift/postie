@@ -135,20 +135,20 @@ scan-ids source comments at found =
       let
         byte = cursor/byte-at source at
         next = at + 1
-      in if byte == 40 && comments then
+      in if byte == code '(' && comments then
           let
             close = cursor/find 41 source next
             after = close + 1
           in if close < bytes/len source then scan-ids source True after found
             -- Without a `)` no later comment can close either, so stop looking.
             else scan-ids source False next found
-        else if byte == 60 then
+        else if byte == code '<' then
           let
             end = id-end source next
             after = end + 1
             inside = scan/string-strip (cursor/text source next end)
           -- One that another `<` cuts short is left out.
-          in if cursor/byte-at source end == 60 then scan-ids source comments end found
+          in if cursor/byte-at source end == code '<' then scan-ids source comments end found
             else scan-ids source comments after (if inside == "" then found else inside : found)
         else scan-ids source comments next found
     else found
@@ -161,9 +161,9 @@ id-end source at =
       let
         stop = cursor/run is-inside source at
         next = stop + 1
-        nested = cursor/byte-at source stop == 60 && cursor/byte-at source (nat/saturating-sub stop 1) == 64
+        nested = cursor/byte-at source stop == code '<' && cursor/byte-at source (nat/saturating-sub stop 1) == code '@'
       in if nested then id-end source next else stop
     else at
 
 is-inside: I64 -> Bool
-is-inside byte = byte /= 60 && byte /= 62
+is-inside byte = byte /= code '<' && byte /= code '>'

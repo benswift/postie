@@ -55,7 +55,7 @@ subject-prefix subject =
     stop: Nat
     stop = cursor/run is-letter raw start
     after = cursor/run is-count raw stop
-  in if cursor/byte-at raw after == 58 then cursor/text raw start stop else ""
+  in if cursor/byte-at raw after == code ':' then cursor/text raw start stop else ""
 
 after-tags: Bytes -> Nat -> Nat
 after-tags raw at =
@@ -65,15 +65,15 @@ after-tags raw at =
         close = cursor/find 93 raw next
         past = close + 1
       in if is-space (cursor/byte-at raw at) then after-tags raw next
-        else if cursor/byte-at raw at == 91 && close < bytes/len raw then after-tags raw past
+        else if cursor/byte-at raw at == code '[' && close < bytes/len raw then after-tags raw past
         else at
     else at
 
 is-letter: I64 -> Bool
-is-letter byte = byte >= 97 && byte <= 122
+is-letter byte = byte >= code 'a' && byte <= code 'z'
 
 is-count: I64 -> Bool
-is-count byte = byte == 32 || byte == 91 || byte == 93 || byte == 40 || byte == 41 || byte/is-digit byte
+is-count byte = byte == code ' ' || byte == code '[' || byte == code ']' || byte == code '(' || byte == code ')' || byte/is-digit byte
 
 is-space: I64 -> Bool
 is-space byte = byte <= 32
@@ -223,7 +223,7 @@ verbs-before-names = ["schrieb ", "skrev ", "schreef ", "quoting "]
 -- | Whether what follows a line is a message that the sender passes on.
 begins-forward: Line -> Bool
 begins-forward one = case strings/first-byte one.text of
-  (byte, _) -> (byte == 45 || byte == 66 || byte == 98) && passes-on (strings/lowered (scan/string-strip one.text))
+  (byte, _) -> (byte == code '-' || byte == code 'B' || byte == code 'b') && passes-on (strings/lowered (scan/string-strip one.text))
 
 passes-on: String -> Bool
 passes-on plain =
@@ -249,7 +249,7 @@ is-separator one =
   in size >= 5 && (cursor/run is-rule raw 0 >= size || cursor/text raw 0 3 == "---" && cursor/text raw (size - 3) size == "---")
 
 is-rule: I64 -> Bool
-is-rule byte = byte == 45 || byte == 95 || byte == 42 || byte == 61
+is-rule byte = byte == code '-' || byte == code '_' || byte == code '*' || byte == code '='
 
 -- | The headers of an earlier message at the start of some lines, and the lines after them.
 headers: List Line -> Option (List Line, List Line)

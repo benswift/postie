@@ -94,7 +94,7 @@ quoted source at end out =
             after = blank + 1
           -- An `=` with nothing after it is a soft line break, or ends the body.
           in if blank >= end then kept
-            else if cursor/byte-at source blank == 10 then quoted source after end kept
+            else if cursor/byte-at source blank == code '\n' then quoted source after end kept
             else quoted source next end (builder/push-u8 kept 61)
     else out
 
@@ -116,7 +116,7 @@ uuencoded source at end out =
         newline = cursor/find-before 10 end source at
         next = newline + 1
       -- A line of no bytes, or `end`, closes the data.
-      in if uu-digit first == 0 || first == 101 then out
+      in if uu-digit first == 0 || first == code 'e' then out
         else uuencoded source next end (uu-line (cursor/slice source (at + 1) newline) 0 (uu-digit first) out)
     else out
 
@@ -153,5 +153,5 @@ without-returns raw at out =
         stop = cursor/find 13 raw at
         next = stop + 1
         kept = cursor/push raw at stop out
-      in without-returns raw next (if cursor/byte-at raw next == 10 then kept else cursor/push raw stop next kept)
+      in without-returns raw next (if cursor/byte-at raw next == code '\n' then kept else cursor/push raw stop next kept)
     else out

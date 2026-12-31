@@ -123,7 +123,7 @@ scheme: Bytes
 scheme = string/to-bytes "cid:"
 
 is-identifier: I64 -> Bool
-is-identifier byte = byte > 32 && byte /= 34 && byte /= 39 && byte /= 41 && byte /= 60 && byte /= 62
+is-identifier byte = byte > 32 && byte /= code '"' && byte /= code '\'' && byte /= code ')' && byte /= code '<' && byte /= code '>'
 
 -- | The texts of some parts, but for those that turn out to be something else.
 texts: List Part -> List String
@@ -175,8 +175,8 @@ readable: String -> (size: I64) -> (at: I64) -> (in-link: Bool) -> I64 -> I64
 readable text size at in-link total =
   if 0 <= at && at < size then
       let
-        byte = string/get-u8-at text at
-        still = if in-link then byte /= 62 else byte == 60 && opens-link text (nat/from-i64 at)
+        byte = u8-to-i64 (string/get-u8-at text at)
+        still = if in-link then byte /= code '>' else byte == code '<' && opens-link text (nat/from-i64 at)
       in readable text size (wrapping-add-i64 at 1) still (if still || byte <= 32 then total else wrapping-add-i64 total 1)
     else total
 

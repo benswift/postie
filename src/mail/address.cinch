@@ -14,6 +14,7 @@ import data/string as string
 import function/combinators (fst)
 import text/scan as scan
 
+import cursor (code)
 import cursor as cursor
 import mail/charset as charset
 import mail/encoded as encoded
@@ -70,10 +71,10 @@ tokens source at gap found =
 token-at: (source: Bytes) -> (at: Nat) -> I64 -> Option ({ after: Nat | at < after }, Kind)
 token-at source at byte =
   let next = at + 1
-  in if byte == 34 then
+  in if byte == code '"' then
       let close = encoded/quote-end source next
       in if close < bytes/len source then Some (close + 1, Quoted) else None
-    else if byte == 40 then Some (encoded/comment-end source next 1, Comment)
+    else if byte == code '(' then Some (encoded/comment-end source next 1, Comment)
     else case mark byte of
       Some kind -> Some (next, kind)
       None ->
@@ -108,7 +109,7 @@ atom-end source at =
       let
         stop = cursor/run is-atom source at
         past = stop + 2
-      in if cursor/byte-at source stop == 92 then atom-end source past else stop
+      in if cursor/byte-at source stop == code '\\' then atom-end source past else stop
     else at
 
 -- | A byte that an atom holds, apart from the backslash.

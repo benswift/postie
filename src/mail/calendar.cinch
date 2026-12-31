@@ -140,8 +140,8 @@ unescaped source at out =
         past = mark + 2
         letter = cursor/byte-at source next
         kept = cursor/push source at mark out
-      in if letter == 110 || letter == 78 then unescaped source past (builder/push-u8 kept 32)
-        else if letter == 44 || letter == 59 || letter == 92 then unescaped source past (cursor/push source next past kept)
+      in if letter == code 'n' || letter == code 'N' then unescaped source past (builder/push-u8 kept 32)
+        else if letter == code ',' || letter == code ';' || letter == code '\\' then unescaped source past (cursor/push source next past kept)
         else unescaped source next (cursor/push source mark next kept)
     else out
 

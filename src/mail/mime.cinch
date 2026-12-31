@@ -89,7 +89,7 @@ entity source from stops levels otherwise room =
     (headers, after) = header/read source from limit
     -- Some programs start the text of a part right after its boundary, and some messages
     -- are nothing but text.
-    is-text = list/is-empty headers && cursor/byte-at source from /= 10 && cursor/byte-at source from /= 13
+    is-text = list/is-empty headers && cursor/byte-at source from /= code '\n' && cursor/byte-at source from /= code '\r'
     body = if is-text && (not (list/is-empty stops) || (after >= limit && cursor/find-bytes (string/to-bytes "\n\n") source from >= limit)) then from else after
     (kind, kind-parameters) = structured "content-type" headers
     (disposition, disposition-parameters) = structured "content-disposition" headers
@@ -161,7 +161,7 @@ header-end source at stops =
         Some line -> Some line
         None ->
           let first = cursor/byte-at source at
-          in if first == 10 || (first == 13 && cursor/byte-at source (at + 1) == 10) then None
+          in if first == code '\n' || (first == code '\r' && cursor/byte-at source (at + 1) == code '\n') then None
             else
               let
                 newline = cursor/find 10 source at
@@ -191,7 +191,7 @@ search source from stops mark =
 -- | The delimiter that the line at an offset is, if it is one.
 delimiter: Bytes -> Nat -> List Bytes -> Option Delimiter
 delimiter source at stops =
-  if cursor/byte-at source at /= 45 || cursor/byte-at source (at + 1) /= 45 then None
+  if cursor/byte-at source at /= code '-' || cursor/byte-at source (at + 1) /= code '-' then None
   else delimiter-of source at stops 0
 
 delimiter-of: Bytes -> Nat -> List Bytes -> Nat -> Option Delimiter
@@ -204,10 +204,10 @@ delimiter-of source at stops level = case stops of
     in if not (cursor/holds mark source start) then delimiter-of source at rest (level + 1)
       else
         let
-          closing = cursor/byte-at source stop == 45 && cursor/byte-at source (stop + 1) == 45
+          closing = cursor/byte-at source stop == code '-' && cursor/byte-at source (stop + 1) == code '-'
           tail = cursor/run byte/is-blank source (if closing then stop + 2 else stop)
         in if tail >= bytes/len source then Some (Delimiter { at, level, closing, next = tail })
-          else if cursor/byte-at source tail == 10 then Some (Delimiter { at, level, closing, next = tail + 1 })
+          else if cursor/byte-at source tail == code '\n' then Some (Delimiter { at, level, closing, next = tail + 1 })
           else delimiter-of source at rest (level + 1)
 
 -- | Where a part ends: before the line break that comes before its delimiter.
