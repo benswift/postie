@@ -16,6 +16,7 @@ import files (Own)
 import files as files
 import index/lookup as lookup
 import index/lookup (Summary)
+import index/number (MessageNumber)
 import index/sql (Index)
 import lists
 import mail/body as body
@@ -90,9 +91,15 @@ path given =
     rows <-? (case picked of
       Rows rows -> Ok rows
       Asked -> Err (session/failure (concat-all ["no message has the ID ", string/join given.words " "])))
-    found <-? session/checked (lookup/summaries database rows)
+    found <-? summaries database rows
     paths <-? each-ok (there-of here) found
     session/print (concat-all (map (\one -> string/concat one "\n") paths)))
+
+-- workaround: lambda-in-a-callback
+-- `session/checked` takes an action, and in the callback above that can't be one with
+-- `database`.
+summaries: Ref Index -> List MessageNumber -> [IO] Result Failure (List Summary)
+summaries database rows = session/checked (lookup/summaries database rows)
 
 -- | A file of a message that's there.
 there-of: Session -> Summary -> [IO] Result Failure String

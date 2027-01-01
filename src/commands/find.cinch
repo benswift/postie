@@ -24,7 +24,7 @@ import query/moment (Context)
 import query/parse as parse
 import query/parse (Question, Mistake)
 import query/search as search
-import query/search (Found, Hit, Kind, Trouble, Mistaken, Failed, Messages, Conversations, Newest, Best)
+import query/search (Found, Hit, Kind, Order, Trouble, Mistaken, Failed, Messages, Conversations, Newest, Best)
 import query/token as token
 import query/tree
 import visible as visible
@@ -40,12 +40,17 @@ run given = do
   session/with-index (\database here -> do
     question <-? asked here "find" given
     let order = if options/has "newest" given then Newest else Best here.now
-    found <-? trouble (search/run database kind order most question.search)
+    found <-? hits database kind order most question.search
     rows <-? each-ok (case kind of
       Messages -> message database here as-json (phrases question.search)
       Conversations -> conversation database here as-json) found.rows
     last <-? ending database here as-json kind question found
     session/print (string/concat-all (rows <> [last])))
+
+-- workaround: lambda-in-a-callback
+-- `trouble` takes an action, and in the callback above that can't be one with `database`.
+hits: Ref Index -> Kind -> Order -> Option I64 -> Search -> [IO] Result Failure Found
+hits database kind order most wanted = trouble (search/run database kind order most wanted)
 
 -- | Understand a query, or say what's wrong with it and what to run instead.
 asked: Session -> String -> Given -> Result Failure Question
