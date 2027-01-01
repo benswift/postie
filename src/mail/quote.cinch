@@ -95,13 +95,7 @@ data Pending = { outside: List Line, quote: Option Block, found: List Passage }
 data Block = { kind: String, introduction: List Line, lines: List Line, gap: List Line }
 
 level: Nat -> Nature -> List Line -> List Passage
-level depth nature lines = step depth nature lines (nothing [])
-
--- | A record of constants alone goes in memory that can't be written to, but `step` writes to
--- the one that it's given. workaround: constant-record-updated
-#[inline(never)]
-nothing: List Line -> Pending
-nothing outside = Pending { outside, quote = None, found = [] }
+level depth nature lines = step depth nature lines (Pending { outside = [], quote = None, found = [] })
 
 step: Nat -> Nature -> List Line -> Pending -> List Passage
 step depth nature lines pending = case lines of
